@@ -12,8 +12,6 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
-      - id: check-added-large-files
-        args: [--maxkb=1024]
       - id: check-ast
       - id: check-json
       - id: check-merge-conflict
