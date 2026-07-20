@@ -1,0 +1,21 @@
+# Python and uv
+.venv/
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+build/
+dist/
+
+# Test, type-checking, and lint caches
+.coverage
+coverage.xml
+htmlcov/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Local secrets and operating-system files
+.env
+.env.*
+.DS_Store

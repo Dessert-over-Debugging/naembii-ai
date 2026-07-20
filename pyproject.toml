@@ -1,0 +1,91 @@
+[project]
+name = "naembii-ai"
+version = "0.1.0"
+description = "Naembii production AI service"
+# ADK와 AWS 컨테이너 환경에서 지원할 Python 런타임 범위입니다.
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    # HTTP·WebSocket API와 health/readiness 엔드포인트를 제공하는 웹 프레임워크입니다.
+    "fastapi>=0.115.0,<1.0.0",
+    # Agent Development Kit: 에이전트, 세션, Gemini Live 런타임의 주 프레임워크입니다.
+    "google-adk>=2.5.0,<3.0.0",
+    # ADK Live의 RunConfig, 오디오 Blob, Gemini types를 직접 import할 때 사용합니다.
+    "google-genai>=2.11.0,<3.0.0",
+    # Backend 내부 API와 다른 외부 HTTP API를 비동기로 호출하는 클라이언트입니다.
+    "httpx>=0.27.0,<1.0.0",
+    # 비식별 세션 추적과 ADK/모델 실행 관측을 위한 Langfuse SDK입니다.
+    "langfuse>=4.14.0,<5.0.0",
+    # WebSocket·Backend API·도메인 경계의 검증 가능한 데이터 모델을 정의합니다.
+    "pydantic>=2.13.0,<3.0.0",
+    # AWS가 주입한 환경변수와 비밀값을 하나의 typed Settings 객체로 검증합니다.
+    "pydantic-settings>=2.6.0,<3.0.0",
+    # Backend Access Token의 서명·issuer·audience 등을 안전하게 검증합니다.
+    "PyJWT[crypto]>=2.10.0,<3.0.0",
+    # AWS 로그 수집에 적합한 구조화(JSON) 로그와 민감정보 redaction 기반을 제공합니다.
+    "structlog>=24.4.0,<26.0.0",
+    # FastAPI를 AWS 컨테이너에서 실행하는 ASGI 서버와 WebSocket 지원입니다.
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+]
+
+[dependency-groups]
+dev = [
+    # 정적 타입 검사로 API 계약과 async 코드의 회귀를 조기에 찾습니다.
+    "mypy>=1.14.0,<2.0.0",
+    # Git commit/push 전 공통 검사 실행을 자동화합니다. 훅 정의는 .pre-commit-config.yaml에 둡니다.
+    "pre-commit>=4.0.0,<5.0.0",
+    # 단위·통합·계약 테스트 실행 프레임워크입니다.
+    "pytest>=8.3.0,<10.0.0",
+    # async WebSocket/HTTP 코드의 pytest 테스트 지원입니다.
+    "pytest-asyncio>=0.25.0,<2.0.0",
+    # 테스트 커버리지 측정과 CI 품질 기준에 사용합니다.
+    "pytest-cov>=6.0.0,<8.0.0",
+    # 실제 Backend 호출 없이 httpx 기반 내부 API 계약을 테스트합니다.
+    "respx>=0.22.0,<1.0.0",
+    # formatter, linter, import 정렬을 하나의 빠른 도구로 처리합니다.
+    "ruff>=0.9.0,<1.0.0",
+]
+
+[build-system]
+# `uv sync`에서 이 서비스를 editable package로 설치하고 AWS 이미지 빌드를 지원합니다.
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/naembii_ai"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers"
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["naembii_ai"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["naembii_ai"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+check_untyped_defs = true
+disallow_any_generics = true
+disallow_untyped_defs = true
+files = ["src"]
+no_implicit_optional = true
+python_version = "3.11"
+strict_equality = true
+warn_redundant_casts = true
+warn_return_any = true
+warn_unused_configs = true
+warn_unused_ignores = true

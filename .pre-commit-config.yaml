@@ -1,0 +1,58 @@
+minimum_pre_commit_version: "4.0.0"
+
+# `pre-commit install` 한 번으로 commit과 push 훅을 모두 설치합니다.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+# uv와 Python 도구가 생성하는 로컬 산출물은 검사 대상이 아닙니다.
+exclude: ^(?:\.venv|build|dist|htmlcov|\.mypy_cache|\.pytest_cache|\.ruff_cache)/
+
+repos:
+  # 언어와 무관한 빠른 저장소 위생·보안 검사입니다.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: check-ast
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: debug-statements
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: trailing-whitespace
+
+  # Ruff는 pre-commit 전용 별도 환경 대신 uv.lock의 프로젝트 버전으로 실행합니다.
+  # 그러면 로컬, CI, IDE의 lint/format 결과가 일치합니다.
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Ruff lint
+        entry: uv run ruff check --fix
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: Ruff format
+        entry: uv run ruff format
+        language: system
+        types_or: [python, pyi]
+
+      # 전체 타입 검사와 테스트는 커밋마다 지연을 만들지 않도록 push 직전에 실행합니다.
+      - id: mypy
+        name: Mypy
+        entry: uv run mypy src
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: pytest
+        name: Pytest
+        entry: uv run pytest
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
