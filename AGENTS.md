@@ -11,6 +11,33 @@ Build the service so that a new AI capability can be added as an isolated
 application module without changing the cooking-assistant domain or its public
 contracts.
 
+The cooking assistant is only the first capability of this AI server. Do not
+design shared application infrastructure around cooking-only assumptions. Keep
+capability-specific prompts, tools, policies, contracts, and runtime behavior
+inside their module, while sharing only infrastructure that is genuinely common
+across capabilities.
+
+## Production concurrency and isolation
+
+- This service must support many users cooking concurrently in production; it
+  must never be designed as a single-user or single-session process.
+- Each active cooking-assistant runtime must own isolated inbound and outbound
+  queues, tasks, cancellation state, and trusted session context. Never use one
+  mutable global queue or runtime object for all users.
+- A slow, disconnected, or failing runtime must not block, cancel, corrupt, or
+  leak data into another runtime. Apply per-runtime backpressure and bounded
+  queues so one connection cannot consume unbounded process memory.
+- Connection and runtime registries are process-local operational state only.
+  Scope entries to an authorized live session, make concurrent access safe, and
+  remove them deterministically on disconnect, cancellation, provider failure,
+  and shutdown.
+- Configure and enforce process-wide and per-principal concurrency limits, then
+  reject or shed excess load with stable machine-readable errors. Do not rely on
+  a single process or sticky routing for correctness.
+- Per-runtime in-memory streaming queues are not a durable message-queue
+  architecture. Do not introduce a shared broker, distributed queue, or generic
+  orchestration framework unless a concrete capability requires one.
+
 ## Non-negotiable system boundaries
 
 - The AI service **must not connect to the product database**. Do not add an ORM,
