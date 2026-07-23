@@ -1,1 +1,1 @@
-"""Naembii AI service package."""
+"""냄비 AI 서비스 패키지입니다."""
