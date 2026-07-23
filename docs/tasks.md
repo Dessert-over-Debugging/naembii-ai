@@ -5,11 +5,9 @@
 
 ## Now
 
-- [ ] T-005 Backend bootstrap 내부 API 클라이언트 어댑터(POST /internal/v1/ai-sessions/bootstrap) — owner: claude, branch: feat/connection-lifecycle, spec: docs/contracts/backend-internal-api.md
+- [ ] T-006 SessionRuntime 연결별 bounded 큐·backpressure·태스크 소유권 — owner: claude, branch: feat/connection-lifecycle
 
 ## Next
-
-- [ ] T-006 SessionRuntime 연결별 bounded 큐·backpressure·태스크 소유권
 
 ## Later
 
@@ -20,6 +18,8 @@
 
 ## Done
 
+- [x] T-005 Backend bootstrap 내부 API 클라이언트 어댑터(POST /internal/v1/ai-sessions/bootstrap) — 2026-07-23
+- [x] T-004 JWT Access Token 검증 어댑터(JWKS·알고리즘 allowlist·issuer/audience/만료) — 2026-07-23
 - [x] T-003 연결 수명주기 유스케이스와 앱 조립(ConnectionHandler 구현·composition root·헬스체크) — 2026-07-23
 - [x] T-001 WebSocket v1 쿠킹 어시스턴트 프로토콜 계약 정의 — 2026-07-23
 - [x] T-002 에이전트 워크플로 스킬 4종(naembii-tasks/naembii-progress/naembii-docs/codex-review) 구축 — 2026-07-23
