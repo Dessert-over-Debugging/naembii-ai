@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 from contextlib import suppress
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 from uuid import uuid4
@@ -40,6 +41,7 @@ from naembii_ai.modules.cooking_assistant.domain import (
     ClientCookingContext,
     ClientTimerState,
     PromptContext,
+    VerifiedPrincipal,
 )
 
 from .ports import (
@@ -61,27 +63,49 @@ from .session_runtime import (
 logger = logging.getLogger(__name__)
 
 # 공개 계약은 오류 이벤트를 의도적으로 생략했으며 이 종료 코드 매핑은 추후 합의가 필요합니다.
+# 정상 처리 또는 클라이언트 요청에 따른 연결 종료
 NORMAL_CLOSE_CODE: Final = 1000
+# 인증 실패 또는 프로토콜 정책 위반에 따른 연결 종료
 AUTH_OR_PROTOCOL_CLOSE_CODE: Final = 1008
+# 허용된 메시지 크기 초과에 따른 연결 종료
 MESSAGE_TOO_BIG_CLOSE_CODE: Final = 1009
+# 서버 내부 처리 실패에 따른 연결 종료
 INTERNAL_ERROR_CLOSE_CODE: Final = 1011
+# 동시 연결 수용량 초과에 따른 연결 거부
 OVER_CAPACITY_CLOSE_CODE: Final = 1013
 
+# TODO: 정상 상태와 실패 코드를 분리 필요
+# 오류 없는 정상 상태 전이
 _NO_ERROR: Final = "NONE"
+# Authorization 헤더 누락
 _AUTHORIZATION_MISSING: Final = "AUTHORIZATION_MISSING"
+# Access Token 검증 실패
 _TOKEN_VERIFICATION_FAILED: Final = "TOKEN_VERIFICATION_FAILED"
+# 전체 또는 사용자별 연결 한도 초과
 _CONNECTION_LIMIT_EXCEEDED: Final = "CONNECTION_LIMIT_EXCEEDED"
+# 최초 세션 연결 이벤트 대기 시간 초과
 _ATTACH_TIMEOUT: Final = "ATTACH_TIMEOUT"
+# 허용되지 않은 이벤트 순서 또는 형식
 _PROTOCOL_VIOLATION: Final = "PROTOCOL_VIOLATION"
+# 백엔드 세션·레시피 문맥 조회 실패
 _SESSION_BOOTSTRAP_FAILED: Final = "SESSION_BOOTSTRAP_FAILED"
+# 에이전트 세션 시작 실패
 _AGENT_SESSION_START_FAILED: Final = "AGENT_SESSION_START_FAILED"
+# 에이전트 세션 자원 정리 실패
 _AGENT_SESSION_CLOSE_FAILED: Final = "AGENT_SESSION_CLOSE_FAILED"
+# 클라이언트의 WebSocket 연결 해제
 _CLIENT_DISCONNECTED: Final = "CLIENT_DISCONNECTED"
+# 서버 종료 등에 따른 연결 작업 취소
 _CONNECTION_CANCELLED: Final = "CONNECTION_CANCELLED"
+# WebSocket 종료 프레임 전송 실패
 _CONNECTION_CLOSE_FAILED: Final = "CONNECTION_CLOSE_FAILED"
+# 명시적으로 처리하지 못한 수명주기 예외
 _UNEXPECTED_LIFECYCLE_FAILURE: Final = "UNEXPECTED_LIFECYCLE_FAILURE"
+# 연결별 큐·writer·종료 처리 실패
 _SESSION_RUNTIME_FAILED: Final = "SESSION_RUNTIME_FAILED"
+# 허용된 WebSocket 프레임 크기 초과
 _FRAME_TOO_LARGE: Final = "FRAME_TOO_LARGE"
+# 후속 스트리밍 구현까지 처리가 보류된 유효 이벤트
 _DEFERRED_READY_EVENT: Final = "DEFERRED_READY_EVENT"
 
 
@@ -94,6 +118,24 @@ class ConnectionState(StrEnum):
     READY = "READY"
     CLOSING = "CLOSING"
     CLOSED = "CLOSED"
+
+
+class _CloseConnection(Exception):
+    """단계가 결정한 연결 종료 정보를 단일 실행 경계로 전달합니다."""
+
+    def __init__(
+        self,
+        *,
+        close_code: int,
+        error_code: str | None,
+        log_level: int,
+        closed_reason: AssistantCloseReason | None = None,
+    ) -> None:
+        super().__init__(error_code)
+        self.close_code = close_code
+        self.error_code = error_code
+        self.log_level = log_level
+        self.closed_reason = closed_reason
 
 
 class ConnectionLifecycleHandler:
@@ -116,351 +158,412 @@ class ConnectionLifecycleHandler:
 
     async def __call__(self, connection: RealtimeConnection) -> None:
         """연결 하나의 상태 전이와 단일 정리 경로를 실행합니다."""
-        state = ConnectionState.AWAITING_ATTACH
-        correlation_id: str | None = None
-        user_id_hash: str | None = None
-        slot: ConnectionSlot | None = None
-        agent_session: AgentSession | None = None
-        runtime: SessionRuntime | None = None
-        accepted = False
-        should_close_connection = True
-        close_code = INTERNAL_ERROR_CLOSE_CODE
-        closed_reason: AssistantCloseReason | None = None
+        flow = _ConnectionFlow(
+            settings=self._settings,
+            token_verifier=self._token_verifier,
+            session_bootstrap=self._session_bootstrap,
+            agent_session_factory=self._agent_session_factory,
+            registry=self._registry,
+            connection=connection,
+        )
+        await flow.execute()
+
+
+@dataclass(slots=True, kw_only=True)
+class _ConnectionFlow:
+    """연결 하나에만 속하는 상태와 실행 단계를 관리합니다."""
+
+    settings: RealtimeSettings
+    token_verifier: AccessTokenVerifier
+    session_bootstrap: SessionBootstrap
+    agent_session_factory: AgentSessionFactory
+    registry: ConnectionRegistry
+    connection: RealtimeConnection
+    state: ConnectionState = ConnectionState.AWAITING_ATTACH
+    correlation_id: str | None = None
+    user_id_hash: str | None = None
+    slot: ConnectionSlot | None = None
+    agent_session: AgentSession | None = None
+    runtime: SessionRuntime | None = None
+    accepted: bool = False
+    should_close_connection: bool = True
+    close_code: int = INTERNAL_ERROR_CLOSE_CODE
+    closed_reason: AssistantCloseReason | None = None
+
+    async def execute(self) -> None:
+        """단계 실행에서 발생한 종료 결정을 매핑한 뒤 항상 정리합니다."""
 
         try:
-            authorization_header = connection.authorization_header
-            if not authorization_header:
-                close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
-                self._log(
-                    logging.WARNING,
-                    state=state,
-                    correlation_id=correlation_id,
-                    user_id_hash=user_id_hash,
-                    error_code=_AUTHORIZATION_MISSING,
-                )
-                return
-
-            try:
-                principal = await self._token_verifier.verify(authorization_header)
-            except TokenVerificationError:
-                close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
-                self._log(
-                    logging.WARNING,
-                    state=state,
-                    correlation_id=correlation_id,
-                    user_id_hash=user_id_hash,
-                    error_code=_TOKEN_VERIFICATION_FAILED,
-                )
-                return
-
-            user_id_hash = self._hash_user_id(principal.user_id)
-            slot = await self._registry.acquire(principal.user_id)
-            if slot is None:
-                close_code = OVER_CAPACITY_CLOSE_CODE
-                self._log(
-                    logging.WARNING,
-                    state=state,
-                    correlation_id=correlation_id,
-                    user_id_hash=user_id_hash,
-                    error_code=_CONNECTION_LIMIT_EXCEEDED,
-                )
-                return
-
-            await connection.accept()
-            accepted = True
-            runtime = SessionRuntime(
-                connection=connection,
-                inbound_queue_capacity=self._settings.inbound_queue_capacity,
-                outbound_queue_capacity=self._settings.outbound_queue_capacity,
-                shutdown_grace_seconds=self._settings.shutdown_grace_seconds,
-            )
-            self._log(
-                logging.INFO,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
-                error_code=_NO_ERROR,
-            )
-
-            try:
-                async with asyncio.timeout(self._settings.attach_timeout_seconds):
-                    first_event = await self._receive(connection, runtime)
-            except TimeoutError:
-                close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
-                self._log(
-                    logging.WARNING,
-                    state=state,
-                    correlation_id=correlation_id,
-                    user_id_hash=user_id_hash,
-                    error_code=_ATTACH_TIMEOUT,
-                )
-                return
-
-            if isinstance(first_event, AssistantCloseEvent):
-                close_code = NORMAL_CLOSE_CODE
-                closed_reason = first_event.payload.reason
-                return
-            if not isinstance(first_event, SessionAttachEvent):
-                close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
-                self._log(
-                    logging.WARNING,
-                    state=state,
-                    correlation_id=correlation_id,
-                    user_id_hash=user_id_hash,
-                    error_code=_PROTOCOL_VIOLATION,
-                )
-                return
-
-            correlation_id = str(uuid4())
-            client_context = self._translate_client_context(first_event.payload.client_context)
-            try:
-                bootstrap_context = await self._session_bootstrap.bootstrap(
-                    cooking_session_id=str(first_event.payload.cooking_session_id),
-                    verified_user_id=principal.user_id,
-                    correlation_id=correlation_id,
-                )
-            except SessionBootstrapError:
-                close_code = INTERNAL_ERROR_CLOSE_CODE
-                self._log(
-                    logging.ERROR,
-                    state=state,
-                    correlation_id=correlation_id,
-                    user_id_hash=user_id_hash,
-                    error_code=_SESSION_BOOTSTRAP_FAILED,
-                )
-                return
-
-            prompt_context = PromptContext(
-                bootstrap_context=bootstrap_context,
-                initial_client_context=client_context,
-            )
-            state = ConnectionState.SESSION_ATTACHED
-            self._log(
-                logging.INFO,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
-                error_code=_NO_ERROR,
-            )
-            await runtime.send_event(
-                SessionAttachedEvent(
-                    type="session.attached",
-                    payload=SessionAttachedPayload(accepting_audio=False),
-                )
-            )
-
-            state = ConnectionState.UPSTREAM_CONNECTING
-            self._log(
-                logging.INFO,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
-                error_code=_NO_ERROR,
-            )
-            try:
-                agent_session = await self._agent_session_factory.start(
-                    prompt_context=prompt_context
-                )
-            except Exception:
-                close_code = INTERNAL_ERROR_CLOSE_CODE
-                self._log(
-                    logging.ERROR,
-                    state=state,
-                    correlation_id=correlation_id,
-                    user_id_hash=user_id_hash,
-                    error_code=_AGENT_SESSION_START_FAILED,
-                )
-                return
-
-            state = ConnectionState.READY
-            self._log(
-                logging.INFO,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
-                error_code=_NO_ERROR,
-            )
-            await runtime.send_event(
-                AssistantReadyEvent(
-                    type="assistant.ready",
-                    payload=AssistantReadyPayload(accepting_audio=True),
-                )
-            )
-
-            while True:
-                event = await self._receive(connection, runtime)
-                if isinstance(event, AssistantCloseEvent):
-                    close_code = NORMAL_CLOSE_CODE
-                    closed_reason = event.payload.reason
-                    return
-                if isinstance(event, SessionAttachEvent):
-                    close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
-                    self._log(
-                        logging.WARNING,
-                        state=state,
-                        correlation_id=correlation_id,
-                        user_id_hash=user_id_hash,
-                        error_code=_PROTOCOL_VIOLATION,
-                    )
-                    return
-                if isinstance(
-                    event,
-                    (
-                        ClientAudioChunk,
-                        InputAudioStartedEvent,
-                        InputAudioEndedEvent,
-                        ToolResultEvent,
-                    ),
-                ):
-                    # TODO(T-008/T-009): 계약상 유효한 입력은 후속 스트리밍 작업에서 처리합니다.
-                    self._log(
-                        logging.DEBUG,
-                        state=state,
-                        correlation_id=correlation_id,
-                        user_id_hash=user_id_hash,
-                        error_code=_DEFERRED_READY_EVENT,
-                    )
+            await self._run_flow()
+        except _CloseConnection as decision:
+            self._apply_close_decision(decision)
         except FrameTooLargeError:
-            close_code = MESSAGE_TOO_BIG_CLOSE_CODE
+            self.close_code = MESSAGE_TOO_BIG_CLOSE_CODE
             self._log(
                 logging.WARNING,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
+                state=self.state,
+                correlation_id=self.correlation_id,
+                user_id_hash=self.user_id_hash,
                 error_code=_FRAME_TOO_LARGE,
             )
         except ValidationError:
-            close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
+            # TODO: 전송 계층과 내부 모델의 검증 실패를 분리해 종료 코드를 정확히 매핑합니다.
+            self.close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
             self._log(
                 logging.WARNING,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
+                state=self.state,
+                correlation_id=self.correlation_id,
+                user_id_hash=self.user_id_hash,
                 error_code=_PROTOCOL_VIOLATION,
             )
-        except SessionRuntimeFailure:
-            close_code = INTERNAL_ERROR_CLOSE_CODE
+        except (SessionRuntimeFailure, RuntimeClosedError):
+            self.close_code = INTERNAL_ERROR_CLOSE_CODE
             self._log(
                 logging.ERROR,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
-                error_code=_SESSION_RUNTIME_FAILED,
-            )
-        except RuntimeClosedError:
-            close_code = INTERNAL_ERROR_CLOSE_CODE
-            self._log(
-                logging.ERROR,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
+                state=self.state,
+                correlation_id=self.correlation_id,
+                user_id_hash=self.user_id_hash,
                 error_code=_SESSION_RUNTIME_FAILED,
             )
         except WebSocketDisconnect:
-            should_close_connection = False
+            self.should_close_connection = False
             self._log(
                 logging.INFO,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
+                state=self.state,
+                correlation_id=self.correlation_id,
+                user_id_hash=self.user_id_hash,
                 error_code=_CLIENT_DISCONNECTED,
             )
         except asyncio.CancelledError:
-            close_code = INTERNAL_ERROR_CLOSE_CODE
+            self.close_code = INTERNAL_ERROR_CLOSE_CODE
             self._log(
                 logging.INFO,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
+                state=self.state,
+                correlation_id=self.correlation_id,
+                user_id_hash=self.user_id_hash,
                 error_code=_CONNECTION_CANCELLED,
             )
             raise
         except Exception:
-            close_code = INTERNAL_ERROR_CLOSE_CODE
+            # TODO: 민감정보를 제외한 예외 유형과 안전한 진단 정보를 관측 로그에 남깁니다.
+            self.close_code = INTERNAL_ERROR_CLOSE_CODE
             self._log(
                 logging.ERROR,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
+                state=self.state,
+                correlation_id=self.correlation_id,
+                user_id_hash=self.user_id_hash,
                 error_code=_UNEXPECTED_LIFECYCLE_FAILURE,
             )
         finally:
-            state = ConnectionState.CLOSING
-            self._log(
-                logging.INFO,
-                state=state,
-                correlation_id=correlation_id,
-                user_id_hash=user_id_hash,
-                error_code=_NO_ERROR,
+            await self._cleanup()
+
+    async def _run_flow(self) -> None:
+        """연결 준비부터 정상 이벤트 처리까지의 단계 순서를 고정합니다."""
+        principal = await self._authenticate()
+        await self._acquire_slot(principal)
+        await self._accept_and_create_runtime()
+        attach_event = await self._await_attach()
+        prompt_context = await self._bootstrap_prompt_context(principal, attach_event)
+        await self._send_session_attached()
+        await self._start_agent_session(prompt_context)
+        await self._send_assistant_ready()
+        await self._serve_ready_events()
+
+    async def _authenticate(self) -> VerifiedPrincipal:
+        """검증 전 연결 상태에 사용자 식별 정보가 남지 않게 인증합니다."""
+        authorization_header = self.connection.authorization_header
+        if not authorization_header:
+            raise _CloseConnection(
+                close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                error_code=_AUTHORIZATION_MISSING,
+                log_level=logging.WARNING,
             )
 
-            try:
-                if agent_session is not None:
-                    try:
-                        await agent_session.close()
-                    except Exception:
-                        self._log(
-                            logging.ERROR,
-                            state=state,
-                            correlation_id=correlation_id,
-                            user_id_hash=user_id_hash,
-                            error_code=_AGENT_SESSION_CLOSE_FAILED,
-                        )
+        try:
+            principal = await self.token_verifier.verify(authorization_header)
+        except TokenVerificationError:
+            raise _CloseConnection(
+                close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                error_code=_TOKEN_VERIFICATION_FAILED,
+                log_level=logging.WARNING,
+            ) from None
 
-                flush_runtime = accepted and closed_reason is not None
-                if runtime is not None and closed_reason is not None:
-                    try:
-                        await runtime.send_event(
-                            AssistantClosedEvent(
-                                type="assistant.closed",
-                                payload=AssistantClosePayload(reason=closed_reason),
-                            )
-                        )
-                        await runtime.close(flush=True)
-                    except (SessionRuntimeFailure, RuntimeClosedError):
-                        close_code = INTERNAL_ERROR_CLOSE_CODE
-                        flush_runtime = False
-                        self._log(
-                            logging.ERROR,
-                            state=state,
-                            correlation_id=correlation_id,
-                            user_id_hash=user_id_hash,
-                            error_code=_SESSION_RUNTIME_FAILED,
-                        )
+        self.user_id_hash = self._hash_user_id(principal.user_id)
+        return principal
 
-                if runtime is not None and not flush_runtime:
-                    await runtime.close(flush=False)
+    async def _acquire_slot(self, principal: VerifiedPrincipal) -> None:
+        """인증된 사용자 기준의 연결 한도를 런타임 생성 전에 적용합니다."""
+        self.slot = await self.registry.acquire(principal.user_id)
+        if self.slot is None:
+            raise _CloseConnection(
+                close_code=OVER_CAPACITY_CLOSE_CODE,
+                error_code=_CONNECTION_LIMIT_EXCEEDED,
+                log_level=logging.WARNING,
+            )
 
-                if should_close_connection:
-                    try:
-                        await connection.close(code=close_code)
-                    except Exception:
-                        self._log(
-                            logging.WARNING,
-                            state=state,
-                            correlation_id=correlation_id,
-                            user_id_hash=user_id_hash,
-                            error_code=_CONNECTION_CLOSE_FAILED,
-                        )
-            finally:
+    async def _accept_and_create_runtime(self) -> None:
+        """수락 뒤 실패도 승인된 소켓 정리 경로로 보내도록 상태를 먼저 기록합니다."""
+        await self.connection.accept()
+        self.accepted = True
+        self.runtime = SessionRuntime(
+            connection=self.connection,
+            inbound_queue_capacity=self.settings.inbound_queue_capacity,
+            outbound_queue_capacity=self.settings.outbound_queue_capacity,
+            shutdown_grace_seconds=self.settings.shutdown_grace_seconds,
+        )
+        self._log(
+            logging.INFO,
+            state=self.state,
+            correlation_id=self.correlation_id,
+            user_id_hash=self.user_id_hash,
+            error_code=_NO_ERROR,
+        )
+
+    async def _await_attach(self) -> SessionAttachEvent:
+        """최초 유효 연결 이벤트만 다음 준비 단계로 전달합니다."""
+        runtime = self.runtime
+        assert runtime is not None
+        try:
+            async with asyncio.timeout(self.settings.attach_timeout_seconds):
+                first_event = await self._receive(self.connection, runtime)
+        except TimeoutError:
+            raise _CloseConnection(
+                close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                error_code=_ATTACH_TIMEOUT,
+                log_level=logging.WARNING,
+            ) from None
+
+        if isinstance(first_event, AssistantCloseEvent):
+            raise _CloseConnection(
+                close_code=NORMAL_CLOSE_CODE,
+                error_code=None,
+                log_level=logging.INFO,
+                closed_reason=first_event.payload.reason,
+            )
+        if not isinstance(first_event, SessionAttachEvent):
+            raise _CloseConnection(
+                close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                error_code=_PROTOCOL_VIOLATION,
+                log_level=logging.WARNING,
+            )
+
+        self.correlation_id = str(uuid4())
+        return first_event
+
+    async def _bootstrap_prompt_context(
+        self,
+        principal: VerifiedPrincipal,
+        attach_event: SessionAttachEvent,
+    ) -> PromptContext:
+        """신뢰 주체와 클라이언트 스냅샷을 분리해 프롬프트 문맥을 만듭니다."""
+        client_context = self._translate_client_context(attach_event.payload.client_context)
+        assert self.correlation_id is not None
+        try:
+            bootstrap_context = await self.session_bootstrap.bootstrap(
+                cooking_session_id=str(attach_event.payload.cooking_session_id),
+                verified_user_id=principal.user_id,
+                correlation_id=self.correlation_id,
+            )
+        except SessionBootstrapError:
+            raise _CloseConnection(
+                close_code=INTERNAL_ERROR_CLOSE_CODE,
+                error_code=_SESSION_BOOTSTRAP_FAILED,
+                log_level=logging.ERROR,
+            ) from None
+
+        return PromptContext(
+            bootstrap_context=bootstrap_context,
+            initial_client_context=client_context,
+        )
+
+    async def _send_session_attached(self) -> None:
+        """상태 관측이 성공 이벤트 전송보다 먼저 기록되게 유지합니다."""
+        runtime = self.runtime
+        assert runtime is not None
+        self.state = ConnectionState.SESSION_ATTACHED
+        self._log(
+            logging.INFO,
+            state=self.state,
+            correlation_id=self.correlation_id,
+            user_id_hash=self.user_id_hash,
+            error_code=_NO_ERROR,
+        )
+        await runtime.send_event(
+            SessionAttachedEvent(
+                type="session.attached",
+                payload=SessionAttachedPayload(accepting_audio=False),
+            )
+        )
+
+    async def _start_agent_session(self, prompt_context: PromptContext) -> None:
+        """외부 세션 시작 전에 연결 상태를 관측 가능하게 전이합니다."""
+        self.state = ConnectionState.UPSTREAM_CONNECTING
+        self._log(
+            logging.INFO,
+            state=self.state,
+            correlation_id=self.correlation_id,
+            user_id_hash=self.user_id_hash,
+            error_code=_NO_ERROR,
+        )
+        try:
+            # TODO: 팩토리가 AgentSessionError로 변환한 예상 실패만 여기서 처리합니다.
+            self.agent_session = await self.agent_session_factory.start(
+                prompt_context=prompt_context
+            )
+        except Exception:
+            raise _CloseConnection(
+                close_code=INTERNAL_ERROR_CLOSE_CODE,
+                error_code=_AGENT_SESSION_START_FAILED,
+                log_level=logging.ERROR,
+            ) from None
+
+    async def _send_assistant_ready(self) -> None:
+        """준비 상태 로그가 클라이언트 이벤트보다 먼저 남도록 순서를 유지합니다."""
+        runtime = self.runtime
+        assert runtime is not None
+        self.state = ConnectionState.READY
+        self._log(
+            logging.INFO,
+            state=self.state,
+            correlation_id=self.correlation_id,
+            user_id_hash=self.user_id_hash,
+            error_code=_NO_ERROR,
+        )
+        await runtime.send_event(
+            AssistantReadyEvent(
+                type="assistant.ready",
+                payload=AssistantReadyPayload(accepting_audio=True),
+            )
+        )
+
+    async def _serve_ready_events(self) -> None:
+        """준비 상태에서 종료와 현재 지원되는 이벤트 정책을 적용합니다."""
+        runtime = self.runtime
+        assert runtime is not None
+        while True:
+            event = await self._receive(self.connection, runtime)
+            if isinstance(event, AssistantCloseEvent):
+                raise _CloseConnection(
+                    close_code=NORMAL_CLOSE_CODE,
+                    error_code=None,
+                    log_level=logging.INFO,
+                    closed_reason=event.payload.reason,
+                )
+            if isinstance(event, SessionAttachEvent):
+                raise _CloseConnection(
+                    close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                    error_code=_PROTOCOL_VIOLATION,
+                    log_level=logging.WARNING,
+                )
+            if isinstance(
+                event,
+                (
+                    ClientAudioChunk,
+                    InputAudioStartedEvent,
+                    InputAudioEndedEvent,
+                    ToolResultEvent,
+                ),
+            ):
+                # TODO(T-008/T-009): 계약상 유효한 입력은 후속 스트리밍 작업에서 처리합니다.
+                self._log(
+                    logging.DEBUG,
+                    state=self.state,
+                    correlation_id=self.correlation_id,
+                    user_id_hash=self.user_id_hash,
+                    error_code=_DEFERRED_READY_EVENT,
+                )
+
+    def _apply_close_decision(self, decision: _CloseConnection) -> None:
+        """단계의 종료 결정을 연결 상태에 반영하고 필요한 로그만 남깁니다."""
+        self.close_code = decision.close_code
+        self.closed_reason = decision.closed_reason
+        if decision.error_code is not None:
+            self._log(
+                decision.log_level,
+                state=self.state,
+                correlation_id=self.correlation_id,
+                user_id_hash=self.user_id_hash,
+                error_code=decision.error_code,
+            )
+
+    async def _cleanup(self) -> None:
+        """기존 중첩 순서대로 연결별 자원과 레지스트리 슬롯을 정리합니다."""
+        self.state = ConnectionState.CLOSING
+        self._log(
+            logging.INFO,
+            state=self.state,
+            correlation_id=self.correlation_id,
+            user_id_hash=self.user_id_hash,
+            error_code=_NO_ERROR,
+        )
+
+        try:
+            if self.agent_session is not None:
                 try:
-                    # 정리 중 재취소돼도 독립 close 작업을 다시 호출해 중단 전환을 보장합니다.
-                    if runtime is not None:
-                        with suppress(SessionRuntimeFailure):
-                            await runtime.close(flush=False)
-                finally:
-                    # 정리 중 재취소가 발생해도 레지스트리 슬롯 반환은 항상 보장합니다.
-                    if slot is not None:
-                        await slot.release()
-
-                    state = ConnectionState.CLOSED
+                    await self.agent_session.close()
+                except Exception:
                     self._log(
-                        logging.INFO,
-                        state=state,
-                        correlation_id=correlation_id,
-                        user_id_hash=user_id_hash,
-                        error_code=_NO_ERROR,
+                        logging.ERROR,
+                        state=self.state,
+                        correlation_id=self.correlation_id,
+                        user_id_hash=self.user_id_hash,
+                        error_code=_AGENT_SESSION_CLOSE_FAILED,
                     )
+
+            flush_runtime = self.accepted and self.closed_reason is not None
+            if self.runtime is not None and self.closed_reason is not None:
+                try:
+                    await self.runtime.send_event(
+                        AssistantClosedEvent(
+                            type="assistant.closed",
+                            payload=AssistantClosePayload(reason=self.closed_reason),
+                        )
+                    )
+                    await self.runtime.close(flush=True)
+                except (SessionRuntimeFailure, RuntimeClosedError):
+                    self.close_code = INTERNAL_ERROR_CLOSE_CODE
+                    flush_runtime = False
+                    self._log(
+                        logging.ERROR,
+                        state=self.state,
+                        correlation_id=self.correlation_id,
+                        user_id_hash=self.user_id_hash,
+                        error_code=_SESSION_RUNTIME_FAILED,
+                    )
+
+            if self.runtime is not None and not flush_runtime:
+                await self.runtime.close(flush=False)
+
+            if self.should_close_connection:
+                try:
+                    await self.connection.close(code=self.close_code)
+                except Exception:
+                    self._log(
+                        logging.WARNING,
+                        state=self.state,
+                        correlation_id=self.correlation_id,
+                        user_id_hash=self.user_id_hash,
+                        error_code=_CONNECTION_CLOSE_FAILED,
+                    )
+        finally:
+            try:
+                # 정리 중 재취소돼도 독립 close 작업을 다시 호출해 중단 전환을 보장합니다.
+                if self.runtime is not None:
+                    with suppress(SessionRuntimeFailure):
+                        await self.runtime.close(flush=False)
+            finally:
+                # 정리 중 재취소가 발생해도 레지스트리 슬롯 반환은 항상 보장합니다.
+                if self.slot is not None:
+                    await self.slot.release()
+
+                self.state = ConnectionState.CLOSED
+                self._log(
+                    logging.INFO,
+                    state=self.state,
+                    correlation_id=self.correlation_id,
+                    user_id_hash=self.user_id_hash,
+                    error_code=_NO_ERROR,
+                )
 
     @staticmethod
     async def _receive(
