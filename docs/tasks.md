@@ -5,11 +5,10 @@
 
 ## Now
 
-- [ ] T-004 JWT Access Token 검증 어댑터(JWKS·알고리즘 allowlist·issuer/audience/만료) — owner: claude, branch: feat/connection-lifecycle
+- [ ] T-005 Backend bootstrap 내부 API 클라이언트 어댑터(POST /internal/v1/ai-sessions/bootstrap) — owner: claude, branch: feat/connection-lifecycle, spec: docs/contracts/backend-internal-api.md
 
 ## Next
 
-- [ ] T-005 Backend bootstrap 내부 API 클라이언트 어댑터(POST /internal/v1/ai-sessions/bootstrap)
 - [ ] T-006 SessionRuntime 연결별 bounded 큐·backpressure·태스크 소유권
 
 ## Later

@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from naembii_ai.config import AppEnvironment, LogLevel, Settings
+from naembii_ai.config import AppEnvironment, AuthSettings, LogLevel, Settings
 
 # 설정 로딩 테스트에 필요한 환경변수입니다.
 REQUIRED_ENVIRONMENT = {
@@ -60,6 +60,26 @@ def test_settings_reject_unsecured_jwt_algorithm(
 
     with pytest.raises(ValidationError, match="unsecured JWT 'none'"):
         Settings()
+
+
+def test_auth_settings_uses_backend_token_type_claim_default() -> None:
+    settings = AuthSettings(
+        issuer="https://auth.example.test",
+        audience="naembii-ai",
+        jwks_url="https://auth.example.test/.well-known/jwks.json",
+    )
+
+    assert settings.token_type_claim == "token_type"
+
+
+def test_auth_settings_uses_jwks_fetch_timeout_default() -> None:
+    settings = AuthSettings(
+        issuer="https://auth.example.test",
+        audience="naembii-ai",
+        jwks_url="https://auth.example.test/.well-known/jwks.json",
+    )
+
+    assert settings.jwks_fetch_timeout_seconds == 5.0
 
 
 def test_settings_reject_principal_limit_above_process_limit(

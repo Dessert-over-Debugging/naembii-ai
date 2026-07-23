@@ -57,6 +57,9 @@ class AuthSettings(_ConfigurationModel):
     audience: NonEmptyString
     jwks_url: HttpUrl
     required_token_type: NonEmptyString = "access"
+    # 백엔드 인증 계약에서 토큰 종류를 담는 claim 이름 — 백엔드와 최종 합의 전 open question
+    token_type_claim: NonEmptyString = "token_type"
+    jwks_fetch_timeout_seconds: PositiveFloat = 5.0
     algorithms: tuple[NonEmptyString, ...] = ("RS256",)
 
     @field_validator("algorithms")
