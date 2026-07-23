@@ -8,18 +8,23 @@ import pytest
 
 from naembii_ai.config import RealtimeSettings
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
+    AssistantAudioChunk,
     ClientAudioChunk,
     ClientTextEvent,
     ServerTextEvent,
 )
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.client_events import (
+    AssistantCloseEvent,
     SessionAttachEvent,
     SessionAttachPayload,
 )
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import (
     AssistantReadyEvent,
 )
-from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import ClientContext
+from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import (
+    AssistantClosePayload,
+    ClientContext,
+)
 from naembii_ai.modules.cooking_assistant.application.connection_lifecycle import (
     INTERNAL_ERROR_CLOSE_CODE,
     ConnectionLifecycleHandler,
@@ -45,9 +50,17 @@ from naembii_ai.modules.cooking_assistant.domain import (
 class StubConnection:
     """테스트가 지정한 이벤트를 순서대로 전달하는 연결입니다."""
 
-    def __init__(self, events: list[ClientTextEvent | ClientAudioChunk]) -> None:
+    def __init__(
+        self,
+        events: list[ClientTextEvent | ClientAudioChunk],
+        *,
+        blocked_event_type: str | None = None,
+    ) -> None:
         self._events = events
         self._blocked = asyncio.Event()
+        self._blocked_event_type = blocked_event_type
+        self.release_send = asyncio.Event()
+        self.send_started = asyncio.Event()
         self.ready = asyncio.Event()
         self.accepted = False
         self.sent_events: list[ServerTextEvent] = []
@@ -67,9 +80,15 @@ class StubConnection:
         raise AssertionError("도달할 수 없는 수신 경로입니다.")
 
     async def send_event(self, event: ServerTextEvent) -> None:
+        if event.type == self._blocked_event_type:
+            self.send_started.set()
+            await self.release_send.wait()
         self.sent_events.append(event)
         if isinstance(event, AssistantReadyEvent):
             self.ready.set()
+
+    async def send_audio(self, chunk: AssistantAudioChunk) -> None:
+        del chunk
 
     async def close(self, code: int = 1000) -> None:
         self.close_codes.append(code)
@@ -175,6 +194,7 @@ def create_handler(
     bootstrap: StubBootstrap,
     factory: StubAgentSessionFactory,
     registry: ConnectionRegistry,
+    outbound_queue_capacity: int = 2,
 ) -> ConnectionLifecycleHandler:
     """작은 운영 제한으로 연결 처리기를 구성합니다."""
     return ConnectionLifecycleHandler(
@@ -184,7 +204,7 @@ def create_handler(
             max_text_frame_bytes=1024,
             max_binary_frame_bytes=1024,
             inbound_queue_capacity=2,
-            outbound_queue_capacity=2,
+            outbound_queue_capacity=outbound_queue_capacity,
             max_connections=2,
             max_connections_per_principal=1,
         ),
@@ -237,6 +257,37 @@ async def test_factory_failure_releases_registry_slot() -> None:
     assert connection.close_codes == [INTERNAL_ERROR_CLOSE_CODE]
     assert len(factory.prompt_contexts) == 1
     assert factory.prompt_contexts[0].initial_client_context.current_step_index == 1
+    assert registry.active_count == 0
+
+
+async def test_outbound_overflow_aborts_connection_with_internal_error() -> None:
+    registry = ConnectionRegistry(
+        max_connections=2,
+        max_connections_per_principal=1,
+    )
+    bootstrap = StubBootstrap()
+    factory = StubAgentSessionFactory()
+    close_event = AssistantCloseEvent(
+        type="assistant.close",
+        payload=AssistantClosePayload(reason="user_closed"),
+    )
+    connection = StubConnection(
+        [create_attach_event(), close_event],
+        blocked_event_type="session.attached",
+    )
+    handler = create_handler(
+        bootstrap=bootstrap,
+        factory=factory,
+        registry=registry,
+        outbound_queue_capacity=1,
+    )
+
+    await handler(connection)
+
+    assert connection.send_started.is_set() is True
+    assert connection.sent_events == []
+    assert connection.close_codes == [INTERNAL_ERROR_CLOSE_CODE]
+    assert factory.sessions[0].close_calls == 1
     assert registry.active_count == 0
 
 

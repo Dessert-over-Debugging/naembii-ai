@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+from contextlib import suppress
 from enum import StrEnum
 from typing import Final
 from uuid import uuid4
@@ -11,7 +12,10 @@ from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
 from naembii_ai.config import RealtimeSettings
-from naembii_ai.modules.cooking_assistant.api.v1.protocol.audio import ClientAudioChunk
+from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
+    ClientAudioChunk,
+    ClientTextEvent,
+)
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.client_events import (
     AssistantCloseEvent,
     InputAudioEndedEvent,
@@ -31,6 +35,7 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import (
     AssistantCloseReason,
     ClientContext,
 )
+from naembii_ai.modules.cooking_assistant.api.v1.websocket import FrameTooLargeError
 from naembii_ai.modules.cooking_assistant.domain import (
     ClientCookingContext,
     ClientTimerState,
@@ -47,12 +52,18 @@ from .ports import (
     TokenVerificationError,
 )
 from .registry import ConnectionRegistry, ConnectionSlot
+from .session_runtime import (
+    RuntimeClosedError,
+    SessionRuntime,
+    SessionRuntimeFailure,
+)
 
 logger = logging.getLogger(__name__)
 
 # 공개 계약은 오류 이벤트를 의도적으로 생략했으며 이 종료 코드 매핑은 추후 합의가 필요합니다.
 NORMAL_CLOSE_CODE: Final = 1000
 AUTH_OR_PROTOCOL_CLOSE_CODE: Final = 1008
+MESSAGE_TOO_BIG_CLOSE_CODE: Final = 1009
 INTERNAL_ERROR_CLOSE_CODE: Final = 1011
 OVER_CAPACITY_CLOSE_CODE: Final = 1013
 
@@ -69,6 +80,8 @@ _CLIENT_DISCONNECTED: Final = "CLIENT_DISCONNECTED"
 _CONNECTION_CANCELLED: Final = "CONNECTION_CANCELLED"
 _CONNECTION_CLOSE_FAILED: Final = "CONNECTION_CLOSE_FAILED"
 _UNEXPECTED_LIFECYCLE_FAILURE: Final = "UNEXPECTED_LIFECYCLE_FAILURE"
+_SESSION_RUNTIME_FAILED: Final = "SESSION_RUNTIME_FAILED"
+_FRAME_TOO_LARGE: Final = "FRAME_TOO_LARGE"
 _DEFERRED_READY_EVENT: Final = "DEFERRED_READY_EVENT"
 
 
@@ -108,6 +121,7 @@ class ConnectionLifecycleHandler:
         user_id_hash: str | None = None
         slot: ConnectionSlot | None = None
         agent_session: AgentSession | None = None
+        runtime: SessionRuntime | None = None
         accepted = False
         should_close_connection = True
         close_code = INTERNAL_ERROR_CLOSE_CODE
@@ -154,6 +168,12 @@ class ConnectionLifecycleHandler:
 
             await connection.accept()
             accepted = True
+            runtime = SessionRuntime(
+                connection=connection,
+                inbound_queue_capacity=self._settings.inbound_queue_capacity,
+                outbound_queue_capacity=self._settings.outbound_queue_capacity,
+                shutdown_grace_seconds=self._settings.shutdown_grace_seconds,
+            )
             self._log(
                 logging.INFO,
                 state=state,
@@ -164,7 +184,7 @@ class ConnectionLifecycleHandler:
 
             try:
                 async with asyncio.timeout(self._settings.attach_timeout_seconds):
-                    first_event = await connection.receive()
+                    first_event = await self._receive(connection, runtime)
             except TimeoutError:
                 close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
                 self._log(
@@ -222,7 +242,7 @@ class ConnectionLifecycleHandler:
                 user_id_hash=user_id_hash,
                 error_code=_NO_ERROR,
             )
-            await connection.send_event(
+            await runtime.send_event(
                 SessionAttachedEvent(
                     type="session.attached",
                     payload=SessionAttachedPayload(accepting_audio=False),
@@ -260,7 +280,7 @@ class ConnectionLifecycleHandler:
                 user_id_hash=user_id_hash,
                 error_code=_NO_ERROR,
             )
-            await connection.send_event(
+            await runtime.send_event(
                 AssistantReadyEvent(
                     type="assistant.ready",
                     payload=AssistantReadyPayload(accepting_audio=True),
@@ -268,7 +288,7 @@ class ConnectionLifecycleHandler:
             )
 
             while True:
-                event = await connection.receive()
+                event = await self._receive(connection, runtime)
                 if isinstance(event, AssistantCloseEvent):
                     close_code = NORMAL_CLOSE_CODE
                     closed_reason = event.payload.reason
@@ -300,6 +320,15 @@ class ConnectionLifecycleHandler:
                         user_id_hash=user_id_hash,
                         error_code=_DEFERRED_READY_EVENT,
                     )
+        except FrameTooLargeError:
+            close_code = MESSAGE_TOO_BIG_CLOSE_CODE
+            self._log(
+                logging.WARNING,
+                state=state,
+                correlation_id=correlation_id,
+                user_id_hash=user_id_hash,
+                error_code=_FRAME_TOO_LARGE,
+            )
         except ValidationError:
             close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
             self._log(
@@ -308,6 +337,24 @@ class ConnectionLifecycleHandler:
                 correlation_id=correlation_id,
                 user_id_hash=user_id_hash,
                 error_code=_PROTOCOL_VIOLATION,
+            )
+        except SessionRuntimeFailure:
+            close_code = INTERNAL_ERROR_CLOSE_CODE
+            self._log(
+                logging.ERROR,
+                state=state,
+                correlation_id=correlation_id,
+                user_id_hash=user_id_hash,
+                error_code=_SESSION_RUNTIME_FAILED,
+            )
+        except RuntimeClosedError:
+            close_code = INTERNAL_ERROR_CLOSE_CODE
+            self._log(
+                logging.ERROR,
+                state=state,
+                correlation_id=correlation_id,
+                user_id_hash=user_id_hash,
+                error_code=_SESSION_RUNTIME_FAILED,
             )
         except WebSocketDisconnect:
             should_close_connection = False
@@ -360,23 +407,29 @@ class ConnectionLifecycleHandler:
                             error_code=_AGENT_SESSION_CLOSE_FAILED,
                         )
 
-                if accepted and closed_reason is not None:
+                flush_runtime = accepted and closed_reason is not None
+                if runtime is not None and closed_reason is not None:
                     try:
-                        await connection.send_event(
+                        await runtime.send_event(
                             AssistantClosedEvent(
                                 type="assistant.closed",
                                 payload=AssistantClosePayload(reason=closed_reason),
                             )
                         )
-                    except Exception:
-                        should_close_connection = False
+                        await runtime.close(flush=True)
+                    except (SessionRuntimeFailure, RuntimeClosedError):
+                        close_code = INTERNAL_ERROR_CLOSE_CODE
+                        flush_runtime = False
                         self._log(
-                            logging.WARNING,
+                            logging.ERROR,
                             state=state,
                             correlation_id=correlation_id,
                             user_id_hash=user_id_hash,
-                            error_code=_CLIENT_DISCONNECTED,
+                            error_code=_SESSION_RUNTIME_FAILED,
                         )
+
+                if runtime is not None and not flush_runtime:
+                    await runtime.close(flush=False)
 
                 if should_close_connection:
                     try:
@@ -390,18 +443,52 @@ class ConnectionLifecycleHandler:
                             error_code=_CONNECTION_CLOSE_FAILED,
                         )
             finally:
-                # 정리 중 재취소가 발생해도 레지스트리 슬롯 반환은 항상 보장합니다.
-                if slot is not None:
-                    await slot.release()
+                try:
+                    # 정리 중 재취소돼도 독립 close 작업을 다시 호출해 중단 전환을 보장합니다.
+                    if runtime is not None:
+                        with suppress(SessionRuntimeFailure):
+                            await runtime.close(flush=False)
+                finally:
+                    # 정리 중 재취소가 발생해도 레지스트리 슬롯 반환은 항상 보장합니다.
+                    if slot is not None:
+                        await slot.release()
 
-                state = ConnectionState.CLOSED
-                self._log(
-                    logging.INFO,
-                    state=state,
-                    correlation_id=correlation_id,
-                    user_id_hash=user_id_hash,
-                    error_code=_NO_ERROR,
-                )
+                    state = ConnectionState.CLOSED
+                    self._log(
+                        logging.INFO,
+                        state=state,
+                        correlation_id=correlation_id,
+                        user_id_hash=user_id_hash,
+                        error_code=_NO_ERROR,
+                    )
+
+    @staticmethod
+    async def _receive(
+        connection: RealtimeConnection,
+        runtime: SessionRuntime,
+    ) -> ClientTextEvent | ClientAudioChunk:
+        """socket 입력을 기다리는 동안 writer 실패도 즉시 수명주기에 전달합니다."""
+        receive_task = asyncio.create_task(
+            connection.receive(),
+            name="cooking-assistant-socket-receive",
+        )
+        failure_task = asyncio.create_task(
+            runtime.wait_for_failure(),
+            name="cooking-assistant-runtime-failure",
+        )
+        try:
+            done, _ = await asyncio.wait(
+                {receive_task, failure_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if failure_task in done:
+                await failure_task
+            return await receive_task
+        finally:
+            for task in (receive_task, failure_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(receive_task, failure_task, return_exceptions=True)
 
     @staticmethod
     def _translate_client_context(client_context: ClientContext) -> ClientCookingContext:
@@ -452,6 +539,7 @@ class ConnectionLifecycleHandler:
 __all__ = [
     "AUTH_OR_PROTOCOL_CLOSE_CODE",
     "INTERNAL_ERROR_CLOSE_CODE",
+    "MESSAGE_TOO_BIG_CLOSE_CODE",
     "NORMAL_CLOSE_CODE",
     "OVER_CAPACITY_CLOSE_CODE",
     "ConnectionLifecycleHandler",

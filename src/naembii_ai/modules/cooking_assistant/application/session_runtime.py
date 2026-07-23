@@ -1,0 +1,303 @@
+"""승인된 요리비서 연결 하나의 큐와 작업 수명주기를 관리합니다."""
+
+import asyncio
+from collections.abc import Coroutine
+from dataclasses import dataclass
+from typing import Any, NoReturn, TypeVar
+
+from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
+    AssistantAudioChunk,
+    ClientAudioChunk,
+    ClientTextEvent,
+    ServerTextEvent,
+)
+
+from .ports import RealtimeConnection
+
+_TaskResult = TypeVar("_TaskResult")
+_InboundItem = ClientTextEvent | ClientAudioChunk
+
+
+class SessionRuntimeError(Exception):
+    """연결별 Runtime이 요청을 수행할 수 없음을 나타냅니다."""
+
+
+class SessionRuntimeFailure(SessionRuntimeError):
+    """연결을 중단해야 하는 Runtime 내부 실패를 나타냅니다."""
+
+
+class OutboundOverflowError(SessionRuntimeFailure):
+    """느린 클라이언트 때문에 출력 큐 한도를 넘었음을 나타냅니다."""
+
+
+class RuntimeWriterError(SessionRuntimeFailure):
+    """단일 writer가 WebSocket 전송에 실패했음을 나타냅니다."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__("outbound writer failed")
+        self.cause = cause
+
+
+class RuntimeCloseTimeoutError(SessionRuntimeFailure):
+    """정상 종료 제한 안에 출력 큐를 비우지 못했음을 나타냅니다."""
+
+
+class RuntimeClosedError(SessionRuntimeError):
+    """종료가 시작된 Runtime에 새 작업이 요청되었음을 나타냅니다."""
+
+
+@dataclass(frozen=True, slots=True)
+class _EventItem:
+    event: ServerTextEvent
+
+
+@dataclass(frozen=True, slots=True)
+class _AudioItem:
+    chunk: AssistantAudioChunk
+
+
+@dataclass(frozen=True, slots=True)
+class _StopWriter:
+    pass
+
+
+_STOP_WRITER = _StopWriter()
+_OutboundItem = _EventItem | _AudioItem | _StopWriter
+
+
+class SessionRuntime:
+    """연결 하나에 격리된 bounded queue와 자식 작업을 소유합니다."""
+
+    def __init__(
+        self,
+        *,
+        connection: RealtimeConnection,
+        inbound_queue_capacity: int,
+        outbound_queue_capacity: int,
+        shutdown_grace_seconds: float,
+    ) -> None:
+        if inbound_queue_capacity <= 0:
+            raise ValueError("inbound_queue_capacity must be positive")
+        if outbound_queue_capacity <= 0:
+            raise ValueError("outbound_queue_capacity must be positive")
+        if shutdown_grace_seconds <= 0:
+            raise ValueError("shutdown_grace_seconds must be positive")
+
+        self._connection = connection
+        self._inbound: asyncio.Queue[_InboundItem] = asyncio.Queue(maxsize=inbound_queue_capacity)
+        self._outbound: asyncio.Queue[_OutboundItem] = asyncio.Queue(
+            maxsize=outbound_queue_capacity
+        )
+        self._shutdown_grace_seconds = shutdown_grace_seconds
+        self._failure: asyncio.Future[SessionRuntimeFailure] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._children: set[asyncio.Task[Any]] = set()
+        self._close_requested = False
+        self._abort_requested = False
+        self._closed = asyncio.Event()
+        self._close_task: asyncio.Task[None] | None = None
+        self._writer_task = asyncio.create_task(
+            self._write_outbound(),
+            name="cooking-assistant-outbound-writer",
+        )
+
+    async def send_event(self, event: ServerTextEvent) -> None:
+        """서버 이벤트를 기다리지 않고 단일 writer 큐에 추가합니다."""
+        self._enqueue_outbound(_EventItem(event))
+        await self._handoff_to_writer()
+
+    async def send_audio(self, chunk: AssistantAudioChunk) -> None:
+        """서버 오디오를 기다리지 않고 단일 writer 큐에 추가합니다."""
+        self._enqueue_outbound(_AudioItem(chunk))
+        await self._handoff_to_writer()
+
+    async def put_inbound(self, item: _InboundItem) -> None:
+        """입력 큐가 가득 차면 socket read 쪽에 자연스럽게 역압을 겁니다."""
+        self._raise_if_unavailable()
+        await self._inbound.put(item)
+
+    async def get_inbound(self) -> _InboundItem:
+        """후속 스트리밍 작업이 처리할 다음 입력을 반환합니다."""
+        return await self._inbound.get()
+
+    def spawn(
+        self,
+        coro: Coroutine[Any, Any, _TaskResult],
+        name: str,
+    ) -> asyncio.Task[_TaskResult]:
+        """Runtime 종료가 함께 취소하고 회수할 자식 작업을 시작합니다."""
+        try:
+            self._raise_if_unavailable()
+        except Exception:
+            coro.close()
+            raise
+
+        task = asyncio.create_task(coro, name=name)
+        self._children.add(task)
+        return task
+
+    async def wait_for_failure(self) -> NoReturn:
+        """writer 또는 queue 실패가 생길 때까지 기다린 뒤 typed 오류를 냅니다."""
+        failure = await asyncio.shield(self._failure)
+        raise failure
+
+    async def close(self, *, flush: bool) -> None:
+        """출력 정책에 맞춰 writer와 모든 자식 작업을 한 번만 정리합니다."""
+        if self._closed.is_set():
+            return
+
+        if not self._close_requested:
+            self._close_requested = True
+            self._close_task = asyncio.create_task(
+                self._finish_close(flush=flush),
+                name="cooking-assistant-runtime-close",
+            )
+            # 호출자가 다시 취소돼도 독립 정리 작업의 예외는 반드시 회수합니다.
+            self._close_task.add_done_callback(self._consume_close_exception)
+        elif not flush:
+            self._request_abort()
+
+        close_task = self._close_task
+        if close_task is None:
+            raise RuntimeError("runtime close task was not created")
+        await asyncio.shield(close_task)
+
+    def _enqueue_outbound(self, item: _OutboundItem) -> None:
+        self._raise_if_unavailable()
+        try:
+            self._outbound.put_nowait(item)
+        except asyncio.QueueFull as exc:
+            # 실시간 오디오는 지연 누적보다 연결 중단을 택해 메모리 상한을 고정합니다.
+            failure = OutboundOverflowError("outbound queue capacity exceeded")
+            self._record_failure(failure)
+            raise failure from exc
+
+    async def _handoff_to_writer(self) -> None:
+        """network 완료를 기다리지 않으면서 준비된 단일 writer에 실행권을 넘깁니다."""
+        checkpoint = asyncio.Event()
+        asyncio.get_running_loop().call_soon(checkpoint.set)
+        await checkpoint.wait()
+
+    def _raise_if_unavailable(self) -> None:
+        if self._close_requested:
+            raise RuntimeClosedError("session runtime is closing")
+        if self._failure.done():
+            raise self._failure.result()
+
+    async def _write_outbound(self) -> None:
+        try:
+            while True:
+                item = await self._outbound.get()
+                try:
+                    if isinstance(item, _StopWriter):
+                        return
+                    if isinstance(item, _EventItem):
+                        await self._connection.send_event(item.event)
+                    else:
+                        await self._connection.send_audio(item.chunk)
+                finally:
+                    self._outbound.task_done()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._record_failure(RuntimeWriterError(exc))
+            self._discard_outbound()
+
+    async def _finish_close(self, *, flush: bool) -> None:
+        close_error: SessionRuntimeFailure | None = None
+        try:
+            if flush and not self._abort_requested:
+                try:
+                    async with asyncio.timeout(self._shutdown_grace_seconds):
+                        await self._stop_writer_after_queued_items()
+                except TimeoutError:
+                    close_error = RuntimeCloseTimeoutError(
+                        "outbound queue did not drain before shutdown deadline"
+                    )
+                    self._record_failure(close_error)
+                    self._request_abort()
+            else:
+                self._request_abort()
+
+            if flush and self._failure.done():
+                close_error = self._failure.result()
+        finally:
+            if self._abort_requested:
+                self._request_abort()
+            elif not self._writer_task.done():
+                self._writer_task.cancel()
+
+            await asyncio.gather(self._writer_task, return_exceptions=True)
+            self._cancel_children()
+            if self._children:
+                await asyncio.gather(*self._children, return_exceptions=True)
+                self._children.clear()
+            if self._abort_requested:
+                self._discard_outbound()
+            self._closed.set()
+
+        if close_error is not None:
+            raise close_error
+
+    async def _stop_writer_after_queued_items(self) -> None:
+        stop_task = asyncio.create_task(
+            self._outbound.put(_STOP_WRITER),
+            name="cooking-assistant-writer-stop",
+        )
+        try:
+            done, _ = await asyncio.wait(
+                {stop_task, self._writer_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if self._writer_task in done and not stop_task.done():
+                stop_task.cancel()
+                await asyncio.gather(stop_task, return_exceptions=True)
+                return
+
+            await stop_task
+            await self._writer_task
+        finally:
+            if not stop_task.done():
+                stop_task.cancel()
+                await asyncio.gather(stop_task, return_exceptions=True)
+
+    def _request_abort(self) -> None:
+        self._abort_requested = True
+        self._discard_outbound()
+        if not self._writer_task.done():
+            self._writer_task.cancel()
+        self._cancel_children()
+
+    def _cancel_children(self) -> None:
+        for child in self._children:
+            if not child.done():
+                child.cancel()
+
+    def _discard_outbound(self) -> None:
+        while True:
+            try:
+                self._outbound.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            self._outbound.task_done()
+
+    def _record_failure(self, failure: SessionRuntimeFailure) -> None:
+        if not self._failure.done():
+            self._failure.set_result(failure)
+
+    @staticmethod
+    def _consume_close_exception(task: asyncio.Task[None]) -> None:
+        if not task.cancelled():
+            task.exception()
+
+
+__all__ = [
+    "OutboundOverflowError",
+    "RuntimeCloseTimeoutError",
+    "RuntimeClosedError",
+    "RuntimeWriterError",
+    "SessionRuntime",
+    "SessionRuntimeError",
+    "SessionRuntimeFailure",
+]

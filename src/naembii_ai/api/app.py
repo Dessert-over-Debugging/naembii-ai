@@ -77,7 +77,12 @@ def create_app(settings: Settings, adapters: CookingAssistantAdapters) -> FastAP
             registry=registry,
         )
         setattr(app.state, _REGISTRY_STATE_KEY, registry)
-        configure_connection_handler(app, handler)
+        configure_connection_handler(
+            app,
+            handler,
+            max_text_frame_bytes=settings.realtime.max_text_frame_bytes,
+            max_binary_frame_bytes=settings.realtime.max_binary_frame_bytes,
+        )
         setattr(app.state, _READINESS_STATE_KEY, True)
 
         try:

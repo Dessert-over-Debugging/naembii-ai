@@ -12,6 +12,15 @@ from .ports import (
     TokenVerificationError,
 )
 from .registry import ConnectionRegistry, ConnectionSlot
+from .session_runtime import (
+    OutboundOverflowError,
+    RuntimeClosedError,
+    RuntimeCloseTimeoutError,
+    RuntimeWriterError,
+    SessionRuntime,
+    SessionRuntimeError,
+    SessionRuntimeFailure,
+)
 
 __all__ = [
     "AccessTokenVerifier",
@@ -22,8 +31,15 @@ __all__ = [
     "ConnectionRegistry",
     "ConnectionSlot",
     "ConnectionState",
+    "OutboundOverflowError",
     "RealtimeConnection",
+    "RuntimeCloseTimeoutError",
+    "RuntimeClosedError",
+    "RuntimeWriterError",
     "SessionBootstrap",
     "SessionBootstrapError",
+    "SessionRuntime",
+    "SessionRuntimeError",
+    "SessionRuntimeFailure",
     "TokenVerificationError",
 ]

@@ -18,6 +18,7 @@ from naembii_ai.config import (
 from naembii_ai.modules.cooking_assistant.application.connection_lifecycle import (
     AUTH_OR_PROTOCOL_CLOSE_CODE,
     INTERNAL_ERROR_CLOSE_CODE,
+    MESSAGE_TOO_BIG_CLOSE_CODE,
     NORMAL_CLOSE_CODE,
     OVER_CAPACITY_CLOSE_CODE,
 )
@@ -109,6 +110,8 @@ class StubAgentSessionFactory:
 def create_settings(
     *,
     attach_timeout_seconds: float = 1.0,
+    max_text_frame_bytes: int = 1024,
+    max_binary_frame_bytes: int = 1024,
     max_connections: int = 4,
     max_connections_per_principal: int = 1,
 ) -> Settings:
@@ -129,8 +132,8 @@ def create_settings(
         realtime=RealtimeSettings(
             attach_timeout_seconds=attach_timeout_seconds,
             shutdown_grace_seconds=1.0,
-            max_text_frame_bytes=1024,
-            max_binary_frame_bytes=1024,
+            max_text_frame_bytes=max_text_frame_bytes,
+            max_binary_frame_bytes=max_binary_frame_bytes,
             inbound_queue_capacity=2,
             outbound_queue_capacity=2,
             max_connections=max_connections,
@@ -270,6 +273,83 @@ def test_binary_audio_before_attach_closes_with_protocol_code() -> None:
 
     assert closed.value.code == AUTH_OR_PROTOCOL_CLOSE_CODE
     assert factory.prompt_contexts == []
+
+
+def test_oversized_text_frame_closes_before_bootstrap_side_effects() -> None:
+    adapters, verifier, bootstrap, factory = create_adapters()
+    app = create_app(
+        create_settings(max_text_frame_bytes=4),
+        adapters,
+    )
+
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            WEBSOCKET_PATH,
+            headers=AUTHORIZATION_HEADERS,
+        ) as websocket,
+    ):
+        websocket.send_text("가나")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            websocket.receive_json()
+
+    assert closed.value.code == MESSAGE_TOO_BIG_CLOSE_CODE
+    assert verifier.calls == 1
+    assert bootstrap.calls == []
+    assert factory.prompt_contexts == []
+
+
+def test_oversized_binary_frame_in_ready_closes_with_message_too_big() -> None:
+    adapters, _, _, factory = create_adapters()
+    app = create_app(
+        create_settings(max_binary_frame_bytes=2),
+        adapters,
+    )
+
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            WEBSOCKET_PATH,
+            headers=AUTHORIZATION_HEADERS,
+        ) as websocket,
+    ):
+        websocket.send_json(session_attach_event())
+        assert websocket.receive_json()["type"] == "session.attached"
+        assert websocket.receive_json()["type"] == "assistant.ready"
+
+        websocket.send_bytes(b"\x00\x01\x02")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            websocket.receive_json()
+
+    assert closed.value.code == MESSAGE_TOO_BIG_CLOSE_CODE
+    assert factory.sessions[0].close_calls == 1
+
+
+def test_binary_frame_exactly_at_limit_is_accepted() -> None:
+    adapters, _, _, _ = create_adapters()
+    app = create_app(
+        create_settings(max_binary_frame_bytes=2),
+        adapters,
+    )
+
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            WEBSOCKET_PATH,
+            headers=AUTHORIZATION_HEADERS,
+        ) as websocket,
+    ):
+        websocket.send_json(session_attach_event())
+        assert websocket.receive_json()["type"] == "session.attached"
+        assert websocket.receive_json()["type"] == "assistant.ready"
+
+        websocket.send_bytes(b"\x00\x01")
+        websocket.send_json(assistant_close_event())
+        assert websocket.receive_json()["type"] == "assistant.closed"
+        with pytest.raises(WebSocketDisconnect) as closed:
+            websocket.receive_json()
+
+    assert closed.value.code == NORMAL_CLOSE_CODE
 
 
 def test_missing_and_invalid_authorization_are_rejected_before_accept() -> None:

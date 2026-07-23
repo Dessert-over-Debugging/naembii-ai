@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
+    AssistantAudioChunk,
     ClientAudioChunk,
     ClientTextEvent,
     ServerTextEvent,
@@ -44,6 +45,10 @@ class RealtimeConnection(Protocol):
 
     async def send_event(self, event: ServerTextEvent) -> None:
         """검증된 v1 서버 이벤트를 보냅니다."""
+        ...
+
+    async def send_audio(self, chunk: AssistantAudioChunk) -> None:
+        """검증된 v1 서버 오디오를 보냅니다."""
         ...
 
     async def close(self, code: int = 1000) -> None:
