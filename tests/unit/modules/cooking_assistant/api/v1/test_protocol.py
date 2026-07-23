@@ -11,6 +11,7 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.client_events import (
     SessionAttachEvent,
 )
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import ToolCallEvent
+from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import ClientContext
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.tool_events import (
     CookingStepGoToArguments,
     PlayerSeekArguments,
@@ -67,3 +68,15 @@ def test_cooking_step_go_to_accepts_step_index_zero() -> None:
     arguments = CookingStepGoToArguments(step_index=0)
 
     assert arguments.step_index == 0
+
+
+def test_client_context_accepts_step_index_zero() -> None:
+    # Realtime 계약의 current_step_index는 0부터 시작합니다.
+    context = ClientContext(
+        current_step_index=0,
+        video_position_ms=0,
+        playback_state="PAUSED",
+        timer=None,
+    )
+
+    assert context.current_step_index == 0

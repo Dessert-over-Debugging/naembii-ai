@@ -34,7 +34,7 @@ class TimerSnapshot(ProtocolModel):
 class ClientContext(ProtocolModel):
     """클라이언트가 소유하는 플레이어와 요리 진행 상태입니다."""
 
-    current_step_index: PositiveInt  # 요리 단계 번호는 1부터 시작합니다.
+    current_step_index: NonNegativeInt  # Realtime 계약과 같이 0부터 시작합니다.
     video_position_ms: NonNegativeInt
     playback_state: NonEmptyString
     timer: TimerSnapshot | None

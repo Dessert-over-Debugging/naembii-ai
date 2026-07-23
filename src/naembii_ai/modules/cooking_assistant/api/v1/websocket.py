@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Protocol, cast
 
-from fastapi import APIRouter, FastAPI, WebSocket
+from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 
 from .codec import decode_client_text_event, encode_server_text_event
 from .protocol import (
@@ -35,6 +35,10 @@ class WebSocketConnection:
     async def receive(self) -> ClientTextEvent | ClientAudioChunk:
         """다음 text event 또는 binary audio frame을 수신합니다."""
         message = await self.websocket.receive()
+
+        if message["type"] == "websocket.disconnect":
+            # 클라이언트 단절은 프레임 오류가 아니라 종료 신호로 상위에 전달합니다.
+            raise WebSocketDisconnect(code=int(message.get("code") or 1005))
 
         text_frame = message.get("text")
         if text_frame is not None:

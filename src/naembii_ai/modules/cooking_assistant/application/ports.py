@@ -1,0 +1,101 @@
+"""요리비서 연결 수명주기가 의존하는 최소 포트를 정의합니다."""
+
+from typing import Protocol
+
+from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
+    ClientAudioChunk,
+    ClientTextEvent,
+    ServerTextEvent,
+)
+from naembii_ai.modules.cooking_assistant.domain import (
+    BootstrapContext,
+    PromptContext,
+    VerifiedPrincipal,
+)
+
+
+class TokenVerificationError(Exception):
+    """Access Token이 인증 정책을 통과하지 못했음을 나타냅니다."""
+
+
+class SessionBootstrapError(Exception):
+    """Backend가 요리 세션 문맥을 제공하지 못했음을 나타냅니다."""
+
+
+class AgentSessionError(Exception):
+    """에이전트 세션을 시작하지 못했음을 나타냅니다."""
+
+
+class RealtimeConnection(Protocol):
+    """수명주기에 필요한 v1 WebSocket 연결 동작만 노출합니다."""
+
+    @property
+    def authorization_header(self) -> str | None:
+        """HTTP 101 전에 검증할 인증 헤더를 반환합니다."""
+        ...
+
+    async def accept(self) -> None:
+        """검증이 끝난 연결을 수락합니다."""
+        ...
+
+    async def receive(self) -> ClientTextEvent | ClientAudioChunk:
+        """검증된 v1 이벤트 또는 오디오 프레임을 받습니다."""
+        ...
+
+    async def send_event(self, event: ServerTextEvent) -> None:
+        """검증된 v1 서버 이벤트를 보냅니다."""
+        ...
+
+    async def close(self, code: int = 1000) -> None:
+        """정해진 WebSocket 코드로 연결을 닫습니다."""
+        ...
+
+
+class AccessTokenVerifier(Protocol):
+    """Access Token을 검증해 신뢰 가능한 사용자 주체를 반환합니다."""
+
+    async def verify(self, authorization_header: str) -> VerifiedPrincipal:
+        """서명과 필수 claim을 검증하고 주체를 반환합니다."""
+        ...
+
+
+class SessionBootstrap(Protocol):
+    """Backend를 통해 제품 세션과 공식 레시피 문맥을 조회합니다."""
+
+    async def bootstrap(
+        self,
+        *,
+        cooking_session_id: str,
+        verified_user_id: str,
+        correlation_id: str,
+    ) -> BootstrapContext:
+        """검증된 사용자 기준으로 제품 세션 문맥을 반환합니다."""
+        ...
+
+
+class AgentSession(Protocol):
+    """시작된 에이전트 세션의 최소 수명주기 동작입니다."""
+
+    async def close(self) -> None:
+        """에이전트 세션과 연결된 자원을 정리합니다."""
+        ...
+
+
+class AgentSessionFactory(Protocol):
+    """검증된 프롬프트 문맥으로 에이전트 세션을 시작합니다."""
+
+    async def start(self, *, prompt_context: PromptContext) -> AgentSession:
+        """연결별로 격리된 에이전트 세션을 반환합니다."""
+        ...
+
+
+__all__ = [
+    "AccessTokenVerifier",
+    "AgentSession",
+    "AgentSessionError",
+    "AgentSessionFactory",
+    "RealtimeConnection",
+    "SessionBootstrap",
+    "SessionBootstrapError",
+    "TokenVerificationError",
+]
