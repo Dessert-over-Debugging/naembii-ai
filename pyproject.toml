@@ -17,8 +17,8 @@ dependencies = [
     "langfuse>=4.14.0,<5.0.0",
     # WebSocket·Backend API·도메인 경계의 검증 가능한 데이터 모델을 정의합니다.
     "pydantic>=2.13.0,<3.0.0",
-    # AWS가 주입한 환경변수와 비밀값을 하나의 typed Settings 객체로 검증합니다.
-    "pydantic-settings>=2.6.0,<3.0.0",
+    # YAML 기본값과 AWS가 주입한 환경변수·비밀값을 하나의 typed Settings 객체로 검증합니다.
+    "pydantic-settings[yaml]>=2.6.0,<3.0.0",
     # Backend Access Token의 서명·issuer·audience 등을 안전하게 검증합니다.
     "PyJWT[crypto]>=2.10.0,<3.0.0",
     # AWS 로그 수집에 적합한 구조화(JSON) 로그와 민감정보 redaction 기반을 제공합니다.
