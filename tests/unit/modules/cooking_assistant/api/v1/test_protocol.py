@@ -1,10 +1,7 @@
-"""요리비서 WebSocket v1의 정상 메시지 변환과 계약 위반 거부를 확인합니다."""
+"""요리비서 WebSocket v1의 정상 메시지 변환을 확인합니다."""
 
 import json
 from uuid import UUID
-
-import pytest
-from pydantic import ValidationError
 
 from naembii_ai.modules.cooking_assistant.api.v1.codec import (
     decode_client_text_event,
@@ -66,7 +63,7 @@ def test_encode_tool_call_event() -> None:
     }
 
 
-def test_cooking_step_go_to_rejects_step_index_zero() -> None:
-    # 요리 단계 번호는 1부터 시작하므로 0은 계약 위반입니다.
-    with pytest.raises(ValidationError):
-        CookingStepGoToArguments(step_index=0)
+def test_cooking_step_go_to_accepts_step_index_zero() -> None:
+    arguments = CookingStepGoToArguments(step_index=0)
+
+    assert arguments.step_index == 0

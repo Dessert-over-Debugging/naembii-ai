@@ -81,9 +81,9 @@ class TimerCancelToolCall(_ToolCallPayload):
 
 ## 요리 단계 이동
 class CookingStepGoToArguments(ProtocolModel):
-    """클라이언트가 이동할 1부터 시작하는 요리 단계를 전달합니다."""
+    """클라이언트가 이동할 0부터 시작하는 요리 단계를 전달합니다."""
 
-    step_index: PositiveInt
+    step_index: NonNegativeInt
 
 
 class CookingStepGoToToolCall(_ToolCallPayload):
