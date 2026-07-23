@@ -1,6 +1,6 @@
 """요리비서의 외부 기술과 독립적인 도메인 모델을 제공합니다."""
 
-from .context import (
+from .session_context import (
     BootstrapContext,
     BootstrapSession,
     ClientCookingContext,

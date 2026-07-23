@@ -14,7 +14,7 @@ from naembii_ai.modules.cooking_assistant.adapters.backend_bootstrap import (
 from naembii_ai.modules.cooking_assistant.application.ports import (
     SessionBootstrapError,
 )
-from naembii_ai.modules.cooking_assistant.domain.context import BootstrapContext
+from naembii_ai.modules.cooking_assistant.domain.session_context import BootstrapContext
 
 BASE_URL = "https://backend.example.test"
 SERVICE_CREDENTIAL = "test-service-credential"

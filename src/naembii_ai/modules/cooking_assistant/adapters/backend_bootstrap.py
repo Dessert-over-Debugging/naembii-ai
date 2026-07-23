@@ -11,7 +11,7 @@ from naembii_ai.config import BackendSettings
 from naembii_ai.modules.cooking_assistant.application.ports import (
     SessionBootstrapError,
 )
-from naembii_ai.modules.cooking_assistant.domain.context import (
+from naembii_ai.modules.cooking_assistant.domain.session_context import (
     BootstrapContext,
     BootstrapSession,
     IngredientContext,

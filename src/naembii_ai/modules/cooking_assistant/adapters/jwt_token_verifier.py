@@ -11,7 +11,7 @@ from naembii_ai.config import AuthSettings
 from naembii_ai.modules.cooking_assistant.application.ports import (
     TokenVerificationError,
 )
-from naembii_ai.modules.cooking_assistant.domain.context import VerifiedPrincipal
+from naembii_ai.modules.cooking_assistant.domain.session_context import VerifiedPrincipal
 
 VerificationKey: TypeAlias = AllowedPublicKeys | PyJWK | str | bytes
 
