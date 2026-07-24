@@ -7,8 +7,8 @@
 
 ## Next
 
-- [ ] T-007 ADK run_live 어댑터(Gemini Live·RunConfig·AgentSettings 추가)
-- [ ] T-011 구조화 로깅 인프라 — core structlog 셋업(JSON stdout·레벨 설정 연동·redaction 프로세서), 연결 스코프 문맥 바인딩(bind/contextvars)으로 수명주기 `_log` 반복 제거. FastAPI+structlog 표준 구성 관례 준수
+- [ ] T-007 ADK run_live 어댑터(Gemini Live·RunConfig·AgentSettings 추가, AgentSessionError 하위 오류 계층 도입 및 lifecycle의 광범위 except 축소, 프로덕션 엔트리포인트 main.py 조립)
+- [ ] T-011 구조화 로깅 인프라 — core structlog 셋업(JSON stdout·레벨 설정 연동·redaction 프로세서), 연결 스코프 문맥 바인딩(bind/contextvars)으로 수명주기 `_log` 반복 제거, `_CloseConnection`의 진단 메시지를 redaction 후 로그에 포함. FastAPI+structlog 표준 구성 관례 준수
 
 ## Later
 
