@@ -32,6 +32,7 @@ class _WireModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
+# 세션 검증 클래스
 class _SessionWire(_WireModel):
     cooking_session_id: UUID = Field(alias="cookingSessionId")
     recipe_id: _NonEmptyString = Field(alias="recipeId")
@@ -39,12 +40,14 @@ class _SessionWire(_WireModel):
     started_at: datetime = Field(alias="startedAt")
 
 
+# 레시피 받아오기
 class _RecipeWire(_WireModel):
     recipe_id: _NonEmptyString = Field(alias="recipeId")
     name: _NonEmptyString = Field(alias="name")
     summary: str | None = Field(default=None, alias="summary")
 
 
+# 레시피 단계
 class _RecipeStepWire(_WireModel):
     step_index: _NonNegativeInt = Field(alias="stepIndex")
     instruction: _NonEmptyString = Field(alias="instruction")
@@ -52,6 +55,7 @@ class _RecipeStepWire(_WireModel):
     video_end_ms: _NonNegativeInt | None = Field(default=None, alias="videoEndMs")
 
 
+# 재료 단계
 class _IngredientWire(_WireModel):
     name: _NonEmptyString = Field(alias="name")
     quantity_text: str | None = Field(default=None, alias="quantityText")
@@ -121,7 +125,7 @@ class BackendSessionBootstrap:
                 raise _UnexpectedResponseStatus
 
             wire_context = _BootstrapResponseWire.model_validate_json(response.content)
-            return self._to_domain(wire_context)
+            return self._to_domain(wire_context)  # 최종적으로 프롬프트로 변환되어야하는 응답
         except Exception as error:
             raise SessionBootstrapError(_BOOTSTRAP_FAILED) from error
 

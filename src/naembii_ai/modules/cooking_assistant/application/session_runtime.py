@@ -46,6 +46,14 @@ class RuntimeClosedError(SessionRuntimeError):
     """종료가 시작된 Runtime에 새 작업이 요청되었음을 나타냅니다."""
 
 
+"""SessionRuntimeError
+    ├─ SessionRuntimeFailure
+    │  ├─ OutboundOverflowError
+    │  ├─ RuntimeWriterError
+    │  └─ RuntimeCloseTimeoutError
+    └─ RuntimeClosedError"""
+
+
 @dataclass(frozen=True, slots=True)
 class _EventItem:
     event: ServerTextEvent
@@ -84,6 +92,8 @@ class SessionRuntime:
             raise ValueError("shutdown_grace_seconds must be positive")
 
         self._connection = connection
+
+        # 각 사용자 별로 비동기 큐 생성
         self._inbound: asyncio.Queue[_InboundItem] = asyncio.Queue(maxsize=inbound_queue_capacity)
         self._outbound: asyncio.Queue[_OutboundItem] = asyncio.Queue(
             maxsize=outbound_queue_capacity
@@ -133,7 +143,7 @@ class SessionRuntime:
             coro.close()
             raise
 
-        task = asyncio.create_task(coro, name=name)
+        task = asyncio.create_task(coro, name=name)  # 수행해야하는 작업 생성
         self._children.add(task)
         return task
 
@@ -166,6 +176,7 @@ class SessionRuntime:
     def _enqueue_outbound(self, item: _OutboundItem) -> None:
         self._raise_if_unavailable()
         try:
+            # 이벤트나 오디오를 출력 큐에 넣음
             self._outbound.put_nowait(item)
         except asyncio.QueueFull as exc:
             # 실시간 오디오는 지연 누적보다 연결 중단을 택해 메모리 상한을 고정합니다.
@@ -174,12 +185,20 @@ class SessionRuntime:
             raise failure from exc
 
     async def _handoff_to_writer(self) -> None:
-        """network 완료를 기다리지 않으면서 준비된 단일 writer에 실행권을 넘깁니다."""
+        """network 완료를 기다리지 않으면서 준비된 writer에 실행권을 넘깁니다."""
+
+        # 현재 task 잠시 양보
+        """1. 잠긴 Event 생성
+            2. 다음 이벤트 루프 실행 시 Event를 열도록 예약
+            3. Event가 열릴 때까지 현재 Task 중단
+            4. 이벤트 루프가 writer 등 다른 Task 실행
+            5. Event가 열리면 현재 Task 재개"""
         checkpoint = asyncio.Event()
         asyncio.get_running_loop().call_soon(checkpoint.set)
         await checkpoint.wait()
 
     def _raise_if_unavailable(self) -> None:
+        # 새 작업을 받을 수 있는 런타임인가?
         if self._close_requested:
             raise RuntimeClosedError("session runtime is closing")
         if self._failure.done():
@@ -188,6 +207,7 @@ class SessionRuntime:
     async def _write_outbound(self) -> None:
         try:
             while True:
+                # 출력 큐 담당함
                 item = await self._outbound.get()
                 try:
                     if isinstance(item, _StopWriter):
@@ -207,6 +227,7 @@ class SessionRuntime:
     async def _finish_close(self, *, flush: bool) -> None:
         close_error: SessionRuntimeFailure | None = None
         try:
+            # TODO: 논의사항 : 사용자가 정상 종료를 하더라도, 생성된 음성까지는 내보내야하는가 ?
             if flush and not self._abort_requested:
                 try:
                     async with asyncio.timeout(self._shutdown_grace_seconds):
@@ -241,6 +262,9 @@ class SessionRuntime:
             raise close_error
 
     async def _stop_writer_after_queued_items(self) -> None:
+
+        # 현재 큐에 있는 내용을 모두 보낸 뒤 writer 정상 종료를 위함
+        # flush 가 없으면 이 함수도 수정 필요
         stop_task = asyncio.create_task(
             self._outbound.put(_STOP_WRITER),
             name="cooking-assistant-writer-stop",
@@ -263,6 +287,7 @@ class SessionRuntime:
                 await asyncio.gather(stop_task, return_exceptions=True)
 
     def _request_abort(self) -> None:
+        # 기다리지 않고 바로 취소
         self._abort_requested = True
         self._discard_outbound()
         if not self._writer_task.done():
@@ -270,6 +295,7 @@ class SessionRuntime:
         self._cancel_children()
 
     def _cancel_children(self) -> None:
+        # 자식 task 취소
         for child in self._children:
             if not child.done():
                 child.cancel()

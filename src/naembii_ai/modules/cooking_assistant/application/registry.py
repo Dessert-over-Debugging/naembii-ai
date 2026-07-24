@@ -18,6 +18,8 @@ class ConnectionSlot:
 
     async def release(self) -> None:
         """이미 반환된 슬롯도 안전하게 다시 반환할 수 있게 합니다."""
+
+        # 동일한 슬롯을 여러 번 반환해도 무시하도록
         await self._registry._release(self._slot_id)
 
 
@@ -26,6 +28,11 @@ class _ConnectionRecord:
     """종료 시 연결별 수명주기 작업을 취소하기 위한 내부 기록입니다."""
 
     user_id: str
+    """WebSocket 연결 A
+        └─ Task A
+        └─ ConnectionLifecycleHandler 실행
+            └─ _ConnectionFlow.execute() <- owner_task (서버가 종료될 때 모든 작업을 종료하기 위함)
+    """
     owner_task: asyncio.Task[object] | None
 
 
@@ -40,8 +47,10 @@ class ConnectionRegistry:
     ) -> None:
         self._max_connections = max_connections
         self._max_connections_per_principal = max_connections_per_principal
-        self._records: dict[UUID, _ConnectionRecord] = {}
-        self._principal_counts: Counter[str] = Counter()
+        self._records: dict[UUID, _ConnectionRecord] = {}  # 현재 등록된 모든 연결
+        self._principal_counts: Counter[str] = Counter()  # 사용자별 연결 수
+        # 명세는 사용자별로 1개씩 연결이지만,
+        # 일부 예외(잠깐 끊김) 으로 인해 2개 허용해야하는 상황 고려
         self._lock = asyncio.Lock()
         self._empty = asyncio.Condition(self._lock)
 
@@ -74,12 +83,12 @@ class ConnectionRegistry:
                 owner_task=owner_task,
             )
             self._principal_counts[user_id] += 1
-            return ConnectionSlot(self, slot_id, user_id)
+            return ConnectionSlot(self, slot_id, user_id)  # 연결 허용 및 반환
 
     async def _release(self, slot_id: UUID) -> None:
         """슬롯을 한 번만 제거하고 대기 중인 종료 절차를 깨웁니다."""
         async with self._empty:
-            record = self._records.pop(slot_id, None)
+            record = self._records.pop(slot_id, None)  # 등록된 슬롯 제거
             if record is None:
                 return
 
@@ -92,6 +101,7 @@ class ConnectionRegistry:
     async def close_all(self) -> None:
         """활성 연결 작업을 취소해 각 수명주기의 정리 경로를 실행합니다."""
         current_task = asyncio.current_task()
+        # 연결 task 취소 -> 각 연결 session 정리 ..
         async with self._lock:
             owner_tasks = {
                 record.owner_task

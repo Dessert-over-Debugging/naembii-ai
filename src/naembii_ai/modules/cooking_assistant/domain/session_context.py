@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# 같은 선언이 다른 파일에도 있지만 공유하지 않는 것 추천 -> 의미는 같지만 책임이 다르다
 NonEmptyString = Annotated[str, Field(min_length=1)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 NonEmptySteps = Annotated[tuple["RecipeStepContext", ...], Field(min_length=1)]
@@ -44,7 +45,7 @@ class RecipeStepContext(_DomainModel):
     """Backend 레시피의 순서가 지정된 단일 조리 단계입니다."""
 
     step_index: NonNegativeInt
-    instruction: NonEmptyString
+    instruction: NonEmptyString  # 조리 지시 내용
     video_start_ms: NonNegativeInt | None = None
     video_end_ms: NonNegativeInt | None = None
 

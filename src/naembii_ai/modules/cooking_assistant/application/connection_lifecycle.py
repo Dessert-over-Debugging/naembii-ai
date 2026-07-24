@@ -112,6 +112,7 @@ _DEFERRED_READY_EVENT: Final = "DEFERRED_READY_EVENT"
 class ConnectionState(StrEnum):
     """요리비서 연결 수명주기의 허용된 상태를 정의합니다."""
 
+    # 주로 로그에 현재 상태를 기록하기 위함
     AWAITING_ATTACH = "AWAITING_ATTACH"
     SESSION_ATTACHED = "SESSION_ATTACHED"
     UPSTREAM_CONNECTING = "UPSTREAM_CONNECTING"
@@ -123,10 +124,12 @@ class ConnectionState(StrEnum):
 class _CloseConnection(Exception):
     """단계가 결정한 연결 종료 정보를 단일 실행 경계로 전달합니다."""
 
+    ""
+
     def __init__(
         self,
         *,
-        close_code: int,
+        close_code: int,  # 웹소켓 종료 코드 (1000, 1008, 1009, 1011, 1013)
         error_code: str | None,
         log_level: int,
         closed_reason: AssistantCloseReason | None = None,
@@ -140,6 +143,9 @@ class _CloseConnection(Exception):
 
 class ConnectionLifecycleHandler:
     """인증된 연결에 격리된 요리비서 세션을 준비하고 정리합니다."""
+
+    """TODO: 현재 error_message 사용 안함 -> log 함수 core/ 통합 후,
+    error_message를 log에 포함시키는 방식으로 변경 필요"""
 
     def __init__(
         self,
@@ -166,10 +172,12 @@ class ConnectionLifecycleHandler:
             registry=self._registry,
             connection=connection,
         )
+        # 비동기로 flow 만들기
         await flow.execute()
 
 
 @dataclass(slots=True, kw_only=True)
+# slots=true : 정의되지 않은 속성 추가 방지
 class _ConnectionFlow:
     """연결 하나에만 속하는 상태와 실행 단계를 관리합니다."""
 
@@ -195,6 +203,7 @@ class _ConnectionFlow:
 
         try:
             await self._run_flow()
+            # 오류별 종료 정책
         except _CloseConnection as decision:
             self._apply_close_decision(decision)
         except FrameTooLargeError:
@@ -294,6 +303,7 @@ class _ConnectionFlow:
     async def _acquire_slot(self, principal: VerifiedPrincipal) -> None:
         """인증된 사용자 기준의 연결 한도를 런타임 생성 전에 적용합니다."""
         self.slot = await self.registry.acquire(principal.user_id)
+        # 연결 할 수 있는 자리가 있는지, 사용자별 1개씩 연결이 되었는지
         if self.slot is None:
             raise _CloseConnection(
                 close_code=OVER_CAPACITY_CLOSE_CODE,
@@ -321,6 +331,9 @@ class _ConnectionFlow:
 
     async def _await_attach(self) -> SessionAttachEvent:
         """최초 유효 연결 이벤트만 다음 준비 단계로 전달합니다."""
+        """WebSocket 수락한 직후, 클라이언트의 첫 이벤트가 session.attach인지 (요청)"""
+
+        # 이미 생성된 런타임
         runtime = self.runtime
         assert runtime is not None
         try:
@@ -334,6 +347,8 @@ class _ConnectionFlow:
             ) from None
 
         if isinstance(first_event, AssistantCloseEvent):
+            # 세션을 연결하지 않고, 바로 종료를 요청한 경우
+            # TO DO: 이런 경우가 필요할까? 논의 필요
             raise _CloseConnection(
                 close_code=NORMAL_CLOSE_CODE,
                 error_code=None,
@@ -359,7 +374,7 @@ class _ConnectionFlow:
         client_context = self._translate_client_context(attach_event.payload.client_context)
         assert self.correlation_id is not None
         try:
-            bootstrap_context = await self.session_bootstrap.bootstrap(
+            bootstrap_context = await self.session_bootstrap.bootstrap(  # 백엔드 요청
                 cooking_session_id=str(attach_event.payload.cooking_session_id),
                 verified_user_id=principal.user_id,
                 correlation_id=self.correlation_id,
@@ -379,7 +394,10 @@ class _ConnectionFlow:
     async def _send_session_attached(self) -> None:
         """상태 관측이 성공 이벤트 전송보다 먼저 기록되게 유지합니다."""
         runtime = self.runtime
+
         assert runtime is not None
+        # 만약 runtime이 None이면, assert error
+
         self.state = ConnectionState.SESSION_ATTACHED
         self._log(
             logging.INFO,
@@ -397,6 +415,7 @@ class _ConnectionFlow:
 
     async def _start_agent_session(self, prompt_context: PromptContext) -> None:
         """외부 세션 시작 전에 연결 상태를 관측 가능하게 전이합니다."""
+        """TODO: ADK 구현 및 연결 필요"""
         self.state = ConnectionState.UPSTREAM_CONNECTING
         self._log(
             logging.INFO,
@@ -432,6 +451,7 @@ class _ConnectionFlow:
         await runtime.send_event(
             AssistantReadyEvent(
                 type="assistant.ready",
+                # client에 ready 이벤트를 보냄
                 payload=AssistantReadyPayload(accepting_audio=True),
             )
         )
@@ -442,6 +462,7 @@ class _ConnectionFlow:
         assert runtime is not None
         while True:
             event = await self._receive(self.connection, runtime)
+            # 음성 대기
             if isinstance(event, AssistantCloseEvent):
                 raise _CloseConnection(
                     close_code=NORMAL_CLOSE_CODE,
@@ -511,6 +532,8 @@ class _ConnectionFlow:
                     )
 
             flush_runtime = self.accepted and self.closed_reason is not None
+            """ TODO: 논의 포인트 -> 사용자가 종료 요청을 보낼 때 모델이 말을 하고 있다면,
+            그 출력을 전부 내보내고 종료할지 (정상 종료, 예외 종료에 따라 다른지)"""
             if self.runtime is not None and self.closed_reason is not None:
                 try:
                     await self.runtime.send_event(
@@ -571,6 +594,8 @@ class _ConnectionFlow:
         runtime: SessionRuntime,
     ) -> ClientTextEvent | ClientAudioChunk:
         """socket 입력을 기다리는 동안 writer 실패도 즉시 수명주기에 전달합니다."""
+
+        # 클라이언트가 다음 이벤트를 보낼 때까지 or Runtime에서 실패가 발생할 때까지
         receive_task = asyncio.create_task(
             connection.receive(),
             name="cooking-assistant-socket-receive",
@@ -617,6 +642,7 @@ class _ConnectionFlow:
         """로그에서 원본 사용자 식별자를 복구하기 어렵게 줄입니다."""
         return hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:16]
 
+    # TODO: core/ 로직 이동 후, 리팩토링 필요
     @staticmethod
     def _log(
         level: int,

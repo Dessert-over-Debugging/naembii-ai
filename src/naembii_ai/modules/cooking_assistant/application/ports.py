@@ -14,6 +14,8 @@ from naembii_ai.modules.cooking_assistant.domain import (
     VerifiedPrincipal,
 )
 
+# 에러 클래스 = 에러의 종류를 코드가 구분하기 위함 (문자열 비교 X)
+
 
 class TokenVerificationError(Exception):
     """Access Token이 인증 정책을 통과하지 못했음을 나타냅니다."""
@@ -23,6 +25,8 @@ class SessionBootstrapError(Exception):
     """Backend가 요리 세션 문맥을 제공하지 못했음을 나타냅니다."""
 
 
+# 7.24 기준 아직 사용되지 않음
+# 왜 세션을 시작하지 못했는지 각 세부별 에러 클래스로 상속
 class AgentSessionError(Exception):
     """에이전트 세션을 시작하지 못했음을 나타냅니다."""
 
@@ -67,6 +71,8 @@ class AccessTokenVerifier(Protocol):
 class SessionBootstrap(Protocol):
     """Backend를 통해 제품 세션과 공식 레시피 문맥을 조회합니다."""
 
+    # 메모리에 들고 있어야함 (세션이 살아있는 동안)
+    # 메모리 저장 로직은 세션 런타임에 존재
     async def bootstrap(
         self,
         *,
