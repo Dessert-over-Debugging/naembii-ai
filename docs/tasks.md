@@ -7,6 +7,7 @@
 
 ## Next
 - [ ] T-011 구조화 로깅 인프라 — core structlog 셋업(JSON stdout·레벨 설정 연동·redaction 프로세서), 연결 스코프 문맥 바인딩(bind/contextvars)으로 수명주기 `_log` 반복 제거, `_CloseConnection`의 진단 메시지를 redaction 후 로그에 포함. FastAPI+structlog 표준 구성 관례 준수
+- [ ] T-012 에이전트 프롬프트 평가 시나리오 구축(정상·모호·위험 요청, 레시피 텍스트 주입 시도, 도구 실패·클라이언트 명령 실패) — 프롬프트가 실제 모델 트래픽을 받는 T-008 착수 전 또는 동시 완료 필요(코덱스 2차 리뷰 F-003A 보류 조건)
 
 ## Later
 

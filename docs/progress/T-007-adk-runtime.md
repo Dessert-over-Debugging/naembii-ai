@@ -19,3 +19,15 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   시작 실패 Runner 정리, 종료 훅 제한). F-001 잔여(ready와 setupComplete 시점 불일치)는 ADK 미노출 한계로
   계약 문서 open question 등록 후 T-008로 보류. 검증 라운드 2회로 수렴, 잔여 회귀 없음 확인.
 - Next: T-008 음성 인터랙션 루프(barge-in, ready 시점 보강), T-011 구조화 로깅.
+
+## 2026-07-24T15:46:44+0900 Codex 2차 독립 검증(fresh session) 및 보강
+
+- Done: 사용자 요청으로 새 Codex 세션에서 커밋된 T-007 전체(base dev) 재검증 — high 1·medium 2 발견,
+  전부 수용 수정: `_finish_close`의 runner.close 시간 제한, 소유권 이전 전(start 반환 전) 취소 시 세션 정리
+  (`_probe_startup_failure` 분리), 프롬프트 데이터 경계([데이터 취급 원칙] 섹션 + 외부 필드 개행·제어문자
+  정규화 `_sanitize_field`). 검증 라운드에서 F-001·F-002 확정, F-003 구조 방어 확정.
+  ruff/mypy/`uv run pytest -q` 95 passed. changed: adapters/adk_agent_session.py, agent/prompt.py,
+  해당 테스트 2종.
+- Decided: 모델 행동 평가 시나리오(F-003A, low)는 T-012로 보류 — 현재 단계에서는 이벤트를 폐기하므로
+  프롬프트가 실제 모델 행동에 노출되지 않으며, T-008 착수 전 또는 동시 완료를 조건으로 tasks.md Next에 명시.
+- Next: T-012(프롬프트 평가 시나리오) → T-008 순서로 진행.
