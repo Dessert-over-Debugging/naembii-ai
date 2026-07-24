@@ -115,7 +115,12 @@ def test_websocket_delegates_normal_connection_flow() -> None:
 
     app = FastAPI()
     app.include_router(router)
-    configure_connection_handler(app, handle_connection)
+    configure_connection_handler(
+        app,
+        handle_connection,
+        max_text_frame_bytes=4096,
+        max_binary_frame_bytes=4096,
+    )
 
     with (
         TestClient(app) as client,

@@ -6,4 +6,5 @@
   - [0001 — Agent workflow skills and worklog](adr/0001-agent-workflow-skills-and-worklog.md)
 - [contracts/](contracts/) — WebSocket 프로토콜·backend internal API 계약 문서
   - [Cooking Assistant WebSocket v1 정상 흐름](contracts/cooking-assistant-websocket-v1.md)
+  - [Backend Internal API — AI Session Bootstrap](contracts/backend-internal-api.md)
 - runbooks/ — 운영 절차 (첫 절차 확정 시 생성)

@@ -6,6 +6,9 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 기준이며, 이 문서는 이벤트 순서와 생명주기 의미를 보완합니다. 실패 경로,
 클라이언트 WebSocket 재연결과 백그라운드 동작은 현재 범위에서 제외합니다.
 
+- Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 1.0.0 (AsyncAPI 3.0.0)
+- Last verified: 2026-07-23
+
 ## Phase 1 Barge-in 계약
 
 - AI 응답 중 클라이언트가 보내는 `input_audio.started`는 기존 응답 중단과 새
@@ -294,3 +297,53 @@ sequenceDiagram
 
     A-->>F: [WSS Close] 정상 종료<br/>code=1000 · reason=normal_closure
 ```
+
+## 서버 연결 상태 전이 (Phase 1)
+
+AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독립적으로
+실행합니다. 상태는 서버 내부 구현이며 공개 이벤트로 노출하지 않습니다.
+
+| 상태 | 진입 조건 | 이 상태에서 허용되는 클라이언트 입력 | 그 외 입력 |
+| --- | --- | --- | --- |
+| `AWAITING_ATTACH` | 토큰 검증과 연결 수 제한 통과 후 HTTP 101 | `session.attach`, `assistant.close` | 프로토콜 위반으로 종료 (close 1008) |
+| `SESSION_ATTACHED` | backend bootstrap 성공, `session.attached(accepting_audio=false)` 송신 | 서버 내부 전이 상태 (수신 대기 없음) | — |
+| `UPSTREAM_CONNECTING` | Agent runtime 연결 시작 | 서버 내부 전이 상태 | 실패 시 close 1011 |
+| `READY` | runtime 준비 완료, `assistant.ready(accepting_audio=true)` 송신 | `input_audio.*`, binary audio, `tool.result`, `assistant.close` | 중복 `session.attach`는 close 1008 |
+| `CLOSING` | `assistant.close` 수신 또는 서버 종료 | 신규 입력 차단, 진행 작업 취소·정리 | — |
+| `CLOSED` | `assistant.closed` 송신 후 close 1000, 또는 오류 종료 | — | — |
+
+추가 규칙:
+
+- `session.attach`는 `AWAITING_ATTACH` 진입 후 설정된 attach timeout 안에
+  도착해야 하며, 초과 시 close 1008로 종료합니다.
+- `assistant.close`는 어느 상태에서든 수신 가능하고 항상 동일한 정리 경로
+  (runtime 정리 → `assistant.closed` → close 1000)를 사용합니다.
+- 모든 종료 경로(정상·오류·클라이언트 단절·서버 종료)는 단일 cleanup 경로를
+  거치며, agent runtime 정리와 연결 레지스트리 해제를 반드시 수행합니다.
+
+## Open questions
+
+- WebSocket close code 정책: Realtime 1.0.0 명세는 오류 이벤트를 의도적으로
+  제외하고 있어, 인증 실패·프로토콜 위반(1008), 프레임 크기 초과(1009),
+  용량 초과(1013), 내부 오류(1011)의 close code 매핑은 현재 AI 서버 내부
+  정책입니다. 클라이언트가 이 코드에 의존하려면 백엔드·클라이언트와 합의 후
+  명세에 승격해야 합니다. (담당: AI 서버 → 클라이언트 팀 공유 필요, 상태: 미합의)
+- 프레임 크기 제한: 텍스트·바이너리 프레임 최대 크기는 서버 설정
+  (`max_text_frame_bytes`·`max_binary_frame_bytes`)으로 강제하며 초과 시
+  close 1009로 종료합니다. 공개 명세에는 아직 제한값이 없으므로 클라이언트와
+  공유가 필요합니다. (상태: 미합의)
+- attach 전 `assistant.close`: 현재 서버는 `session.attach` 없이 도착한
+  `assistant.close`도 정상 종료 경로(assistant.closed → 1000)로 처리합니다.
+  클라이언트가 실제로 이 시퀀스를 보내는 경우가 있는지 확인이 필요하며,
+  불필요하다면 프로토콜 위반(1008)으로 좁힐 수 있습니다.
+  (담당: 클라이언트 팀 확인, 상태: 미합의)
+- 종료 시 진행 중 응답 처리: 사용자가 `assistant.close`를 보낸 시점에 AI 음성
+  출력이 진행 중이면, 현재 서버는 큐에 남은 출력을 flush한 뒤 종료합니다.
+  즉시 중단할지, 이벤트만 전달하고 오디오는 폐기할지 등 UX 정책 결정이
+  필요합니다. 음성 스트리밍 구현 착수 전에 확정해야 합니다.
+  (담당: 제품/클라이언트 팀, 상태: 미합의)
+- 재연결과 사용자별 연결 한도: Phase 1 계약은 재연결을 다루지 않지만, 순간
+  단절 시 죽은 연결이 정리되기 전 새 연결이 한도(사용자별 1개)에 걸릴 수
+  있습니다. 재연결 정책 논의 시 "기존 연결 강제 퇴출" 또는 "일시 2개 허용"
+  중 하나와 함께 한도의 성격(운영값 vs 불변식)을 결정해야 합니다.
+  (담당: 팀 공통, 상태: 미합의)

@@ -1,9 +1,9 @@
 """Swagger MCP 계약에 맞춰 요리비서 WebSocket v1을 제공합니다."""
 
 from dataclasses import dataclass
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 
-from fastapi import APIRouter, FastAPI, WebSocket
+from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 
 from .codec import decode_client_text_event, encode_server_text_event
 from .protocol import (
@@ -15,6 +15,29 @@ from .protocol import (
 
 # 앱 전역에 연결 처리기에 해당하는 속성 이름표 (71 lines)
 _HANDLER_STATE_KEY = "cooking_assistant_v1_connection_handler"
+_FRAME_LIMITS_STATE_KEY = "cooking_assistant_v1_frame_limits"
+
+
+class FrameTooLargeError(Exception):
+    """원본 WebSocket frame이 배포 설정의 크기 한도를 넘었음을 나타냅니다."""
+
+    def __init__(
+        self,
+        *,
+        frame_kind: Literal["text", "binary"],
+        actual_bytes: int,
+        maximum_bytes: int,
+    ) -> None:
+        super().__init__(f"{frame_kind} frame exceeds configured byte limit")
+        self.frame_kind = frame_kind
+        self.actual_bytes = actual_bytes
+        self.maximum_bytes = maximum_bytes
+
+
+@dataclass(frozen=True, slots=True)
+class _FrameLimits:
+    max_text_frame_bytes: int
+    max_binary_frame_bytes: int
 
 
 @dataclass(slots=True)
@@ -22,6 +45,8 @@ class WebSocketConnection:
     """FastAPI WebSocket을 v1 이벤트와 binary audio 단위로 다룹니다."""
 
     websocket: WebSocket
+    max_text_frame_bytes: int
+    max_binary_frame_bytes: int
 
     @property
     def authorization_header(self) -> str | None:
@@ -36,12 +61,30 @@ class WebSocketConnection:
         """다음 text event 또는 binary audio frame을 수신합니다."""
         message = await self.websocket.receive()
 
+        if message["type"] == "websocket.disconnect":
+            # 클라이언트 단절은 프레임 오류가 아니라 종료 신호로 상위에 전달합니다.
+            raise WebSocketDisconnect(code=int(message.get("code") or 1005))
+
         text_frame = message.get("text")
         if text_frame is not None:
+            text_size = len(text_frame.encode("utf-8"))
+            if text_size > self.max_text_frame_bytes:
+                raise FrameTooLargeError(
+                    frame_kind="text",
+                    actual_bytes=text_size,
+                    maximum_bytes=self.max_text_frame_bytes,
+                )
             return decode_client_text_event(text_frame)
 
         binary_frame = message.get("bytes")
         if binary_frame is not None:
+            binary_size = len(binary_frame)
+            if binary_size > self.max_binary_frame_bytes:
+                raise FrameTooLargeError(
+                    frame_kind="binary",
+                    actual_bytes=binary_size,
+                    maximum_bytes=self.max_binary_frame_bytes,
+                )
             return ClientAudioChunk(data=binary_frame)
 
         raise RuntimeError("expected a WebSocket text or binary frame")
@@ -68,9 +111,23 @@ class ConnectionHandler(Protocol):
         ...
 
 
-def configure_connection_handler(app: FastAPI, handler: ConnectionHandler) -> None:
-    """애플리케이션 시작 시 v1 연결 처리기를 한 번 등록합니다."""
+def configure_connection_handler(
+    app: FastAPI,
+    handler: ConnectionHandler,
+    *,
+    max_text_frame_bytes: int,
+    max_binary_frame_bytes: int,
+) -> None:
+    """애플리케이션 시작 시 v1 처리기와 transport 제한을 함께 등록합니다."""
     setattr(app.state, _HANDLER_STATE_KEY, handler)
+    setattr(
+        app.state,
+        _FRAME_LIMITS_STATE_KEY,
+        _FrameLimits(
+            max_text_frame_bytes=max_text_frame_bytes,
+            max_binary_frame_bytes=max_binary_frame_bytes,
+        ),
+    )
 
 
 def _get_connection_handler(websocket: WebSocket) -> ConnectionHandler:
@@ -81,6 +138,14 @@ def _get_connection_handler(websocket: WebSocket) -> ConnectionHandler:
     )
 
 
+def _get_frame_limits(websocket: WebSocket) -> _FrameLimits:
+    """애플리케이션에 등록된 원본 frame 크기 제한을 반환합니다."""
+    return cast(
+        _FrameLimits,
+        getattr(websocket.app.state, _FRAME_LIMITS_STATE_KEY),
+    )
+
+
 router = APIRouter()
 
 
@@ -88,11 +153,19 @@ router = APIRouter()
 async def cooking_assistant_realtime(websocket: WebSocket) -> None:
     """요리비서 v1 연결을 application 연결 처리기에 전달합니다."""
     handler = _get_connection_handler(websocket)
-    await handler(WebSocketConnection(websocket=websocket))
+    limits = _get_frame_limits(websocket)
+    await handler(
+        WebSocketConnection(
+            websocket=websocket,
+            max_text_frame_bytes=limits.max_text_frame_bytes,
+            max_binary_frame_bytes=limits.max_binary_frame_bytes,
+        )
+    )
 
 
 __all__ = [
     "ConnectionHandler",
+    "FrameTooLargeError",
     "WebSocketConnection",
     "configure_connection_handler",
     "router",
