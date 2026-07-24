@@ -1,5 +1,7 @@
 """프로덕션 엔트리포인트가 실어댑터로 앱을 조립하는지 확인합니다."""
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -36,7 +38,15 @@ def set_required_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(name, value)
 
 
+@pytest.fixture
+def isolated_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """저장소의 config.yaml·config.local.yaml이 테스트 결과에 섞이지 않게 합니다."""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
 def test_production_app_assembles_and_reports_ready(
+    isolated_cwd: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_required_environment(monkeypatch)
@@ -53,6 +63,7 @@ def test_production_app_assembles_and_reports_ready(
 
 
 def test_production_app_serves_realtime_route_with_real_verifier(
+    isolated_cwd: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_required_environment(monkeypatch)

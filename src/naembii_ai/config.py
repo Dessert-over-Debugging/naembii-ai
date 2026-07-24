@@ -143,7 +143,9 @@ class Settings(BaseSettings):
         env_prefix="NAEMBII_AI_",
         env_nested_delimiter="__",
         env_ignore_empty=True,
-        yaml_file="config.yaml",
+        # 공유 기본값(config.yaml, 커밋 대상) 위에 로컬 전용 값
+        # (config.local.yaml, gitignore 대상)을 덮어씁니다. 없는 파일은 무시됩니다.
+        yaml_file=("config.yaml", "config.local.yaml"),
         yaml_file_encoding="utf-8",
         extra="forbid",
         frozen=True,
@@ -167,13 +169,14 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """명시적 입력, 환경변수, Secret, YAML 순서로 설정을 병합합니다."""
+        """명시적 입력, 환경변수, Secret, YAML(공유→로컬) 순서로 설정을 병합합니다."""
         del cls, dotenv_settings
         return (
             init_settings,
             env_settings,
             file_secret_settings,
-            YamlConfigSettingsSource(settings_cls),
+            # deep merge라서 로컬 파일이 섹션 일부만 덮어써도 공유 기본값이 유지됩니다.
+            YamlConfigSettingsSource(settings_cls, deep_merge=True),
         )
 
 

@@ -18,4 +18,5 @@ htmlcov/
 # Local secrets and operating-system files
 .env
 .env.*
+config.local.yaml
 .DS_Store
