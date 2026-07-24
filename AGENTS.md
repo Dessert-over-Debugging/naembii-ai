@@ -168,6 +168,9 @@ product cooking session to completed, cancelled, or expired.
 
 - Use Python type hints for application code. Keep async I/O non-blocking and
   make ownership/cancellation of background tasks explicit.
+- Write all code comments in Korean. Keep them concise and use plain language so
+  a first-time reader can immediately understand what the code does and why it
+  exists; do not merely restate obvious syntax.
 - Run formatting, linting, type checking, unit tests, integration tests, and
   contract tests appropriate to the change before considering work complete.
 - Contract changes require: schema update, compatibility decision, backend/client

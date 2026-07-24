@@ -1,0 +1,76 @@
+"""시작 설정의 로딩과 유효성 검사를 확인합니다."""
+
+import pytest
+from pydantic import ValidationError
+
+from naembii_ai.config import AppEnvironment, LogLevel, Settings
+
+# 설정 로딩 테스트에 필요한 환경변수입니다.
+REQUIRED_ENVIRONMENT = {
+    "NAEMBII_AI_ENVIRONMENT": "development",
+    "NAEMBII_AI_AUTH__ISSUER": "https://auth.example.test",
+    "NAEMBII_AI_AUTH__AUDIENCE": "naembii-ai",
+    "NAEMBII_AI_AUTH__JWKS_URL": "https://auth.example.test/.well-known/jwks.json",
+    "NAEMBII_AI_BACKEND__BASE_URL": "https://backend.example.test",
+    "NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL": "test-service-credential",
+    "NAEMBII_AI_BACKEND__CONNECT_TIMEOUT_SECONDS": "1.5",
+    "NAEMBII_AI_BACKEND__REQUEST_TIMEOUT_SECONDS": "3.0",
+    "NAEMBII_AI_REALTIME__ATTACH_TIMEOUT_SECONDS": "5.0",
+    "NAEMBII_AI_REALTIME__SHUTDOWN_GRACE_SECONDS": "15.0",
+    "NAEMBII_AI_REALTIME__MAX_TEXT_FRAME_BYTES": "65536",
+    "NAEMBII_AI_REALTIME__MAX_BINARY_FRAME_BYTES": "65536",
+    "NAEMBII_AI_REALTIME__INBOUND_QUEUE_CAPACITY": "32",
+    "NAEMBII_AI_REALTIME__OUTBOUND_QUEUE_CAPACITY": "32",
+    "NAEMBII_AI_REALTIME__MAX_CONNECTIONS": "100",
+    "NAEMBII_AI_REALTIME__MAX_CONNECTIONS_PER_PRINCIPAL": "1",
+}
+
+
+def set_required_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """테스트에 필요한 비운영 설정을 환경변수로 구성합니다."""
+    for name, value in REQUIRED_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_settings_load_nested_environment_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_required_environment(monkeypatch)
+    monkeypatch.setenv("NAEMBII_AI_OBSERVABILITY__LOG_LEVEL", "DEBUG")
+
+    settings = Settings()
+
+    assert settings.environment is AppEnvironment.DEVELOPMENT
+    assert settings.observability.log_level is LogLevel.DEBUG
+    assert settings.realtime.max_connections == 100
+    assert settings.backend.service_credential.get_secret_value() == ("test-service-credential")
+    assert "test-service-credential" not in str(settings.backend.service_credential)
+
+
+def test_settings_fail_when_required_configuration_is_missing() -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_prefix="NAEMBII_AI_MISSING_TEST_")
+
+
+def test_settings_reject_unsecured_jwt_algorithm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_required_environment(monkeypatch)
+    monkeypatch.setenv("NAEMBII_AI_AUTH__ALGORITHMS", '["none"]')
+
+    with pytest.raises(ValidationError, match="unsecured JWT 'none'"):
+        Settings()
+
+
+def test_settings_reject_principal_limit_above_process_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_required_environment(monkeypatch)
+    monkeypatch.setenv("NAEMBII_AI_REALTIME__MAX_CONNECTIONS", "10")
+    monkeypatch.setenv("NAEMBII_AI_REALTIME__MAX_CONNECTIONS_PER_PRINCIPAL", "11")
+
+    with pytest.raises(
+        ValidationError,
+        match="max_connections_per_principal cannot exceed max_connections",
+    ):
+        Settings()
