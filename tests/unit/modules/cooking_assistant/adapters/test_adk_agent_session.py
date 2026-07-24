@@ -75,9 +75,11 @@ class FakeLiveRunner:
         *,
         behavior: _RunnerBehavior = "normal",
         close_failure: Exception | None = None,
+        close_hangs: bool = False,
     ) -> None:
         self.behavior = behavior
         self.close_failure = close_failure
+        self.close_hangs = close_hangs
         self.fail_trigger = asyncio.Event()
         self.run_live_calls: list[dict[str, object]] = []
         self.close_calls = 0
@@ -117,6 +119,8 @@ class FakeLiveRunner:
 
     async def close(self) -> None:
         self.close_calls += 1
+        if self.close_hangs:
+            await asyncio.Event().wait()
         if self.close_failure is not None:
             raise self.close_failure
 
@@ -422,6 +426,46 @@ async def test_cancelled_close_caller_still_completes_cleanup() -> None:
 
     # 호출자가 취소돼도 독립 정리 작업은 끝까지 진행되어야 합니다.
     await asyncio.wait_for(session.close(), timeout=1.0)
+    assert runner.close_calls == 1
+
+
+async def test_hanging_runner_close_raises_typed_close_error() -> None:
+    runner = FakeLiveRunner(close_hangs=True)
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = AdkAgentSessionFactory(
+        create_agent_settings(close_timeout_seconds=0.05),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    # 멈춘 Runner 정리가 연결 정리 경로를 무한정 붙잡으면 안 됩니다.
+    with pytest.raises(AgentSessionCloseError):
+        await asyncio.wait_for(session.close(), timeout=1.0)
+
+
+class _CancelDuringProbeFactory(AdkAgentSessionFactory):
+    """소유권 이전 직전(시작 승격 확인 중)의 취소를 결정적으로 재현합니다."""
+
+    async def _probe_startup_failure(self, session: object) -> None:
+        del session
+        raise asyncio.CancelledError
+
+
+async def test_cancelled_probe_before_ownership_transfer_cleans_up() -> None:
+    runner = FakeLiveRunner()
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = _CancelDuringProbeFactory(create_agent_settings(), runtime_builder=builder)
+
+    with pytest.raises(asyncio.CancelledError):
+        await factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+
+    # 수명주기에 세션이 넘어가기 전의 취소는 팩토리가 자원을 회수해야 합니다.
     assert runner.close_calls == 1
 
 

@@ -202,7 +202,9 @@ class AdkAgentSession:
                 # 정리 제한을 넘긴 스트림은 취소로 강제 회수합니다.
                 self._event_task.cancel()
             await asyncio.gather(self._event_task, return_exceptions=True)
-            await self._runner.close()
+            # Runner 정리도 외부 호출이므로 같은 제한 안에서 끝나야 합니다.
+            async with asyncio.timeout(self._close_timeout_seconds):
+                await self._runner.close()
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -310,16 +312,26 @@ class AdkAgentSessionFactory:
             event_stream=event_stream,
             close_timeout_seconds=self._settings.close_timeout_seconds,
         )
-        # 잘못된 실행 설정처럼 스트림이 즉시 실패하는 경우는 READY로 가지 않고
-        # 시작 실패로 승격합니다. 이후의 실패는 wait_for_failure가 전달합니다.
+        try:
+            await self._probe_startup_failure(session)
+        except (asyncio.CancelledError, AgentSessionStartError):
+            # start가 반환되기 전에는 수명주기가 세션을 모르는 상태이므로,
+            # 소유권 이전 전의 취소·승격 실패 정리는 팩토리가 책임집니다.
+            with suppress(AgentSessionError, asyncio.CancelledError):
+                await session.close()
+            raise
+        return session
+
+    async def _probe_startup_failure(self, session: AdkAgentSession) -> None:
+        """잘못된 실행 설정처럼 즉시 드러나는 스트림 실패를 시작 실패로 승격합니다.
+
+        이후의 실패는 wait_for_failure가 수명주기에 전달합니다.
+        """
         for _ in range(_STARTUP_FAILURE_PROBE_ITERATIONS):
             await asyncio.sleep(0)
         startup_failure = session.startup_failure()
         if startup_failure is not None:
-            with suppress(AgentSessionError):
-                await session.close()
             raise AgentSessionStartError("agent session start failed") from startup_failure
-        return session
 
     async def _close_runner_after_start_failure(self, runner: AdkLiveRunner) -> None:
         try:
