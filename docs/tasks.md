@@ -12,6 +12,7 @@
 ## Later
 
 - [ ] T-008 음성 인터랙션 루프와 barge-in(interaction_id 수명주기, assistant.ready와 Gemini setupComplete 시점 보강 — 계약 문서 open question 참조)
+- [ ] T-013 실시간 전사 이벤트(사용자 발화·AI 응답 transcript를 웹에 라이브 표시) — Swagger additive 버전 등록·클라이언트 합의 선행, 구현은 T-008 이벤트 소비 루프에 브리지, blocked-by: T-008
 - [ ] T-009 UI 툴 호출 브리지(tool.call/tool.result·client_context 갱신)
 - [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain)
 
