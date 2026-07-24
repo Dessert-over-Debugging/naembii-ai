@@ -1,6 +1,8 @@
 """요리비서 연결 수명주기가 의존하는 최소 포트를 정의합니다."""
 
-from typing import NoReturn, Protocol
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Literal, NoReturn, Protocol
 
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
@@ -98,8 +100,25 @@ class SessionBootstrap(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class AgentTranscript:
+    """에이전트 세션이 전달하는 음성 전사 조각입니다.
+
+    SDK 타입이 application 경계를 넘지 않도록 어댑터가 이 형태로 변환합니다.
+    """
+
+    # user = 사용자 발화 전사, assistant = AI 음성 응답 전사
+    source: Literal["user", "assistant"]
+    text: str
+    finished: bool
+
+
 class AgentSession(Protocol):
     """시작된 에이전트 세션의 최소 수명주기 동작입니다."""
+
+    def transcripts(self) -> AsyncIterator[AgentTranscript]:
+        """세션이 끝날 때까지 전사 조각을 도착 순서대로 내보냅니다."""
+        ...
 
     async def wait_for_failure(self) -> NoReturn:
         """세션이 계속될 수 없을 때까지 기다린 뒤 typed 오류를 냅니다.
@@ -139,6 +158,7 @@ __all__ = [
     "AgentSessionFactory",
     "AgentSessionStartError",
     "AgentSessionStreamError",
+    "AgentTranscript",
     "RealtimeConnection",
     "SessionBootstrap",
     "SessionBootstrapError",

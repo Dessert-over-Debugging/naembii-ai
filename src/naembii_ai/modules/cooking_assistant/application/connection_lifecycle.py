@@ -28,8 +28,12 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import (
     AssistantClosedEvent,
     AssistantReadyEvent,
     AssistantReadyPayload,
+    InputAudioTranscriptEvent,
+    ResponseTranscriptEvent,
+    ServerTextEvent,
     SessionAttachedEvent,
     SessionAttachedPayload,
+    TranscriptPayload,
 )
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import (
     AssistantClosePayload,
@@ -195,6 +199,7 @@ class _ConnectionFlow:
     user_id_hash: str | None = None
     slot: ConnectionSlot | None = None
     agent_session: AgentSession | None = None
+    transcript_pump: "asyncio.Task[None] | None" = None
     runtime: SessionRuntime | None = None
     accepted: bool = False
     should_close_connection: bool = True
@@ -478,7 +483,15 @@ class _ConnectionFlow:
     async def _serve_ready_events(self) -> None:
         """준비 상태에서 종료와 현재 지원되는 이벤트 정책을 적용합니다."""
         runtime = self.runtime
+        agent_session = self.agent_session
         assert runtime is not None
+        assert agent_session is not None
+        # 에이전트 전사를 공개 전사 이벤트로 변환해 단일 writer 큐로 보냅니다.
+        # runtime이 소유한 자식 작업이라 연결 종료 시 함께 회수됩니다.
+        self.transcript_pump = runtime.spawn(
+            self._pump_agent_transcripts(runtime, agent_session),
+            name="cooking-assistant-transcript-pump",
+        )
         while True:
             event = await self._receive()
             # 음성 대기
@@ -512,6 +525,30 @@ class _ConnectionFlow:
                     user_id_hash=self.user_id_hash,
                     error_code=_DEFERRED_READY_EVENT,
                 )
+
+    @staticmethod
+    async def _pump_agent_transcripts(
+        runtime: SessionRuntime,
+        agent_session: AgentSession,
+    ) -> None:
+        """에이전트 전사 조각을 v1 전사 이벤트로 변환해 전송합니다."""
+        async for transcript in agent_session.transcripts():
+            payload = TranscriptPayload(
+                text=transcript.text,
+                finished=transcript.finished,
+            )
+            event: ServerTextEvent
+            if transcript.source == "user":
+                event = InputAudioTranscriptEvent(
+                    type="input_audio.transcript",
+                    payload=payload,
+                )
+            else:
+                event = ResponseTranscriptEvent(
+                    type="response.transcript",
+                    payload=payload,
+                )
+            await runtime.send_event(event)
 
     def _apply_close_decision(self, decision: _CloseConnection) -> None:
         """단계의 종료 결정을 연결 상태에 반영하고 필요한 로그만 남깁니다."""
@@ -551,6 +588,16 @@ class _ConnectionFlow:
                         user_id_hash=self.user_id_hash,
                         error_code=_AGENT_SESSION_CLOSE_FAILED,
                     )
+
+            # 에이전트 종료가 내보낸 마지막 전사까지 assistant.closed보다 먼저
+            # 큐에 들어가도록 펌프 완료를 기다립니다.
+            if self.transcript_pump is not None:
+                try:
+                    async with asyncio.timeout(self.settings.shutdown_grace_seconds):
+                        await asyncio.wait({self.transcript_pump})
+                except TimeoutError:
+                    self.transcript_pump.cancel()
+                await asyncio.gather(self.transcript_pump, return_exceptions=True)
 
             flush_runtime = self.accepted and self.closed_reason is not None
             """ TODO: 논의 포인트 -> 사용자가 종료 요청을 보낼 때 모델이 말을 하고 있다면,

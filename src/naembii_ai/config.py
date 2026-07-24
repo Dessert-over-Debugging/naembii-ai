@@ -117,6 +117,8 @@ class AgentSettings(_ConfigurationModel):
     context_window_compression_enabled: bool = True
     # 에이전트 세션 정리(Provider 연결 종료)를 기다리는 최대 시간입니다.
     close_timeout_seconds: PositiveFloat = 5.0
+    # 전사 등 에이전트 출력이 소비될 때까지 세션 안에 보관할 최대 개수입니다.
+    live_output_queue_capacity: PositiveInt = 64
 
 
 class ServerSettings(_ConfigurationModel):

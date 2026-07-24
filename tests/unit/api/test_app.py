@@ -1,6 +1,7 @@
 """애플리케이션 조합을 통한 요리비서 연결과 상태 엔드포인트를 확인합니다."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import NoReturn
 from uuid import UUID
@@ -27,6 +28,7 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
 )
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionError,
+    AgentTranscript,
     SessionBootstrapError,
     TokenVerificationError,
 )
@@ -88,6 +90,11 @@ class StubAgentSession:
 
     def __init__(self) -> None:
         self.close_calls = 0
+
+    async def transcripts(self) -> AsyncIterator[AgentTranscript]:
+        # 통합 흐름 테스트에서는 전사를 방출하지 않고 즉시 스트림을 끝냅니다.
+        return
+        yield  # 이 함수가 async generator가 되기 위한 도달 불가 지점입니다.
 
     async def wait_for_failure(self) -> NoReturn:
         # 통합 흐름 테스트에서는 Provider 실패를 재현하지 않습니다.

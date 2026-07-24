@@ -2,12 +2,29 @@
 
 이 문서는 Phase 1의 정상 동작을 기준으로 제품 요리 세션 생성부터 요리비서
 WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드와 오디오 형식은
-[SwaggerHub Realtime API 1.0.0](https://app.swaggerhub.com/apis/asm-308/naembii-cooking-assistant-realtime/1.0.0)이
+[SwaggerHub Realtime API 1.1.0](https://app.swaggerhub.com/apis/asm-308/naembii-cooking-assistant-realtime/1.1.0)이
 기준이며, 이 문서는 이벤트 순서와 생명주기 의미를 보완합니다. 실패 경로,
 클라이언트 WebSocket 재연결과 백그라운드 동작은 현재 범위에서 제외합니다.
 
-- Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 1.0.0 (AsyncAPI 3.0.0)
-- Last verified: 2026-07-23
+- Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 1.1.0 (AsyncAPI 3.0.0)
+- Last verified: 2026-07-24
+
+## 1.1.0 실시간 전사 이벤트 (additive)
+
+1.1.0은 기존 이벤트를 바꾸지 않고 서버→클라이언트 전사 이벤트 두 개를
+추가했습니다. 전사를 렌더링하지 않는 클라이언트는 무시해도 됩니다.
+
+- `input_audio.transcript` — 사용자 발화의 실시간 전사.
+- `response.transcript` — AI 음성 응답의 실시간 전사.
+- payload는 두 이벤트 모두 `{text: string, finished: boolean}`이며, text는
+  도착 순서대로 이어 붙이는 조각이고 `finished=true`는 현재 구간의 완료를
+  뜻합니다(이때 text가 비어 있을 수 있음).
+- binary audio와 동일하게 공개 interaction 식별자를 싣지 않으며, 단일 활성
+  interaction에 순서로 연관됩니다.
+- 전사 텍스트는 민감정보로 취급합니다. 서버는 전사를 로그·영속 저장하지
+  않고 연결로 전달만 합니다.
+- 계약 반영 상태: SwaggerHub 1.1.0 등록 완료(2026-07-24). 클라이언트 팀에
+  additive 변경 공지 필요. (상태: 공유 대기)
 
 ## Phase 1 Barge-in 계약
 
@@ -347,13 +364,6 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
   있습니다. 재연결 정책 논의 시 "기존 연결 강제 퇴출" 또는 "일시 2개 허용"
   중 하나와 함께 한도의 성격(운영값 vs 불변식)을 결정해야 합니다.
   (담당: 팀 공통, 상태: 미합의)
-- 실시간 전사 이벤트 부재: 사용자 발화와 AI 응답의 전사를 웹 UI에 라이브로
-  표시하는 요구가 있으나, Realtime 1.0.0에는 전사 이벤트가 없습니다.
-  ADK/Gemini는 입력·출력 전사를 기본 제공(RunConfig 전사 기본 활성)하므로
-  서버는 브리지만 필요합니다. 이벤트 형태(interaction_id 연동, delta/finished
-  구분)와 additive 버전 등록·클라이언트 합의가 선행되어야 합니다.
-  전사 텍스트는 민감정보로 취급하며 로그·영속 저장을 하지 않습니다.
-  (담당: AI 서버 → 클라이언트 팀 합의, 상태: 미합의, 태스크: T-013)
 - `assistant.ready`와 Gemini setupComplete의 시점: ADK `run_live`는
   setupComplete를 어댑터 경계에 노출하지 않아, 현재 서버는 live 스트림
   소비 시작(즉시 실패 검사 포함)까지만 확인하고 `assistant.ready`를

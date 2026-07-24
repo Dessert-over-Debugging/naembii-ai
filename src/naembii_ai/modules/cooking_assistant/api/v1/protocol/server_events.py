@@ -44,6 +44,32 @@ class ResponseStartedEvent(ProtocolModel):
     payload: InteractionPayload
 
 
+## 실시간 전사
+class TranscriptPayload(ProtocolModel):
+    """음성 전사 조각 하나입니다.
+
+    binary audio와 마찬가지로 interaction 식별자 없이 순서로 연관됩니다.
+    finished만 알리는 조각은 text가 비어 있을 수 있습니다.
+    """
+
+    text: str
+    finished: bool
+
+
+class InputAudioTranscriptEvent(ProtocolModel):
+    """사용자 발화의 실시간 전사를 클라이언트 화면 표시용으로 보냅니다."""
+
+    type: Literal["input_audio.transcript"]
+    payload: TranscriptPayload
+
+
+class ResponseTranscriptEvent(ProtocolModel):
+    """AI 음성 응답의 실시간 전사를 클라이언트 화면 표시용으로 보냅니다."""
+
+    type: Literal["response.transcript"]
+    payload: TranscriptPayload
+
+
 ## Tool Call 실행 요청
 class ToolCallEvent(ProtocolModel):
     """클라이언트에 허용된 UI 명령 하나의 실행을 요청합니다."""
@@ -87,6 +113,8 @@ ServerTextEvent: TypeAlias = Annotated[
     SessionAttachedEvent
     | AssistantReadyEvent
     | ResponseStartedEvent
+    | InputAudioTranscriptEvent
+    | ResponseTranscriptEvent
     | ToolCallEvent
     | ResponseAudioStartedEvent
     | ResponseAudioEndedEvent
@@ -100,12 +128,15 @@ __all__ = [
     "AssistantClosedEvent",
     "AssistantReadyEvent",
     "AssistantReadyPayload",
+    "InputAudioTranscriptEvent",
     "ResponseAudioEndedEvent",
     "ResponseAudioStartedEvent",
     "ResponseCompletedEvent",
     "ResponseStartedEvent",
+    "ResponseTranscriptEvent",
     "ServerTextEvent",
     "SessionAttachedEvent",
     "SessionAttachedPayload",
     "ToolCallEvent",
+    "TranscriptPayload",
 ]

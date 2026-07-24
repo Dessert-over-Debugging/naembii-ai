@@ -19,6 +19,7 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionCloseError,
     AgentSessionStartError,
     AgentSessionStreamError,
+    AgentTranscript,
 )
 from naembii_ai.modules.cooking_assistant.domain import (
     BootstrapContext,
@@ -67,6 +68,27 @@ class FakeSessionService:
         return object()
 
 
+class FakeTranscription:
+    """ADK Transcription과 같은 속성 모양의 전사 조각입니다."""
+
+    def __init__(self, text: str | None, finished: bool | None) -> None:
+        self.text = text
+        self.finished = finished
+
+
+class FakeAdkEvent:
+    """전사 속성만 있는 최소 run_live 이벤트 모양입니다."""
+
+    def __init__(
+        self,
+        *,
+        input_transcription: FakeTranscription | None = None,
+        output_transcription: FakeTranscription | None = None,
+    ) -> None:
+        self.input_transcription = input_transcription
+        self.output_transcription = output_transcription
+
+
 class FakeLiveRunner:
     """live 큐 close 신호에 반응하는 최소 run_live 동작을 재현합니다."""
 
@@ -76,10 +98,15 @@ class FakeLiveRunner:
         behavior: _RunnerBehavior = "normal",
         close_failure: Exception | None = None,
         close_hangs: bool = False,
+        events_to_emit: list[object] | None = None,
+        emit_on_trigger: bool = False,
     ) -> None:
         self.behavior = behavior
         self.close_failure = close_failure
         self.close_hangs = close_hangs
+        self.events_to_emit = events_to_emit or []
+        self.emit_on_trigger = emit_on_trigger
+        self.emit_trigger = asyncio.Event()
         self.fail_trigger = asyncio.Event()
         self.run_live_calls: list[dict[str, object]] = []
         self.close_calls = 0
@@ -109,6 +136,12 @@ class FakeLiveRunner:
             raise RuntimeError("provider stream dropped")
         if self.behavior == "end_without_close":
             return
+        if self.events_to_emit:
+            # 시작 확인(probe) 이후의 전사 도착을 재현할 때는 트리거를 기다립니다.
+            if self.emit_on_trigger:
+                await self.emit_trigger.wait()
+            for prepared_event in self.events_to_emit:
+                yield prepared_event
         while True:
             request = await live_request_queue.get()
             if request.close:
@@ -158,6 +191,7 @@ def create_agent_settings(
     session_resumption_enabled: bool = True,
     context_window_compression_enabled: bool = True,
     close_timeout_seconds: float = 1.0,
+    live_output_queue_capacity: int = 8,
 ) -> AgentSettings:
     return AgentSettings(
         model="gemini-live-test-model",
@@ -165,6 +199,7 @@ def create_agent_settings(
         session_resumption_enabled=session_resumption_enabled,
         context_window_compression_enabled=context_window_compression_enabled,
         close_timeout_seconds=close_timeout_seconds,
+        live_output_queue_capacity=live_output_queue_capacity,
     )
 
 
@@ -427,6 +462,83 @@ async def test_cancelled_close_caller_still_completes_cleanup() -> None:
     # 호출자가 취소돼도 독립 정리 작업은 끝까지 진행되어야 합니다.
     await asyncio.wait_for(session.close(), timeout=1.0)
     assert runner.close_calls == 1
+
+
+async def test_input_and_output_transcriptions_stream_in_arrival_order() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(input_transcription=FakeTranscription("다음 단계", False)),
+            FakeAdkEvent(),  # 전사 없는 이벤트는 무시됩니다.
+            FakeAdkEvent(output_transcription=FakeTranscription("다음은 두부입니다.", True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = AdkAgentSessionFactory(create_agent_settings(), runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    collected: list[AgentTranscript] = []
+    async for transcript in session.transcripts():
+        collected.append(transcript)
+        if len(collected) == 2:
+            break
+
+    assert collected[0] == AgentTranscript(source="user", text="다음 단계", finished=False)
+    assert collected[1] == AgentTranscript(
+        source="assistant", text="다음은 두부입니다.", finished=True
+    )
+    await session.close()
+
+
+async def test_finished_only_transcription_is_forwarded_with_empty_text() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(output_transcription=FakeTranscription(None, True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = AdkAgentSessionFactory(create_agent_settings(), runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    collected: list[AgentTranscript] = []
+    async for transcript in session.transcripts():
+        collected.append(transcript)
+        break
+
+    assert collected == [AgentTranscript(source="assistant", text="", finished=True)]
+    await session.close()
+
+
+async def test_transcript_overflow_without_consumer_fails_session() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(input_transcription=FakeTranscription(f"조각 {index}", False))
+            for index in range(3)
+        ],
+        emit_on_trigger=True,
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = AdkAgentSessionFactory(
+        create_agent_settings(live_output_queue_capacity=1),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    # 시작이 끝난 뒤 전사가 몰려오는데 소비자가 없으면
+    # 무한 버퍼링 대신 실패로 종료해야 합니다.
+    runner.emit_trigger.set()
+    with pytest.raises(AgentSessionStreamError):
+        await asyncio.wait_for(session.wait_for_failure(), timeout=1.0)
+
+    await session.close()
 
 
 async def test_hanging_runner_close_raises_typed_close_error() -> None:

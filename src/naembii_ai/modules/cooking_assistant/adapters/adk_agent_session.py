@@ -9,7 +9,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import NoReturn, Protocol
+from typing import Literal, NoReturn, Protocol
 
 from google.adk.agents import Agent, LiveRequestQueue
 from google.adk.agents.run_config import RunConfig, StreamingMode
@@ -24,6 +24,7 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionError,
     AgentSessionStartError,
     AgentSessionStreamError,
+    AgentTranscript,
 )
 from naembii_ai.modules.cooking_assistant.domain import PromptContext, VerifiedPrincipal
 
@@ -37,6 +38,14 @@ _AGENT_NAME = "cooking_assistant"
 _AGENT_STREAM_FAILED = "AGENT_STREAM_FAILED"
 # 시작 실패 후 Runner 자원 정리 실패
 _AGENT_START_CLEANUP_FAILED = "AGENT_START_CLEANUP_FAILED"
+
+
+@dataclass(frozen=True, slots=True)
+class _TranscriptStreamEnd:
+    """전사 소비자에게 스트림 종료를 알리는 내부 신호입니다."""
+
+
+_TRANSCRIPT_STREAM_END = _TranscriptStreamEnd()
 
 # 시작 직후 설정 오류처럼 즉시 드러나는 스트림 실패를 승격하기 위한 양보 횟수입니다.
 _STARTUP_FAILURE_PROBE_ITERATIONS = 3
@@ -148,6 +157,7 @@ class AdkAgentSession:
         live_request_queue: LiveRequestQueue,
         event_stream: AsyncIterator[object],
         close_timeout_seconds: float,
+        live_output_queue_capacity: int,
     ) -> None:
         self._runner = runner
         self._live_request_queue = live_request_queue
@@ -156,6 +166,10 @@ class AdkAgentSession:
         self._close_task: asyncio.Task[None] | None = None
         self._failure: asyncio.Future[AgentSessionError] = (
             asyncio.get_running_loop().create_future()
+        )
+        # 소비자(수명주기 전사 펌프)가 멈추면 실패로 전환해 메모리 상한을 지킵니다.
+        self._transcripts: asyncio.Queue[AgentTranscript | _TranscriptStreamEnd] = asyncio.Queue(
+            maxsize=live_output_queue_capacity
         )
         # run_live 제너레이터는 첫 소비 시점에 Provider 연결을 열기 때문에
         # 세션 시작과 동시에 소비 작업을 시작합니다.
@@ -169,6 +183,14 @@ class AdkAgentSession:
         if self._failure.done():
             return self._failure.result()
         return None
+
+    async def transcripts(self) -> AsyncIterator[AgentTranscript]:
+        """스트림이 끝날 때까지 전사 조각을 도착 순서대로 내보냅니다."""
+        while True:
+            item = await self._transcripts.get()
+            if isinstance(item, _TranscriptStreamEnd):
+                return
+            yield item
 
     async def wait_for_failure(self) -> NoReturn:
         """Provider 스트림이 중단될 때까지 기다린 뒤 typed 오류를 냅니다."""
@@ -212,24 +234,63 @@ class AdkAgentSession:
 
     async def _consume_events(self, event_stream: AsyncIterator[object]) -> None:
         try:
-            async for _event in event_stream:
-                # TODO(T-008): 이벤트를 오디오·전사·중단 스트림으로 연결합니다.
-                # 지금은 Provider 연결 유지를 위한 소비만 담당합니다.
+            try:
+                async for event in event_stream:
+                    # TODO(T-008): 오디오·중단 이벤트도 이 지점에서 연결합니다.
+                    if not self._forward_transcripts(event):
+                        return
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                self._record_failure(
+                    AgentSessionStreamError("agent event stream failed"),
+                    error_type=type(error).__name__,
+                )
+                return
+            # 종료 요청 없이 스트림이 끝나면 Provider가 먼저 연결을 닫은 것입니다.
+            if not self._close_requested:
+                self._record_failure(
+                    AgentSessionStreamError("agent event stream ended unexpectedly"),
+                    error_type="StreamEndedUnexpectedly",
+                )
+        finally:
+            self._end_transcript_stream()
+
+    def _forward_transcripts(self, event: object) -> bool:
+        """이벤트의 입력·출력 전사를 큐로 옮기고 계속 소비할지 반환합니다."""
+        sources: tuple[tuple[str, Literal["user", "assistant"]], ...] = (
+            ("input_transcription", "user"),
+            ("output_transcription", "assistant"),
+        )
+        for attribute, source in sources:
+            # 모델 출력은 신뢰하지 않으므로 형태를 방어적으로 읽습니다.
+            transcription = getattr(event, attribute, None)
+            if transcription is None:
                 continue
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            self._record_failure(
-                AgentSessionStreamError("agent event stream failed"),
-                error_type=type(error).__name__,
+            text = getattr(transcription, "text", None)
+            finished = getattr(transcription, "finished", None)
+            if not text and not finished:
+                continue
+            transcript = AgentTranscript(
+                source=source,
+                text=text if isinstance(text, str) else "",
+                finished=bool(finished),
             )
-            return
-        # 종료 요청 없이 스트림이 끝나면 Provider가 먼저 연결을 닫은 것입니다.
-        if not self._close_requested:
-            self._record_failure(
-                AgentSessionStreamError("agent event stream ended unexpectedly"),
-                error_type="StreamEndedUnexpectedly",
-            )
+            try:
+                self._transcripts.put_nowait(transcript)
+            except asyncio.QueueFull:
+                # 소비자가 멈춘 연결은 무한 버퍼링 대신 실패로 종료합니다.
+                self._record_failure(
+                    AgentSessionStreamError("transcript queue overflow"),
+                    error_type="TranscriptQueueOverflow",
+                )
+                return False
+        return True
+
+    def _end_transcript_stream(self) -> None:
+        # 큐가 가득 차 신호를 넣지 못해도 close가 펌프 작업을 함께 회수합니다.
+        with suppress(asyncio.QueueFull):
+            self._transcripts.put_nowait(_TRANSCRIPT_STREAM_END)
 
     def _record_failure(self, failure: AgentSessionError, *, error_type: str) -> None:
         # 원문 메시지는 남기지 않고 실패 유형만 관측합니다.
@@ -311,6 +372,7 @@ class AdkAgentSessionFactory:
             live_request_queue=live_request_queue,
             event_stream=event_stream,
             close_timeout_seconds=self._settings.close_timeout_seconds,
+            live_output_queue_capacity=self._settings.live_output_queue_capacity,
         )
         try:
             await self._probe_startup_failure(session)

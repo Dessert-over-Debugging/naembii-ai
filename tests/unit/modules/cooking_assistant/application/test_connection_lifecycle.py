@@ -1,6 +1,7 @@
 """요리비서 연결 수명주기의 포트 호출과 정리를 확인합니다."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import NoReturn
 from uuid import UUID
@@ -33,6 +34,7 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionError,
     AgentSessionStreamError,
+    AgentTranscript,
     SessionBootstrapError,
 )
 from naembii_ai.modules.cooking_assistant.application.registry import (
@@ -59,11 +61,12 @@ class StubConnection:
         blocked_event_type: str | None = None,
     ) -> None:
         self._events = events
-        self._blocked = asyncio.Event()
+        self._events_available = asyncio.Event()
         self._blocked_event_type = blocked_event_type
         self.release_send = asyncio.Event()
         self.send_started = asyncio.Event()
         self.ready = asyncio.Event()
+        self.transcript_signal = asyncio.Event()
         self.accepted = False
         self.sent_events: list[ServerTextEvent] = []
         self.close_codes: list[int] = []
@@ -75,11 +78,16 @@ class StubConnection:
     async def accept(self) -> None:
         self.accepted = True
 
+    def push_event(self, event: ClientTextEvent | ClientAudioChunk) -> None:
+        """실행 중 테스트가 다음 클라이언트 이벤트를 추가합니다."""
+        self._events.append(event)
+        self._events_available.set()
+
     async def receive(self) -> ClientTextEvent | ClientAudioChunk:
-        if self._events:
-            return self._events.pop(0)
-        await self._blocked.wait()
-        raise AssertionError("도달할 수 없는 수신 경로입니다.")
+        while not self._events:
+            await self._events_available.wait()
+            self._events_available.clear()
+        return self._events.pop(0)
 
     async def send_event(self, event: ServerTextEvent) -> None:
         if event.type == self._blocked_event_type:
@@ -88,6 +96,8 @@ class StubConnection:
         self.sent_events.append(event)
         if isinstance(event, AssistantReadyEvent):
             self.ready.set()
+        if event.type in ("input_audio.transcript", "response.transcript"):
+            self.transcript_signal.set()
 
     async def send_audio(self, chunk: AssistantAudioChunk) -> None:
         del chunk
@@ -125,12 +135,22 @@ class StubBootstrap:
 
 
 class StubAgentSession:
-    """종료 호출 횟수를 기록하고 실패 신호를 재현합니다."""
+    """종료 호출 횟수를 기록하고 실패·전사 신호를 재현합니다."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, final_transcript_on_close: bool = False) -> None:
         self.close_calls = 0
+        self.final_transcript_on_close = final_transcript_on_close
         self._failure_event = asyncio.Event()
         self._failure: AgentSessionError | None = None
+        # None을 넣으면 전사 스트림 종료를 뜻합니다.
+        self.transcript_feed: asyncio.Queue[AgentTranscript | None] = asyncio.Queue()
+
+    async def transcripts(self) -> AsyncIterator[AgentTranscript]:
+        while True:
+            item = await self.transcript_feed.get()
+            if item is None:
+                return
+            yield item
 
     def trigger_failure(self, failure: AgentSessionError | None = None) -> None:
         """READY 이후 Provider 스트림 중단을 재현합니다."""
@@ -144,6 +164,12 @@ class StubAgentSession:
 
     async def close(self) -> None:
         self.close_calls += 1
+        # 실제 어댑터처럼 종료 시 남은 전사를 내보내고 스트림을 끝냅니다.
+        if self.final_transcript_on_close:
+            self.transcript_feed.put_nowait(
+                AgentTranscript(source="assistant", text="마무리 안내입니다.", finished=True)
+            )
+        self.transcript_feed.put_nowait(None)
 
 
 class StubAgentSessionFactory:
@@ -154,9 +180,11 @@ class StubAgentSessionFactory:
         *,
         fail: bool = False,
         failure: Exception | None = None,
+        final_transcript_on_close: bool = False,
     ) -> None:
         self.fail = fail
         self.failure = failure
+        self.final_transcript_on_close = final_transcript_on_close
         self.principals: list[VerifiedPrincipal] = []
         self.prompt_contexts: list[PromptContext] = []
         self.sessions: list[StubAgentSession] = []
@@ -173,7 +201,7 @@ class StubAgentSessionFactory:
             raise self.failure
         if self.fail:
             raise AgentSessionError
-        session = StubAgentSession()
+        session = StubAgentSession(final_transcript_on_close=self.final_transcript_on_close)
         self.sessions.append(session)
         return session
 
@@ -287,6 +315,95 @@ async def test_factory_failure_releases_registry_slot() -> None:
     assert len(factory.prompt_contexts) == 1
     assert factory.prompt_contexts[0].initial_client_context.current_step_index == 1
     assert factory.principals[0].user_id == "verified-principal"
+    assert registry.active_count == 0
+
+
+async def test_agent_transcripts_are_forwarded_as_public_events() -> None:
+    registry = ConnectionRegistry(
+        max_connections=2,
+        max_connections_per_principal=1,
+    )
+    bootstrap = StubBootstrap()
+    factory = StubAgentSessionFactory()
+    connection = StubConnection([create_attach_event()])
+    handler = create_handler(
+        bootstrap=bootstrap,
+        factory=factory,
+        registry=registry,
+        outbound_queue_capacity=8,
+    )
+
+    handler_task = asyncio.create_task(handler(connection))
+    await asyncio.wait_for(connection.ready.wait(), timeout=1.0)
+    session = factory.sessions[0]
+    await session.transcript_feed.put(
+        AgentTranscript(source="user", text="다음 단계 알려줘", finished=True)
+    )
+    await session.transcript_feed.put(
+        AgentTranscript(source="assistant", text="다음은 두부를 넣는 단계예요.", finished=True)
+    )
+    await session.transcript_feed.put(None)
+
+    # 전사 두 건이 실제 전송된 것을 확인한 뒤에 정상 종료를 요청합니다.
+    def transcript_events() -> list[ServerTextEvent]:
+        return [
+            event
+            for event in connection.sent_events
+            if event.type in ("input_audio.transcript", "response.transcript")
+        ]
+
+    while len(transcript_events()) < 2:
+        connection.transcript_signal.clear()
+        await asyncio.wait_for(connection.transcript_signal.wait(), timeout=1.0)
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    sent = transcript_events()
+    assert sent[0].type == "input_audio.transcript"
+    assert sent[0].payload.text == "다음 단계 알려줘"
+    assert sent[1].type == "response.transcript"
+    assert sent[1].payload.finished is True
+    assert connection.close_codes == [1000]
+    assert factory.sessions[0].close_calls == 1
+    assert registry.active_count == 0
+
+
+async def test_final_transcript_during_close_precedes_assistant_closed() -> None:
+    registry = ConnectionRegistry(
+        max_connections=2,
+        max_connections_per_principal=1,
+    )
+    bootstrap = StubBootstrap()
+    factory = StubAgentSessionFactory(final_transcript_on_close=True)
+    connection = StubConnection([create_attach_event()])
+    handler = create_handler(
+        bootstrap=bootstrap,
+        factory=factory,
+        registry=registry,
+        outbound_queue_capacity=8,
+    )
+
+    handler_task = asyncio.create_task(handler(connection))
+    await asyncio.wait_for(connection.ready.wait(), timeout=1.0)
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    # 종료 과정에서 나온 마지막 전사가 assistant.closed보다 먼저 전달되어야 합니다.
+    sent_types = [event.type for event in connection.sent_events]
+    assert "response.transcript" in sent_types
+    assert sent_types.index("response.transcript") < sent_types.index("assistant.closed")
+    assert connection.close_codes == [1000]
     assert registry.active_count == 0
 
 
