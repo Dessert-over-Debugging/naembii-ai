@@ -12,12 +12,12 @@
 ## Later
 
 - [ ] T-008 음성 인터랙션 루프와 barge-in(interaction_id 수명주기, assistant.ready와 Gemini setupComplete 시점 보강 — 계약 문서 open question 참조)
-- [ ] T-013 실시간 전사 이벤트(사용자 발화·AI 응답 transcript를 웹에 라이브 표시) — Swagger additive 버전 등록·클라이언트 합의 선행, 구현은 T-008 이벤트 소비 루프에 브리지, blocked-by: T-008
 - [ ] T-009 UI 툴 호출 브리지(tool.call/tool.result·client_context 갱신)
 - [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain)
 
 ## Done
 
+- [x] T-013 실시간 전사 이벤트 — Swagger 1.1.0 additive 등록·서버 전사 파이프라인 구현 — 2026-07-24
 - [x] T-007 ADK run_live 어댑터·시스템 프롬프트 조립·프로덕션 엔트리포인트 main.py — 2026-07-24
 - [x] T-006 SessionRuntime 연결별 bounded 큐·backpressure·태스크 소유권 — 2026-07-23
 - [x] T-005 Backend bootstrap 내부 API 클라이언트 어댑터(POST /internal/v1/ai-sessions/bootstrap) — 2026-07-23
