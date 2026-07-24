@@ -1,0 +1,71 @@
+"""프로덕션 엔트리포인트가 실어댑터로 앱을 조립하는지 확인합니다."""
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from naembii_ai.main import create_production_app
+from naembii_ai.modules.cooking_assistant.application.connection_lifecycle import (
+    AUTH_OR_PROTOCOL_CLOSE_CODE,
+)
+
+# 외부 네트워크 없이 조립만 검증하는 데 필요한 설정입니다.
+REQUIRED_ENVIRONMENT = {
+    "NAEMBII_AI_ENVIRONMENT": "test",
+    "NAEMBII_AI_AUTH__ISSUER": "https://auth.example.test",
+    "NAEMBII_AI_AUTH__AUDIENCE": "naembii-ai",
+    "NAEMBII_AI_AUTH__JWKS_URL": "https://auth.example.test/.well-known/jwks.json",
+    "NAEMBII_AI_BACKEND__BASE_URL": "https://backend.example.test",
+    "NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL": "test-service-credential",
+    "NAEMBII_AI_BACKEND__CONNECT_TIMEOUT_SECONDS": "1.5",
+    "NAEMBII_AI_BACKEND__REQUEST_TIMEOUT_SECONDS": "3.0",
+    "NAEMBII_AI_REALTIME__ATTACH_TIMEOUT_SECONDS": "5.0",
+    "NAEMBII_AI_REALTIME__SHUTDOWN_GRACE_SECONDS": "15.0",
+    "NAEMBII_AI_REALTIME__MAX_TEXT_FRAME_BYTES": "65536",
+    "NAEMBII_AI_REALTIME__MAX_BINARY_FRAME_BYTES": "65536",
+    "NAEMBII_AI_REALTIME__INBOUND_QUEUE_CAPACITY": "32",
+    "NAEMBII_AI_REALTIME__OUTBOUND_QUEUE_CAPACITY": "32",
+    "NAEMBII_AI_REALTIME__MAX_CONNECTIONS": "100",
+    "NAEMBII_AI_REALTIME__MAX_CONNECTIONS_PER_PRINCIPAL": "1",
+    "NAEMBII_AI_AGENT__MODEL": "gemini-live-test-model",
+}
+
+
+def set_required_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in REQUIRED_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_production_app_assembles_and_reports_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_required_environment(monkeypatch)
+
+    app = create_production_app()
+
+    with TestClient(app) as client:
+        health_response = client.get("/healthz")
+        readiness_response = client.get("/readyz")
+
+    assert health_response.status_code == 200
+    assert readiness_response.status_code == 200
+    assert readiness_response.json() == {"status": "ready"}
+
+
+def test_production_app_serves_realtime_route_with_real_verifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_required_environment(monkeypatch)
+
+    app = create_production_app()
+
+    # 인증 헤더 없는 연결이 1008로 거부되면 라우트 등록과 실제 JWT
+    # 검증기 연결이 네트워크 없이 함께 확인됩니다.
+    with (
+        TestClient(app) as client,
+        pytest.raises(WebSocketDisconnect) as closed,
+        client.websocket_connect("/v1/ai/realtime"),
+    ):
+        pass
+
+    assert closed.value.code == AUTH_OR_PROTOCOL_CLOSE_CODE

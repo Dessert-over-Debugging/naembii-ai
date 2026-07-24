@@ -3,7 +3,14 @@
 import pytest
 from pydantic import ValidationError
 
-from naembii_ai.config import AppEnvironment, AuthSettings, LogLevel, Settings
+from naembii_ai.config import (
+    AgentSettings,
+    AppEnvironment,
+    AuthSettings,
+    LogLevel,
+    ServerSettings,
+    Settings,
+)
 
 # 설정 로딩 테스트에 필요한 환경변수입니다.
 REQUIRED_ENVIRONMENT = {
@@ -23,6 +30,7 @@ REQUIRED_ENVIRONMENT = {
     "NAEMBII_AI_REALTIME__OUTBOUND_QUEUE_CAPACITY": "32",
     "NAEMBII_AI_REALTIME__MAX_CONNECTIONS": "100",
     "NAEMBII_AI_REALTIME__MAX_CONNECTIONS_PER_PRINCIPAL": "1",
+    "NAEMBII_AI_AGENT__MODEL": "gemini-live-test-model",
 }
 
 
@@ -80,6 +88,20 @@ def test_auth_settings_uses_jwks_fetch_timeout_default() -> None:
     )
 
     assert settings.jwks_fetch_timeout_seconds == 5.0
+
+
+def test_agent_settings_use_safe_defaults_with_explicit_model() -> None:
+    settings = AgentSettings(model="gemini-live-test-model")
+
+    assert settings.voice_name is None
+    assert settings.language_code == "ko-KR"
+    assert settings.session_resumption_enabled is True
+    assert settings.context_window_compression_enabled is True
+
+
+def test_server_settings_reject_out_of_range_port() -> None:
+    with pytest.raises(ValidationError):
+        ServerSettings(port=0)
 
 
 def test_settings_reject_principal_limit_above_process_limit(

@@ -2,10 +2,10 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from fastapi import FastAPI, Response, status
 from pydantic import BaseModel, ConfigDict
@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 _REGISTRY_STATE_KEY = "cooking_assistant_connection_registry"
 _READINESS_STATE_KEY = "cooking_assistant_ready"
+
+# 조립 시점에 주입하는 어댑터 자원 정리 함수입니다.
+ShutdownHook: TypeAlias = Callable[[], Awaitable[None]]
 
 
 class _StatusModel(BaseModel):
@@ -60,7 +63,12 @@ class CookingAssistantAdapters:
     agent_session_factory: AgentSessionFactory
 
 
-def create_app(settings: Settings, adapters: CookingAssistantAdapters) -> FastAPI:
+def create_app(
+    settings: Settings,
+    adapters: CookingAssistantAdapters,
+    *,
+    shutdown_hooks: Sequence[ShutdownHook] = (),
+) -> FastAPI:
     """검증된 설정과 어댑터로 배포 가능한 FastAPI 앱을 구성합니다."""
 
     @asynccontextmanager
@@ -99,6 +107,18 @@ def create_app(settings: Settings, adapters: CookingAssistantAdapters) -> FastAP
                     "cooking_assistant_shutdown_drain",
                     extra={"error_code": "SHUTDOWN_DRAIN_TIMEOUT"},
                 )
+            finally:
+                # 연결 정리가 끝난 뒤에만 어댑터 공유 자원을 닫습니다.
+                # 멈춘 훅 하나가 프로세스 종료를 막지 않도록 훅마다 제한을 겁니다.
+                for shutdown_hook in shutdown_hooks:
+                    try:
+                        async with asyncio.timeout(settings.realtime.shutdown_grace_seconds):
+                            await shutdown_hook()
+                    except Exception:
+                        logger.error(
+                            "cooking_assistant_shutdown_hook",
+                            extra={"error_code": "SHUTDOWN_HOOK_FAILED"},
+                        )
 
     app = FastAPI(lifespan=lifespan)
     app.include_router(cooking_assistant_router)
@@ -137,5 +157,6 @@ __all__ = [
     "CookingAssistantAdapters",
     "HealthResponse",
     "ReadinessResponse",
+    "ShutdownHook",
     "create_app",
 ]

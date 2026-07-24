@@ -6,7 +6,7 @@ import logging
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Final, NoReturn
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -47,6 +47,7 @@ from naembii_ai.modules.cooking_assistant.domain import (
 from .ports import (
     AccessTokenVerifier,
     AgentSession,
+    AgentSessionError,
     AgentSessionFactory,
     RealtimeConnection,
     SessionBootstrap,
@@ -91,6 +92,8 @@ _PROTOCOL_VIOLATION: Final = "PROTOCOL_VIOLATION"
 _SESSION_BOOTSTRAP_FAILED: Final = "SESSION_BOOTSTRAP_FAILED"
 # 에이전트 세션 시작 실패
 _AGENT_SESSION_START_FAILED: Final = "AGENT_SESSION_START_FAILED"
+# 시작된 에이전트 세션의 Provider 스트림 중단
+_AGENT_SESSION_FAILED: Final = "AGENT_SESSION_FAILED"
 # 에이전트 세션 자원 정리 실패
 _AGENT_SESSION_CLOSE_FAILED: Final = "AGENT_SESSION_CLOSE_FAILED"
 # 클라이언트의 WebSocket 연결 해제
@@ -234,6 +237,17 @@ class _ConnectionFlow:
                 user_id_hash=self.user_id_hash,
                 error_code=_SESSION_RUNTIME_FAILED,
             )
+        except AgentSessionError:
+            # 시작 실패는 _CloseConnection으로 변환되므로 여기 도달하는 것은
+            # READY 이후 Provider 스트림 중단뿐입니다.
+            self.close_code = INTERNAL_ERROR_CLOSE_CODE
+            self._log(
+                logging.ERROR,
+                state=self.state,
+                correlation_id=self.correlation_id,
+                user_id_hash=self.user_id_hash,
+                error_code=_AGENT_SESSION_FAILED,
+            )
         except WebSocketDisconnect:
             self.should_close_connection = False
             self._log(
@@ -274,7 +288,7 @@ class _ConnectionFlow:
         attach_event = await self._await_attach()
         prompt_context = await self._bootstrap_prompt_context(principal, attach_event)
         await self._send_session_attached()
-        await self._start_agent_session(prompt_context)
+        await self._start_agent_session(principal, prompt_context)
         await self._send_assistant_ready()
         await self._serve_ready_events()
 
@@ -338,7 +352,7 @@ class _ConnectionFlow:
         assert runtime is not None
         try:
             async with asyncio.timeout(self.settings.attach_timeout_seconds):
-                first_event = await self._receive(self.connection, runtime)
+                first_event = await self._receive()
         except TimeoutError:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
@@ -413,9 +427,12 @@ class _ConnectionFlow:
             )
         )
 
-    async def _start_agent_session(self, prompt_context: PromptContext) -> None:
+    async def _start_agent_session(
+        self,
+        principal: VerifiedPrincipal,
+        prompt_context: PromptContext,
+    ) -> None:
         """외부 세션 시작 전에 연결 상태를 관측 가능하게 전이합니다."""
-        """TODO: ADK 구현 및 연결 필요"""
         self.state = ConnectionState.UPSTREAM_CONNECTING
         self._log(
             logging.INFO,
@@ -425,11 +442,13 @@ class _ConnectionFlow:
             error_code=_NO_ERROR,
         )
         try:
-            # TODO: 팩토리가 AgentSessionError로 변환한 예상 실패만 여기서 처리합니다.
+            # 어댑터가 AgentSessionError 계층으로 변환한 예상 실패만 여기서 처리합니다.
+            # 그 외 예외는 execute의 _UNEXPECTED_LIFECYCLE_FAILURE 경로로 전파됩니다.
             self.agent_session = await self.agent_session_factory.start(
-                prompt_context=prompt_context
+                principal=principal,
+                prompt_context=prompt_context,
             )
-        except Exception:
+        except AgentSessionError:
             raise _CloseConnection(
                 close_code=INTERNAL_ERROR_CLOSE_CODE,
                 error_code=_AGENT_SESSION_START_FAILED,
@@ -461,7 +480,7 @@ class _ConnectionFlow:
         runtime = self.runtime
         assert runtime is not None
         while True:
-            event = await self._receive(self.connection, runtime)
+            event = await self._receive()
             # 음성 대기
             if isinstance(event, AssistantCloseEvent):
                 raise _CloseConnection(
@@ -522,6 +541,8 @@ class _ConnectionFlow:
             if self.agent_session is not None:
                 try:
                     await self.agent_session.close()
+                # 정리 경로는 어떤 예외에도 나머지 정리(종료 이벤트·슬롯 반환)를
+                # 계속해야 하므로 시작 경로와 달리 넓게 잡습니다.
                 except Exception:
                     self._log(
                         logging.ERROR,
@@ -588,35 +609,45 @@ class _ConnectionFlow:
                     error_code=_NO_ERROR,
                 )
 
-    @staticmethod
-    async def _receive(
-        connection: RealtimeConnection,
-        runtime: SessionRuntime,
-    ) -> ClientTextEvent | ClientAudioChunk:
-        """socket 입력을 기다리는 동안 writer 실패도 즉시 수명주기에 전달합니다."""
+    async def _receive(self) -> ClientTextEvent | ClientAudioChunk:
+        """socket 입력을 기다리는 동안 runtime·에이전트 실패도 즉시 전달합니다."""
+        runtime = self.runtime
+        assert runtime is not None
 
-        # 클라이언트가 다음 이벤트를 보낼 때까지 or Runtime에서 실패가 발생할 때까지
+        # 클라이언트의 다음 이벤트, writer 실패, Provider 스트림 중단 중
+        # 먼저 도착하는 것을 수명주기에 전달합니다.
         receive_task = asyncio.create_task(
-            connection.receive(),
+            self.connection.receive(),
             name="cooking-assistant-socket-receive",
         )
-        failure_task = asyncio.create_task(
-            runtime.wait_for_failure(),
-            name="cooking-assistant-runtime-failure",
-        )
+        failure_tasks: list[asyncio.Task[NoReturn]] = [
+            asyncio.create_task(
+                runtime.wait_for_failure(),
+                name="cooking-assistant-runtime-failure",
+            )
+        ]
+        if self.agent_session is not None:
+            failure_tasks.append(
+                asyncio.create_task(
+                    self.agent_session.wait_for_failure(),
+                    name="cooking-assistant-agent-failure",
+                )
+            )
+        all_tasks: set[asyncio.Task[object]] = {receive_task, *failure_tasks}
         try:
             done, _ = await asyncio.wait(
-                {receive_task, failure_task},
+                all_tasks,
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            if failure_task in done:
-                await failure_task
+            for failure_task in failure_tasks:
+                if failure_task in done:
+                    await failure_task
             return await receive_task
         finally:
-            for task in (receive_task, failure_task):
+            for task in all_tasks:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(receive_task, failure_task, return_exceptions=True)
+            await asyncio.gather(*all_tasks, return_exceptions=True)
 
     @staticmethod
     def _translate_client_context(client_context: ClientContext) -> ClientCookingContext:

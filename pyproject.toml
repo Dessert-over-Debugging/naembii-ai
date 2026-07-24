@@ -27,6 +27,10 @@ dependencies = [
     "uvicorn[standard]>=0.30.0,<1.0.0",
 ]
 
+[project.scripts]
+# 컨테이너 CMD와 로컬 실행에서 같은 프로덕션 엔트리포인트를 사용합니다.
+naembii-ai = "naembii_ai.main:main"
+
 [dependency-groups]
 dev = [
     # 정적 타입 검사로 API 계약과 async 코드의 회귀를 조기에 찾습니다.

@@ -1,6 +1,8 @@
 """애플리케이션 조합을 통한 요리비서 연결과 상태 엔드포인트를 확인합니다."""
 
+import asyncio
 from datetime import UTC, datetime
+from typing import NoReturn
 from uuid import UUID
 
 import pytest
@@ -9,6 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from naembii_ai.api.app import CookingAssistantAdapters, create_app
 from naembii_ai.config import (
+    AgentSettings,
     AppEnvironment,
     AuthSettings,
     BackendSettings,
@@ -86,6 +89,11 @@ class StubAgentSession:
     def __init__(self) -> None:
         self.close_calls = 0
 
+    async def wait_for_failure(self) -> NoReturn:
+        # 통합 흐름 테스트에서는 Provider 실패를 재현하지 않습니다.
+        await asyncio.Event().wait()
+        raise AssertionError("도달할 수 없는 실패 경로입니다.")
+
     async def close(self) -> None:
         self.close_calls += 1
 
@@ -95,10 +103,17 @@ class StubAgentSessionFactory:
 
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
+        self.principals: list[VerifiedPrincipal] = []
         self.prompt_contexts: list[PromptContext] = []
         self.sessions: list[StubAgentSession] = []
 
-    async def start(self, *, prompt_context: PromptContext) -> StubAgentSession:
+    async def start(
+        self,
+        *,
+        principal: VerifiedPrincipal,
+        prompt_context: PromptContext,
+    ) -> StubAgentSession:
+        self.principals.append(principal)
         self.prompt_contexts.append(prompt_context)
         if self.fail:
             raise AgentSessionError
@@ -110,6 +125,7 @@ class StubAgentSessionFactory:
 def create_settings(
     *,
     attach_timeout_seconds: float = 1.0,
+    shutdown_grace_seconds: float = 1.0,
     max_text_frame_bytes: int = 1024,
     max_binary_frame_bytes: int = 1024,
     max_connections: int = 4,
@@ -131,7 +147,7 @@ def create_settings(
         ),
         realtime=RealtimeSettings(
             attach_timeout_seconds=attach_timeout_seconds,
-            shutdown_grace_seconds=1.0,
+            shutdown_grace_seconds=shutdown_grace_seconds,
             max_text_frame_bytes=max_text_frame_bytes,
             max_binary_frame_bytes=max_binary_frame_bytes,
             inbound_queue_capacity=2,
@@ -139,6 +155,7 @@ def create_settings(
             max_connections=max_connections,
             max_connections_per_principal=max_connections_per_principal,
         ),
+        agent=AgentSettings(model="gemini-live-test-model"),
     )
 
 
@@ -532,6 +549,54 @@ def test_client_disconnect_releases_slot_and_closes_agent_session() -> None:
     assert isinstance(registry, ConnectionRegistry)
     assert registry.active_count == 0
     assert factory.sessions[0].close_calls == 1
+
+
+def test_shutdown_hooks_run_after_lifespan_and_failures_are_contained() -> None:
+    adapters, _, _, _ = create_adapters()
+    calls: list[str] = []
+
+    async def failing_hook() -> None:
+        calls.append("failing")
+        raise RuntimeError("hook cleanup failed")
+
+    async def closing_hook() -> None:
+        calls.append("closing")
+
+    app = create_app(
+        create_settings(),
+        adapters,
+        shutdown_hooks=(failing_hook, closing_hook),
+    )
+
+    with TestClient(app):
+        assert calls == []
+
+    # 실패한 훅이 뒤따르는 훅 실행을 막지 않아야 합니다.
+    assert calls == ["failing", "closing"]
+
+
+def test_hanging_shutdown_hook_is_cut_off_after_grace_period() -> None:
+    adapters, _, _, _ = create_adapters()
+    calls: list[str] = []
+
+    async def hanging_hook() -> None:
+        calls.append("hanging")
+        await asyncio.Event().wait()
+
+    async def closing_hook() -> None:
+        calls.append("closing")
+
+    app = create_app(
+        create_settings(shutdown_grace_seconds=0.05),
+        adapters,
+        shutdown_hooks=(hanging_hook, closing_hook),
+    )
+
+    with TestClient(app):
+        pass
+
+    # 멈춘 훅이 남은 정리와 프로세스 종료를 막지 않아야 합니다.
+    assert calls == ["hanging", "closing"]
 
 
 def test_health_and_readiness_are_available_with_adapters() -> None:

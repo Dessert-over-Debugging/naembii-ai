@@ -1,6 +1,6 @@
 """요리비서 연결 수명주기가 의존하는 최소 포트를 정의합니다."""
 
-from typing import Protocol
+from typing import NoReturn, Protocol
 
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
@@ -25,10 +25,24 @@ class SessionBootstrapError(Exception):
     """Backend가 요리 세션 문맥을 제공하지 못했음을 나타냅니다."""
 
 
-# 7.24 기준 아직 사용되지 않음
-# 왜 세션을 시작하지 못했는지 각 세부별 에러 클래스로 상속
 class AgentSessionError(Exception):
-    """에이전트 세션을 시작하지 못했음을 나타냅니다."""
+    """에이전트 세션 어댑터가 요청을 수행하지 못했음을 나타냅니다.
+
+    어댑터는 SDK·Provider 예외를 이 계층으로 변환해서 던지고,
+    수명주기는 이 계층만 예상 실패로 처리합니다.
+    """
+
+
+class AgentSessionStartError(AgentSessionError):
+    """에이전트 세션과 Provider 연결을 시작하지 못했음을 나타냅니다."""
+
+
+class AgentSessionCloseError(AgentSessionError):
+    """에이전트 세션 자원 정리가 완전히 끝나지 못했음을 나타냅니다."""
+
+
+class AgentSessionStreamError(AgentSessionError):
+    """시작된 에이전트 세션의 Provider 스트림이 중단되었음을 나타냅니다."""
 
 
 class RealtimeConnection(Protocol):
@@ -87,24 +101,44 @@ class SessionBootstrap(Protocol):
 class AgentSession(Protocol):
     """시작된 에이전트 세션의 최소 수명주기 동작입니다."""
 
+    async def wait_for_failure(self) -> NoReturn:
+        """세션이 계속될 수 없을 때까지 기다린 뒤 typed 오류를 냅니다.
+
+        수명주기는 이 대기를 클라이언트 입력과 함께 race시켜, 죽은
+        Provider 연결이 READY 상태로 남지 않게 합니다.
+        """
+        ...
+
     async def close(self) -> None:
         """에이전트 세션과 연결된 자원을 정리합니다."""
         ...
 
 
 class AgentSessionFactory(Protocol):
-    """검증된 프롬프트 문맥으로 에이전트 세션을 시작합니다."""
+    """검증된 주체와 프롬프트 문맥으로 에이전트 세션을 시작합니다."""
 
-    async def start(self, *, prompt_context: PromptContext) -> AgentSession:
-        """연결별로 격리된 에이전트 세션을 반환합니다."""
+    async def start(
+        self,
+        *,
+        principal: VerifiedPrincipal,
+        prompt_context: PromptContext,
+    ) -> AgentSession:
+        """연결별로 격리된 에이전트 세션을 반환합니다.
+
+        principal은 토큰 검증을 통과한 서버측 신뢰 문맥입니다.
+        모델이나 클라이언트가 제시한 식별자를 여기로 전달하면 안 됩니다.
+        """
         ...
 
 
 __all__ = [
     "AccessTokenVerifier",
     "AgentSession",
+    "AgentSessionCloseError",
     "AgentSessionError",
     "AgentSessionFactory",
+    "AgentSessionStartError",
+    "AgentSessionStreamError",
     "RealtimeConnection",
     "SessionBootstrap",
     "SessionBootstrapError",

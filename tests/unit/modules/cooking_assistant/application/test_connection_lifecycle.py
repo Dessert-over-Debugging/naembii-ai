@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import UTC, datetime
+from typing import NoReturn
 from uuid import UUID
 
 import pytest
@@ -31,6 +32,7 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
 )
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionError,
+    AgentSessionStreamError,
     SessionBootstrapError,
 )
 from naembii_ai.modules.cooking_assistant.application.registry import (
@@ -123,10 +125,22 @@ class StubBootstrap:
 
 
 class StubAgentSession:
-    """종료 호출 횟수를 기록합니다."""
+    """종료 호출 횟수를 기록하고 실패 신호를 재현합니다."""
 
     def __init__(self) -> None:
         self.close_calls = 0
+        self._failure_event = asyncio.Event()
+        self._failure: AgentSessionError | None = None
+
+    def trigger_failure(self, failure: AgentSessionError | None = None) -> None:
+        """READY 이후 Provider 스트림 중단을 재현합니다."""
+        self._failure = failure or AgentSessionStreamError("stream dropped")
+        self._failure_event.set()
+
+    async def wait_for_failure(self) -> NoReturn:
+        await self._failure_event.wait()
+        assert self._failure is not None
+        raise self._failure
 
     async def close(self) -> None:
         self.close_calls += 1
@@ -135,13 +149,28 @@ class StubAgentSession:
 class StubAgentSessionFactory:
     """시작 호출을 기록하고 연결별 stub 세션을 만듭니다."""
 
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        fail: bool = False,
+        failure: Exception | None = None,
+    ) -> None:
         self.fail = fail
+        self.failure = failure
+        self.principals: list[VerifiedPrincipal] = []
         self.prompt_contexts: list[PromptContext] = []
         self.sessions: list[StubAgentSession] = []
 
-    async def start(self, *, prompt_context: PromptContext) -> StubAgentSession:
+    async def start(
+        self,
+        *,
+        principal: VerifiedPrincipal,
+        prompt_context: PromptContext,
+    ) -> StubAgentSession:
+        self.principals.append(principal)
         self.prompt_contexts.append(prompt_context)
+        if self.failure is not None:
+            raise self.failure
         if self.fail:
             raise AgentSessionError
         session = StubAgentSession()
@@ -257,6 +286,53 @@ async def test_factory_failure_releases_registry_slot() -> None:
     assert connection.close_codes == [INTERNAL_ERROR_CLOSE_CODE]
     assert len(factory.prompt_contexts) == 1
     assert factory.prompt_contexts[0].initial_client_context.current_step_index == 1
+    assert factory.principals[0].user_id == "verified-principal"
+    assert registry.active_count == 0
+
+
+async def test_agent_stream_failure_after_ready_closes_with_internal_error() -> None:
+    registry = ConnectionRegistry(
+        max_connections=2,
+        max_connections_per_principal=1,
+    )
+    bootstrap = StubBootstrap()
+    factory = StubAgentSessionFactory()
+    connection = StubConnection([create_attach_event()])
+    handler = create_handler(
+        bootstrap=bootstrap,
+        factory=factory,
+        registry=registry,
+    )
+
+    handler_task = asyncio.create_task(handler(connection))
+    await asyncio.wait_for(connection.ready.wait(), timeout=1.0)
+    factory.sessions[0].trigger_failure()
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    # 죽은 Provider 연결이 READY 상태로 남지 않고 내부 오류로 종료되어야 합니다.
+    assert connection.close_codes == [INTERNAL_ERROR_CLOSE_CODE]
+    assert factory.sessions[0].close_calls == 1
+    assert registry.active_count == 0
+
+
+async def test_unexpected_factory_error_closes_internal_and_releases_slot() -> None:
+    registry = ConnectionRegistry(
+        max_connections=2,
+        max_connections_per_principal=1,
+    )
+    bootstrap = StubBootstrap()
+    # AgentSessionError 계층 밖의 예외도 연결 종료와 슬롯 반환을 보장해야 합니다.
+    factory = StubAgentSessionFactory(failure=RuntimeError("unexpected adapter bug"))
+    connection = StubConnection([create_attach_event()])
+    handler = create_handler(
+        bootstrap=bootstrap,
+        factory=factory,
+        registry=registry,
+    )
+
+    await handler(connection)
+
+    assert connection.close_codes == [INTERNAL_ERROR_CLOSE_CODE]
     assert registry.active_count == 0
 
 
