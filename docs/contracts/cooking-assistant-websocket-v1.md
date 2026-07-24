@@ -2,17 +2,19 @@
 
 이 문서는 Phase 1의 정상 동작을 기준으로 제품 요리 세션 생성부터 요리비서
 WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드와 오디오 형식은
-[SwaggerHub Realtime API 1.1.0](https://app.swaggerhub.com/apis/asm-308/naembii-cooking-assistant-realtime/1.1.0)이
+[SwaggerHub Realtime API 1.0.0](https://app.swaggerhub.com/apis/asm-308/naembii-cooking-assistant-realtime/1.0.0)이
 기준이며, 이 문서는 이벤트 순서와 생명주기 의미를 보완합니다. 실패 경로,
 클라이언트 WebSocket 재연결과 백그라운드 동작은 현재 범위에서 제외합니다.
 
-- Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 1.1.0 (AsyncAPI 3.0.0)
+- Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 1.0.0 (AsyncAPI 3.0.0)
 - Last verified: 2026-07-24
+- 버전 운영: draft 단계에서는 단일 버전 1.0.0만 유지하기로 결정
+  (2026-07-24, 팀 수동 정리 — 별도 1.1.0을 만들지 않고 1.0.0을 갱신)
 
-## 1.1.0 실시간 전사 이벤트 (additive)
+## 실시간 전사 이벤트
 
-1.1.0은 기존 이벤트를 바꾸지 않고 서버→클라이언트 전사 이벤트 두 개를
-추가했습니다. 전사를 렌더링하지 않는 클라이언트는 무시해도 됩니다.
+기존 이벤트를 바꾸지 않는 서버→클라이언트 전사 이벤트 두 개입니다.
+전사를 렌더링하지 않는 클라이언트는 무시해도 됩니다.
 
 - `input_audio.transcript` — 사용자 발화의 실시간 전사.
 - `response.transcript` — AI 음성 응답의 실시간 전사.
@@ -21,10 +23,13 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
   뜻합니다(이때 text가 비어 있을 수 있음).
 - binary audio와 동일하게 공개 interaction 식별자를 싣지 않으며, 단일 활성
   interaction에 순서로 연관됩니다.
+- `assistant.closed`는 서버 텍스트 이벤트의 종단이며, 종료 중 도착한 마지막
+  전사까지 `assistant.closed` 이전에 전달됩니다.
 - 전사 텍스트는 민감정보로 취급합니다. 서버는 전사를 로그·영속 저장하지
   않고 연결로 전달만 합니다.
-- 계약 반영 상태: SwaggerHub 1.1.0 등록 완료(2026-07-24). 클라이언트 팀에
-  additive 변경 공지 필요. (상태: 공유 대기)
+- 계약 반영 상태: 서버 구현 완료. 현재 등록된 1.0.0에는 전사 메시지가 아직
+  없어 1.0.0 정의에 병합 재등록이 필요하며, 클라이언트 팀 공유도 필요합니다.
+  (상태: 재등록·공유 대기)
 
 ## Phase 1 Barge-in 계약
 
@@ -145,7 +150,7 @@ sequenceDiagram
 
     A->>K: [ADK] Session별 LiveRequestQueue 생성<br/>runner.run_live 시작
 
-    Note right of K: RunConfig 설정<br/>streaming_mode=BIDI · response=AUDIO<br/>session_resumption 활성화<br/>context_window_compression 활성화<br/>Gemini 자동 VAD 비활성화 · Client VAD 사용
+    Note right of K: RunConfig 설정<br/>streaming_mode=BIDI · response=AUDIO<br/>입력·출력 오디오 전사 활성화<br/>session_resumption 활성화<br/>context_window_compression 활성화<br/>Gemini 자동 VAD 비활성화 · Client VAD 사용
 
     K->>G: [ADK 내부] Live API WebSocket 연결 및 setup<br/>조리 Prompt · Tool · 음성 설정 전달
 
@@ -172,6 +177,8 @@ sequenceDiagram
     Note over F,A: 최신 Client Context는<br/>최초 session.attach · 각 input_audio.started<br/>그리고 UI 명령 이후 tool.result에서 전달
 
     Note over F,G: AI 음성 출력 중에도 Client VAD는 계속 동작<br/>새 사용자 발화가 감지되면 기존 응답을 중단
+
+    Note over F,A: 사용자 발화와 AI 응답의 실시간 전사를<br/>input_audio.transcript · response.transcript로 전달<br/>binary audio처럼 interaction_id 없이 순서로 연관<br/>화면 표시용이며 미사용 클라이언트는 무시 가능
 
     loop 사용자 음성 Interaction
         F->>A: [event] input_audio.started<br/>사용자 발화 시작 알림<br/>최신 client_context
@@ -208,6 +215,12 @@ sequenceDiagram
             A->>K: [ADK] LiveRequestQueue.send_realtime<br/>PCM Audio Blob 전달
 
             K->>G: [ADK 내부] realtimeInput.audio<br/>Gemini에 음성 전달
+
+            G-->>K: [Gemini] inputTranscription<br/>사용자 발화 실시간 전사
+
+            K-->>A: [ADK Event] input_transcription<br/>text · finished
+
+            A-->>F: [event] input_audio.transcript<br/>사용자 발화 전사 조각<br/>text · finished
         end
 
         F->>A: [event] input_audio.ended<br/>사용자 발화 종료 알림<br/>payload={}
@@ -250,6 +263,12 @@ sequenceDiagram
             K-->>A: [ADK Event] Audio inline_data
 
             A-->>F: [Binary] PCM Audio Chunk<br/>PCM_S16LE · mono · 24kHz
+
+            G-->>K: [Gemini] outputTranscription<br/>AI 음성 실시간 전사
+
+            K-->>A: [ADK Event] output_transcription<br/>text · finished
+
+            A-->>F: [event] response.transcript<br/>AI 응답 전사 조각<br/>text · finished
         end
 
         alt 사용자 끼어들기 없이 AI 응답 완료
@@ -309,6 +328,8 @@ sequenceDiagram
     K-->>A: runner.run_live Event Stream 종료
 
     A->>A: SessionRuntime · Audio Queue<br/>Background Task 및 ADK 참조 정리
+
+    Note over F,A: 종료 중 도착한 마지막 전사까지<br/>assistant.closed 이전에 전달 보장
 
     A-->>F: [event] assistant.closed<br/>요리비서 종료 완료<br/>reason
 
