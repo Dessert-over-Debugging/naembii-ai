@@ -31,6 +31,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 # 하네스 전용 로컬 값들입니다. AI 서버의 config.local.yaml과 맞춰야 합니다.
 HARNESS_PORT = int(os.environ.get("HARNESS_PORT", "8800"))
+# 기본은 이 기기에서만 접속 가능합니다. iOS 실기기처럼 같은 네트워크의 다른 기기가
+# 붙어야 할 때만 0.0.0.0으로 바꿉니다(로컬 개발 네트워크 한정).
+HARNESS_HOST = os.environ.get("HARNESS_HOST", "127.0.0.1")
 AI_SERVER_WS_URL = os.environ.get("HARNESS_AI_SERVER_WS_URL", "ws://127.0.0.1:8000/v1/ai/realtime")
 ISSUER = os.environ.get("HARNESS_ISSUER", "http://127.0.0.1:8800")
 AUDIENCE = os.environ.get("HARNESS_AUDIENCE", "naembii-ai")
@@ -159,9 +162,9 @@ async def proxy(browser_ws: WebSocket) -> None:
 
 
 def main() -> None:
-    print(f"하네스: http://127.0.0.1:{HARNESS_PORT}  →  AI 서버: {AI_SERVER_WS_URL}")
+    print(f"하네스: http://{HARNESS_HOST}:{HARNESS_PORT}  →  AI 서버: {AI_SERVER_WS_URL}")
     print(f"고정 cooking_session_id: {COOKING_SESSION_ID}")
-    uvicorn.run(app, host="127.0.0.1", port=HARNESS_PORT, log_level="warning")
+    uvicorn.run(app, host=HARNESS_HOST, port=HARNESS_PORT, log_level="warning")
 
 
 if __name__ == "__main__":
