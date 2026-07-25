@@ -33,6 +33,8 @@ REQUIRED_ENVIRONMENT = {
     "NAEMBII_AI_REALTIME__OUTBOUND_QUEUE_CAPACITY": "32",
     "NAEMBII_AI_REALTIME__MAX_CONNECTIONS": "100",
     "NAEMBII_AI_REALTIME__MAX_CONNECTIONS_PER_PRINCIPAL": "1",
+    "NAEMBII_AI_REALTIME__CLIENT_COMMAND_TIMEOUT_SECONDS": "3.0",
+    "NAEMBII_AI_REALTIME__MAX_PENDING_CLIENT_COMMANDS": "4",
     "NAEMBII_AI_AGENT__MODEL": "gemini-live-test-model",
 }
 
@@ -124,6 +126,8 @@ def test_local_yaml_deep_merges_over_shared_defaults(
                 "  outbound_queue_capacity: 32",
                 "  max_connections: 100",
                 "  max_connections_per_principal: 1",
+                "  client_command_timeout_seconds: 3.0",
+                "  max_pending_client_commands: 4",
             ]
         ),
         encoding="utf-8",

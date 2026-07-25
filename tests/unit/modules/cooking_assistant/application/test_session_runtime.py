@@ -250,7 +250,7 @@ async def test_writer_failure_surfaces_through_awaitable() -> None:
     await runtime.close(flush=False)
 
 
-async def test_discard_pending_output_drops_audio_and_keeps_event_order() -> None:
+async def test_discard_interrupted_output_drops_audio_and_keeps_event_order() -> None:
     send_gate = asyncio.Event()
     connection = StubConnection(send_gate=send_gate)
     runtime = create_runtime(connection, outbound_capacity=8)
@@ -264,7 +264,7 @@ async def test_discard_pending_output_drops_audio_and_keeps_event_order() -> Non
     await runtime.send_event(second)
     await runtime.send_audio(AssistantAudioChunk(data=b"\x02"))
 
-    assert runtime.discard_pending_output() == 2
+    assert runtime.discard_interrupted_output(invalidated_tags=frozenset()) == 2
 
     send_gate.set()
     await runtime.close(flush=True)
@@ -273,7 +273,7 @@ async def test_discard_pending_output_drops_audio_and_keeps_event_order() -> Non
     assert connection.sent == [first, second]
 
 
-async def test_discard_pending_output_drops_only_the_tagged_interaction() -> None:
+async def test_discard_interrupted_output_drops_only_the_tagged_interaction() -> None:
     send_gate = asyncio.Event()
     connection = StubConnection(send_gate=send_gate)
     runtime = create_runtime(connection, outbound_capacity=8)
@@ -286,11 +286,11 @@ async def test_discard_pending_output_drops_only_the_tagged_interaction() -> Non
 
     await runtime.send_event(first)
     await connection.send_started.wait()
-    await runtime.send_event(dropped, interaction_id=invalidated)
-    await runtime.send_event(kept_other_interaction, interaction_id=other)
+    await runtime.send_event(dropped, tag=invalidated)
+    await runtime.send_event(kept_other_interaction, tag=other)
     await runtime.send_event(kept_untagged)
 
-    discarded = runtime.discard_pending_output(invalidated_interaction_id=invalidated)
+    discarded = runtime.discard_interrupted_output(invalidated_tags=frozenset({invalidated}))
 
     send_gate.set()
     await runtime.close(flush=True)
@@ -300,7 +300,7 @@ async def test_discard_pending_output_drops_only_the_tagged_interaction() -> Non
     assert connection.sent == [first, kept_other_interaction, kept_untagged]
 
 
-async def test_discard_pending_output_keeps_queued_writer_stop_signal() -> None:
+async def test_discard_interrupted_output_keeps_queued_writer_stop_signal() -> None:
     send_gate = asyncio.Event()
     connection = StubConnection(send_gate=send_gate)
     runtime = create_runtime(connection, outbound_capacity=8)
@@ -314,7 +314,7 @@ async def test_discard_pending_output_keeps_queued_writer_stop_signal() -> None:
     close_task = asyncio.create_task(runtime.close(flush=True))
     await asyncio.wait_for(stop_queued.wait(), timeout=1.0)
 
-    assert runtime.discard_pending_output() == 1
+    assert runtime.discard_interrupted_output(invalidated_tags=frozenset()) == 1
 
     send_gate.set()
     # 종료 신호가 폐기에 휩쓸렸다면 flush 종료가 제한 시간을 넘겨 실패합니다.
@@ -323,7 +323,7 @@ async def test_discard_pending_output_keeps_queued_writer_stop_signal() -> None:
     assert connection.sent == [first]
 
 
-async def test_discard_pending_output_is_safe_after_recorded_failure() -> None:
+async def test_discard_interrupted_output_is_safe_after_recorded_failure() -> None:
     connection = StubConnection(fail_send=True)
     runtime = create_runtime(connection, outbound_capacity=8)
 
@@ -332,15 +332,15 @@ async def test_discard_pending_output_is_safe_after_recorded_failure() -> None:
         await runtime.wait_for_failure()
 
     # 실패가 기록된 뒤의 폐기도 예외 없이 남은 항목만 비웁니다.
-    assert runtime.discard_pending_output() == 0
+    assert runtime.discard_interrupted_output(invalidated_tags=frozenset()) == 0
     await runtime.close(flush=False)
 
 
-async def test_discard_pending_output_returns_zero_without_queued_items() -> None:
+async def test_discard_interrupted_output_returns_zero_without_queued_items() -> None:
     connection = StubConnection()
     runtime = create_runtime(connection)
 
-    assert runtime.discard_pending_output() == 0
+    assert runtime.discard_interrupted_output(invalidated_tags=frozenset()) == 0
     await runtime.close(flush=True)
 
 
