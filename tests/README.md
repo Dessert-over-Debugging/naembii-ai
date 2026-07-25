@@ -4,15 +4,15 @@
 
 **iOS 팀원이 내 맥에서 요리비서 AI 서버를 띄우고 앱으로 붙여보는 방법**
 
-백엔드도, 인증 서버도, AWS도 필요 없습니다. 맥 한 대에서 전부 로컬 스텁으로 돌아갑니다.
+백엔드도, 인증 서버도, DB도, AWS도 필요 없습니다. 맥 한 대에서 전부 로컬 스텁으로 돌아갑니다.
 
-[![대상](https://img.shields.io/badge/대상-iOS%20클라이언트%20개발-000000?style=flat-square&logo=apple&logoColor=white)](#5-ios에서-붙기)
+[![대상](https://img.shields.io/badge/대상-iOS%20클라이언트%20개발-000000?style=flat-square&logo=apple&logoColor=white)](#6-ios에서-붙기)
 [![소요](https://img.shields.io/badge/최초%20세팅-약%2010분-success?style=flat-square)](#-3분-요약)
 [![주의](https://img.shields.io/badge/로컬%20전용-프로덕션%20금지-critical?style=flat-square)](#지켜야-할-것)
 
-[3분 요약](#-3분-요약) · [설정값 의미](#2-설정값이-무슨-의미인지) · [iOS 연결](#5-ios에서-붙기)
-· [오디오 규격](#7-오디오-규격-가장-많이-틀리는-부분) · [트러블슈팅](#9-트러블슈팅)
-· [아직 없는 기능](#10-아직-서버에-없는-것-기다리지-마세요)
+[3분 요약](#-3분-요약) · [설정값 의미](#2-설정값이-무슨-의미인지) · [목업 레시피 데이터](#4-목업-레시피홈-데이터-받아오기-db-대신)
+· [iOS 연결](#6-ios에서-붙기) · [오디오 규격](#8-오디오-규격-가장-많이-틀리는-부분)
+· [트러블슈팅](#10-트러블슈팅) · [아직 없는 기능](#11-아직-서버에-없는-것-기다리지-마세요)
 
 </div>
 
@@ -29,7 +29,7 @@ git clone https://github.com/Dessert-over-Debugging/naembii-ai.git
 cd naembii-ai
 uv sync
 
-# 2. config.local.yaml 만들기 (아래 3번 섹션 템플릿 복붙)
+# 2. config.local.yaml 만들기 (아래 2번 섹션 템플릿 복붙)
 # 3. .env 만들기 (GOOGLE_API_KEY=...)
 
 # 4. 터미널 2개로 실행
@@ -40,8 +40,10 @@ uv run --env-file .env naembii-ai     # ② AI 서버        :8000
 # 6. 그다음 iOS에서 ws://127.0.0.1:8800/proxy 로 연결
 ```
 
-**핵심**: iOS 앱은 `/proxy`에 붙기만 하면 됩니다. **토큰 발급도, JWT도 앱에서 구현할 필요 없습니다.**
-하네스가 대신 붙여줍니다.
+**핵심 2가지**
+
+- iOS 앱은 `/proxy`에 붙기만 하면 됩니다. **토큰 발급도, JWT도 앱에서 구현할 필요 없습니다.**
+- 레시피·홈 데이터는 `http://127.0.0.1:8800/mock/v1/...`에서 받습니다. **DB 없이도 실제 데이터로 개발할 수 있습니다.**
 
 ---
 
@@ -51,30 +53,31 @@ uv run --env-file .env naembii-ai     # ② AI 서버        :8000
 flowchart LR
     subgraph 맥["🖥 내 맥 (로컬)"]
         direction LR
-        H["🧰 하네스 서버 :8800<br/>tests/manual/harness_server.py"]
+        H["🧰 하네스 서버 :8800<br/>인증·백엔드·목업 DB 역할"]
         A["🍲 AI 서버 :8000<br/>uv run naembii-ai"]
     end
     I["📱 iOS 앱<br/>(시뮬레이터 or 실기기)"]
     G["☁️ Gemini Live<br/>(실제 호출됨)"]
 
+    I -->|"REST /mock/v1/*<br/>레시피·홈 데이터"| H
     I -->|"ws /proxy<br/>토큰 불필요"| H
     H -->|"ws /v1/ai/realtime<br/>+ Authorization 헤더 자동 부착"| A
-    A -->|"JWKS 조회 · 세션/레시피 조회<br/>(둘 다 하네스가 스텁)"| H
+    A -->|"JWKS 조회 · 세션/레시피 조회"| H
     A -->|"음성 스트림"| G
 ```
 
-**하네스 서버가 대신하는 3가지** — 실제 팀 서버가 없어도 돌아가는 이유입니다.
+**하네스 서버가 대신하는 4가지** — 실제 팀 서버가 없어도 돌아가는 이유입니다.
 
 | 하네스가 흉내내는 것 | 원래 담당 | 엔드포인트 |
 | :--- | :--- | :--- |
+| 레시피·홈 데이터 (DB) | 앱 백엔드 + DB | `GET /mock/v1/*` |
+| 요리 세션 생성 | 앱 백엔드 | `POST /mock/v1/cooking-sessions` |
 | RS256 토큰 발급 + 공개키 목록 | 백엔드 인증 서버 | `GET /jwks.json` |
-| 요리 세션·레시피 조회 | 앱 백엔드 내부 API | `POST /internal/v1/ai-sessions/bootstrap` |
-| WebSocket 핸드셰이크에 `Authorization` 헤더 부착 | (클라이언트가 직접 할 일) | `WS /proxy` |
+| 세션·레시피를 AI 서버에 전달 | 앱 백엔드 내부 API | `POST /internal/v1/ai-sessions/bootstrap` |
+| 핸드셰이크에 `Authorization` 헤더 부착 | (원래는 클라이언트가 직접) | `WS /proxy` |
 
 > 🔑 서명 키는 하네스가 **시작할 때 메모리에서 만들고 어디에도 저장하지 않습니다.**
 > 하네스를 재시작하면 이전 토큰은 전부 무효가 됩니다.
-
-레시피는 고정입니다 — **김치찌개 3단계**. "지금 몇 단계야?", "다음 단계 알려줘" 같은 질문으로 확인하세요.
 
 ---
 
@@ -148,14 +151,16 @@ GOOGLE_CLOUD_LOCATION=us-central1
 
 ## 3. 실행
 
-터미널 2개를 띄웁니다. 순서는 하네스 먼저입니다(AI 서버가 시작 시 JWKS를 못 찾아도 뜨긴 하지만, 첫 연결에서 실패합니다).
+터미널 2개를 띄웁니다. 하네스를 먼저 켜세요(AI 서버는 뜨더라도 첫 연결에서 JWKS를 못 찾아 실패합니다).
 
 ```bash
 # 터미널 ① — 스텁 서버
 ./tests/manual/harness_server.py
 # 출력 예:
 #   하네스: http://127.0.0.1:8800  →  AI 서버: ws://127.0.0.1:8000/v1/ai/realtime
-#   고정 cooking_session_id: 01926abc-1234-7890-abcd-123456789001
+#   목업 레시피 8개 — 요리 세션 ID는 재시작해도 동일합니다.
+#     1849e157-a043-55f2-8c53-27d6647e4dae  순두부찌개
+#     ...
 
 # 터미널 ② — AI 서버
 uv run --env-file .env naembii-ai
@@ -170,15 +175,140 @@ curl http://127.0.0.1:8000/readyz    # {"status":"ready"}   연결 처리 준비
 
 ---
 
-## 4. 먼저 브라우저로 확인 (iOS 문제와 서버 문제 구분용)
+## 4. 목업 레시피·홈 데이터 받아오기 (DB 대신)
+
+DB와 백엔드가 아직 없으므로, 하네스가 [`tests/manual/mock_recipes.json`](manual/mock_recipes.json)을
+**백엔드 API처럼** 내려줍니다. 레시피 8개(순두부찌개·감바스·아보카도 비빔밥·까르보나라·딸기
+티라미수·명란 파스타·로제떡볶이·콘치즈 불닭볶음면)와 홈 화면 인기/추천 목록이 들어 있습니다.
+
+> ⚠️ **이 경로들은 실제 백엔드 계약이 아닙니다.** 클라이언트 개발을 막지 않기 위한 로컬
+> 픽스처이고, 진짜 경로·필드명은 백엔드 팀과 확정한 뒤 교체합니다. 앱에서는 이 URL을
+> 한 곳(예: `APIEnvironment.baseURL`)에만 두고 나중에 갈아끼울 수 있게 만들어 두세요.
+
+### 엔드포인트
+
+| 메서드 | 경로 | 응답 |
+| :--- | :--- | :--- |
+| `GET` | `/mock/v1/home` | `{ popular: [카드], recommended: [카드] }` — 홈 화면용 |
+| `GET` | `/mock/v1/recipes` | `{ recipes: [카드] }` — 목록 화면용 요약 |
+| `GET` | `/mock/v1/recipes/{recipeId}` | 상세 — 단계별 `subs`·영상 구간(`start`/`end` 초) 포함 |
+| `GET` | `/mock/v1/catalog` | 위 JSON 파일 **원본 그대로** (한 번에 다 받고 싶을 때) |
+| `POST` | `/mock/v1/cooking-sessions` | `{"recipeId": "..."}` → `{ cookingSessionId, recipeId, status, startedAt }` |
+
+카드에는 `id`, `cookingSessionId`, `name`, `title`, `channel`, `servings`, `time`,
+`difficulty`, `summary`, `stepCount`가 들어 있습니다.
+
+```bash
+curl http://127.0.0.1:8800/mock/v1/home
+curl http://127.0.0.1:8800/mock/v1/recipes/VvM59BXz6Bw
+curl -X POST http://127.0.0.1:8800/mock/v1/cooking-sessions \
+     -H 'Content-Type: application/json' -d '{"recipeId":"VvM59BXz6Bw"}'
+```
+
+### 요리 시작 → 음성 연결 흐름
+
+실제 서비스와 같은 순서입니다. **레시피 ID로는 AI 서버에 붙을 수 없고, 요리 세션 ID가 필요합니다.**
+
+```text
+① GET  /mock/v1/home            홈 화면에 카드 뿌리기
+② 사용자가 레시피 선택
+③ POST /mock/v1/cooking-sessions  { recipeId }      → cookingSessionId 발급
+④ WS   /proxy 연결
+⑤ session.attach 에 ③의 cookingSessionId 를 넣어 전송
+⑥ AI 서버가 그 세션을 백엔드(=하네스)에 조회해 해당 레시피로 대화 시작
+```
+
+③을 건너뛰고 싶으면 카드의 `cookingSessionId`를 그대로 써도 됩니다 —
+레시피마다 고정이라 **하네스를 재시작해도 값이 바뀌지 않습니다.**
+
+| 레시피 ID | 이름 | 단계 | 요리 세션 ID (고정) |
+| :--- | :--- | :--- | :--- |
+| `CgapOjKdo9I` | 순두부찌개 | 5단계 | `1849e157-a043-55f2-8c53-27d6647e4dae` |
+| `VvM59BXz6Bw` | 감바스 알 아히요 | 5단계 | `3e9c91c8-9ba1-52e3-92f4-061cb8a7ef06` |
+| `eJekYxjFewM` | 아보카도 비빔밥 | 4단계 | `59e76277-3865-5aaa-9454-aa161246b1e9` |
+| `V9KP9Qvb3lI` | 까르보나라 | 5단계 | `bdef8756-8610-5f3e-a52c-cbebe7e01331` |
+| `sIBG0KjOcBs` | 딸기 티라미수 | 8단계 | `cb67fd24-7416-510a-8e58-23eb7474ee63` |
+| `vHU4_QbslRA` | 명란 파스타 | 4단계 | `41ff9bc2-ea6b-5cb8-baca-e9fc8d76520f` |
+| `l7nGCJeAqjw` | 로제떡볶이 | 3단계 | `bfb728b1-0d08-5bda-a10b-82d5496daa09` |
+| `vlPqkuHIdCc` | 콘치즈 불닭볶음면 | 4단계 | `258c5b69-8fb6-5767-a967-6e227ef5c6e2` |
+
+등록되지 않은 요리 세션 ID로 붙으면 하네스가 404를 주고, AI 서버는 close `1011`로 끊습니다
+(실제 백엔드가 남의 세션을 거부하는 것과 같은 방향).
+
+### 단계 번호는 앱 화면과 1:1입니다
+
+하네스가 목업 데이터를 AI 서버 계약으로 변환할 때 이렇게 매핑합니다.
+
+| 목업 데이터 | AI 서버가 받는 값 |
+| :--- | :--- |
+| `steps[]`의 순서 (A, B, C…) | `stepIndex` 0, 1, 2… |
+| `title` + `subs[]` | `instruction` 한 문장으로 합침 |
+| `start`, `end` (초) | `videoStartMs`, `videoEndMs` (밀리초) |
+| `ingredients.main` + `.seasoning` | `ingredients[]` (main 먼저) |
+
+즉 **`client_context.current_step_index`는 화면에 보이는 단계와 같은 0-기반 번호**를 보내면
+됩니다. A단계를 보고 있으면 `0`, C단계면 `2`입니다. 이렇게 보내면 AI가
+"3단계, 마늘 기름 내기" 처럼 정확히 그 단계 기준으로 답합니다.
+
+### 데이터를 바꾸고 싶으면
+
+`tests/manual/mock_recipes.json`을 수정하고 하네스만 재시작하면 됩니다. AI 서버는 건드리지
+않아도 됩니다. 레시피를 추가하면 요리 세션 ID도 자동으로 생기고, 하네스 시작 로그에 출력됩니다.
+
+### Swift 예시
+
+```swift
+struct RecipeCard: Decodable {
+    let id: String
+    let cookingSessionId: String
+    let name: String
+    let title: String
+    let channel: String
+    let servings: String
+    let time: String
+    let difficulty: String
+    let summary: String
+    let stepCount: Int
+}
+
+struct HomeResponse: Decodable {
+    let popular: [RecipeCard]
+    let recommended: [RecipeCard]
+}
+
+enum MockAPI {
+    // 백엔드가 준비되면 이 한 줄만 교체합니다.
+    static let baseURL = URL(string: "http://127.0.0.1:8800")!
+
+    static func home() async throws -> HomeResponse {
+        let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "mock/v1/home"))
+        return try JSONDecoder().decode(HomeResponse.self, from: data)
+    }
+
+    static func startCooking(recipeId: String) async throws -> String {
+        var request = URLRequest(url: baseURL.appending(path: "mock/v1/cooking-sessions"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["recipeId": recipeId])
+
+        let (data, _) = try await URLSession.shared.data(for: request)
+        struct Session: Decodable { let cookingSessionId: String }
+        return try JSONDecoder().decode(Session.self, from: data).cookingSessionId
+    }
+}
+```
+
+---
+
+## 5. 먼저 브라우저로 확인 (iOS 문제와 서버 문제 구분용)
 
 **iOS 코드를 건드리기 전에 반드시 이걸 먼저 통과시키세요.** 여기서 소리가 나면
 서버·키·설정은 정상이고, 이후 문제는 앱 쪽입니다.
 
 1. `http://127.0.0.1:8800` 접속
-2. **연결** 클릭 → 로그에 `session.attached` → `assistant.ready` 확인
-3. **누르는 동안 말하기** 버튼을 누른 채로 "김치찌개 어떻게 만들어?" 라고 말하고 손 떼기
-4. 전사 패널에 내 말이 뜨고, AI 음성이 들리고, 로그에 아래 순서가 보이면 성공
+2. 상단 드롭다운에서 레시피를 고르고 **연결** 클릭 → 로그에 `session.attached` → `assistant.ready` 확인
+3. **누르는 동안 말하기** 버튼을 누른 채로 "지금 뭐 해야 돼?" 라고 말하고 손 떼기
+4. 전사 패널에 내 말이 뜨고, 고른 레시피 내용으로 AI 음성이 들리고, 아래 순서가 보이면 성공
 
 ```text
 response.started → response.audio.started → (binary + response.transcript…)
@@ -187,7 +317,7 @@ response.started → response.audio.started → (binary + response.transcript…
 
 ---
 
-## 5. iOS에서 붙기
+## 6. iOS에서 붙기
 
 ### 방법 A — 하네스 프록시 (권장 · 토큰 구현 불필요)
 
@@ -199,8 +329,11 @@ iOS 초기 개발에도 그대로 쓰면 편합니다. **앱은 인증을 전혀
 | 🖥 **시뮬레이터** | `ws://127.0.0.1:8800/proxy` | 없음 (맥의 네트워크를 그대로 씀) |
 | 📱 **실기기** | `ws://<맥의 LAN IP>:8800/proxy` | 하네스를 LAN에 열고 ATS 예외 추가 (아래) |
 
+프록시는 AI 서버가 보낸 **종료 코드를 그대로 전달**합니다. 즉 프록시로 붙어도
+[10번 트러블슈팅](#10-트러블슈팅)의 `1008` / `1009` / `1011`을 앱에서 그대로 볼 수 있습니다.
+
 <details>
-<summary><b>실기기로 붙일 때</b></summary>
+<summary><b>실기기로 붙을 때</b></summary>
 
 ```bash
 # 맥의 LAN IP 확인
@@ -211,6 +344,7 @@ HARNESS_HOST=0.0.0.0 ./tests/manual/harness_server.py
 ```
 
 AI 서버는 그대로 `127.0.0.1:8000`에 둬도 됩니다 — 하네스가 같은 맥에서 중계하니까요.
+목업 REST도 같은 주소(`http://<맥의 LAN IP>:8800/mock/v1/...`)로 받습니다.
 
 `Info.plist`에 로컬 평문 통신 예외를 추가합니다(**개발 빌드에서만**, 배포 설정에 넣지 마세요):
 
@@ -249,7 +383,7 @@ task.resume()
 
 ---
 
-## 6. 앱에서 구현할 최소 순서
+## 7. 앱에서 구현할 최소 순서
 
 ```text
 ☐ 1. WebSocket 연결
@@ -264,13 +398,11 @@ task.resume()
 **보내는 JSON** (필드 이름은 `snake_case`, 계약에 없는 필드를 넣으면 즉시 끊깁니다)
 
 ```jsonc
-// ② 연결 직후 1회 — cooking_session_id는 UUID 형식이어야 합니다.
-//    하네스는 요청 본문을 무시하고 항상 김치찌개를 돌려주므로 어떤 UUID든 연결됩니다.
-//    로그 대조가 쉬우니 하네스가 출력한 ID를 쓰는 걸 권장합니다.
+// ② 연결 직후 1회 — cooking_session_id는 4번 섹션에서 받은 UUID입니다.
 {
   "type": "session.attach",
   "payload": {
-    "cooking_session_id": "01926abc-1234-7890-abcd-123456789001",
+    "cooking_session_id": "3e9c91c8-9ba1-52e3-92f4-061cb8a7ef06",
     "client_context": {
       "current_step_index": 0,
       "video_position_ms": 0,
@@ -285,8 +417,8 @@ task.resume()
   "type": "input_audio.started",
   "payload": {
     "client_context": {
-      "current_step_index": 1,
-      "video_position_ms": 42000,
+      "current_step_index": 2,
+      "video_position_ms": 140000,
       "playback_state": "playing",
       "timer": { "state": "running", "remaining_ms": 300000 }
     }
@@ -322,7 +454,7 @@ func receive() {
 
 ---
 
-## 7. 오디오 규격 (가장 많이 틀리는 부분)
+## 8. 오디오 규격 (가장 많이 틀리는 부분)
 
 | | 업로드 (내 목소리) | 다운로드 (AI 목소리) |
 | :--- | :--- | :--- |
@@ -346,7 +478,7 @@ func receive() {
 
 ---
 
-## 8. 끼어들기(barge-in) — 앱이 지켜야 할 규칙
+## 9. 끼어들기(barge-in) — 앱이 지켜야 할 규칙
 
 AI가 말하는 중에 사용자가 말을 시작하면, **별도의 중단 이벤트는 오지 않습니다.**
 `input_audio.started`를 보내는 것이 곧 "이전 응답 중단"입니다. 그래서 앱이 할 일이 있습니다.
@@ -365,13 +497,15 @@ AI가 말하는 중에 사용자가 말을 시작하면, **별도의 중단 이�
 
 ---
 
-## 9. 트러블슈팅
+## 10. 트러블슈팅
 
 | 증상 | 원인 | 해결 |
 | :--- | :--- | :--- |
 | 핸드셰이크에서 **HTTP 403** | 토큰 없음/검증 실패, 또는 동시 연결 한도 초과 | 방법 A(프록시)로 붙었는지 확인. 직접 붙는 경우 `Authorization` 헤더와 `auth.*` 설정 일치 확인 |
 | 403인데 토큰은 맞음 | **같은 사용자는 동시 1연결**이 기본값 | 이전 연결을 완전히 닫고 다시 시도 (`max_connections_per_principal`) |
 | 연결 5초 뒤 close **1008** | `session.attach`를 안 보냈거나 늦음 | 연결 직후 즉시 전송 |
+| attach 직후 close **1011** | 등록되지 않은 `cooking_session_id` (하네스가 404) | 4번 섹션의 고정 ID 또는 `POST /mock/v1/cooking-sessions` 응답값 사용 |
+| 엉뚱한 레시피로 답함 | 다른 레시피의 세션 ID를 보냄 | 카드의 `cookingSessionId`와 화면 레시피가 같은지 확인 |
 | 오디오 보냈는데 close **1008** | `input_audio.started` 없이 바이너리를 보냄, 또는 `started` 중복 | 발화 경계 이벤트 순서 점검 |
 | JSON 보냈는데 close **1008** | 계약에 없는 필드를 넣었거나 타입 불일치 | 서버는 `extra="forbid"`입니다. 필드 철자·snake_case 확인 |
 | close **1009** | 프레임 64 KiB 초과, 또는 한 발화 1 MiB 초과 | 프레임을 20~100 ms로 쪼개기 |
@@ -380,21 +514,21 @@ AI가 말하는 중에 사용자가 말을 시작하면, **별도의 중단 이�
 | `assistant.ready`는 오는데 응답이 없음 | 오디오 포맷 불일치 (샘플레이트/엔디안/헤더) | 16 kHz Int16 LE mono, 헤더 없이 보내는지 확인 |
 | AI가 자기 말에 계속 끊김 | 에코 캔슬링 미설정 | `AVAudioSession` mode `.voiceChat` |
 | 소리가 빠르거나 느리게 들림 | 재생 포맷을 24 kHz가 아닌 값으로 만듦 | 출력은 **24 kHz**, 입력은 16 kHz |
-| 하네스 재시작 후 기존 연결 실패 | 서명 키가 새로 생성됨 | 앱에서 재연결 |
+| 하네스 재시작 후 기존 연결 실패 | 서명 키가 새로 생성됨 | 앱에서 재연결 (요리 세션 ID는 그대로 유효합니다) |
 
-로그를 볼 때는 AI 서버 터미널의 `error_code`(예: `PROTOCOL_VIOLATION`, `INPUT_LIMIT_EXCEEDED`)를
-보면 원인이 바로 나옵니다.
+로그를 볼 때는 AI 서버 터미널의 `error_code`(예: `PROTOCOL_VIOLATION`, `INPUT_LIMIT_EXCEEDED`,
+`SESSION_BOOTSTRAP_FAILED`)를 보면 원인이 바로 나옵니다.
 
 ---
 
-## 10. 아직 서버에 없는 것 (기다리지 마세요)
+## 11. 아직 서버에 없는 것 (기다리지 마세요)
 
 | 기능 | 현재 상태 |
 | :--- | :--- |
 | `tool.call` (영상 재생/일시정지·타이머·단계 이동 명령) | ⛔ **발행되지 않습니다.** 서버에 등록된 도구가 없습니다. 앱에서 핸들러를 만들어도 호출되지 않습니다. |
 | `tool.result` 전송 | 🟡 서버가 받아서 **무시합니다**(로그만). 보내도 부작용은 없습니다. |
 | 발화마다 보낸 `client_context`의 모델 반영 | ⛔ 미구현. 모델은 **`session.attach` 시점의 단계**로만 답합니다. 3단계에서 5단계로 넘어간 뒤 "지금 뭐 넣어요?"라고 물으면 옛 단계로 답하는 게 현재 정상 동작입니다. |
-| 서버 측 끼어들기 오디오 선별 폐기 | 🟡 미완 — [8번 섹션](#8-끼어들기barge-in--앱이-지켜야-할-규칙)의 앱 측 방어가 필요합니다 |
+| 서버 측 끼어들기 오디오 선별 폐기 | 🟡 미완 — [9번 섹션](#9-끼어들기barge-in--앱이-지켜야-할-규칙)의 앱 측 방어가 필요합니다 |
 | WebSocket 재연결 정책 | ⛔ 계약 범위 밖. 끊기면 새로 연결하세요 |
 | 오류 이벤트 | ⛔ 없음. 실패는 close code로만 전달됩니다 |
 
@@ -407,11 +541,12 @@ AI가 말하는 중에 사용자가 말을 시작하면, **별도의 중단 이�
 - 🚫 하네스를 **프로덕션·스테이징 엔드포인트에 절대 연결하지 마세요.** 로컬 개발 전용 도구입니다.
 - 🚫 `config.local.yaml`, `.env`, 토큰, API 키를 **커밋하지 마세요.** (`.gitignore`에 있지만 확인 습관)
 - 🚫 `HARNESS_HOST=0.0.0.0`은 실기기 테스트 중에만 쓰고, 공용 Wi-Fi에서는 쓰지 마세요.
+- ⚠️ `/mock/v1/*`는 **실제 백엔드 계약이 아닙니다.** 앱 코드에서 URL을 한 곳에 모아 두세요.
 - ✅ 실제 Gemini를 호출하므로 **API 사용량이 발생합니다.** 테스트가 끝나면 프로세스를 종료하세요.
 
 ---
 
-## 11. 자동 테스트 실행 (서버 개발자용)
+## 12. 자동 테스트 실행 (서버 개발자용)
 
 ```bash
 ./test                                          # 전체

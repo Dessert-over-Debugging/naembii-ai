@@ -98,10 +98,15 @@ Requires real dependencies:
 ## Browser voice harness (manual end-to-end test)
 
 `tests/manual/` contains an `adk web`-style harness: a local stub server
-(JWKS + token minting + fake backend bootstrap + WebSocket proxy that adds
-the `Authorization` header browsers cannot set) plus a browser page with
-push-to-talk microphone capture (16 kHz PCM), 24 kHz playback, live
-transcript panes, and an event log.
+(JWKS + token minting + mock recipe/home APIs backed by
+`tests/manual/mock_recipes.json` + recipe-aware backend bootstrap + WebSocket
+proxy that adds the `Authorization` header browsers cannot set) plus a browser
+page with a recipe picker, push-to-talk microphone capture (16 kHz PCM), 24 kHz
+playback, live transcript panes, and an event log.
+
+Client developers connecting a real app (iOS) to this harness should follow
+`tests/README.md`, which covers the mock recipe endpoints, the cooking-session
+ID flow, and the audio format in client terms.
 
 1. Point the AI server at the harness. Either edit `config.local.yaml`:
 

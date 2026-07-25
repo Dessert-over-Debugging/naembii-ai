@@ -183,7 +183,8 @@ curl http://127.0.0.1:8000/readyz    # {"status":"ready"}
 <summary><b>실제 음성 왕복까지 확인하려면</b> (마이크 → AI → 스피커)</summary>
 
 브라우저 하네스 또는 iOS 앱으로 端-to-端을 확인할 수 있습니다.
-백엔드·인증 서버 없이 로컬 스텁으로 동작합니다.
+백엔드·인증 서버·DB 없이 로컬 스텁으로 동작하며, 레시피 8개가 담긴 목업 데이터
+(`tests/manual/mock_recipes.json`)를 백엔드 API처럼 내려줍니다.
 
 ```bash
 ./tests/manual/harness_server.py    # 터미널 1 — 스텁 서버 :8800
