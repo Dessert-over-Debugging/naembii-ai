@@ -104,6 +104,11 @@ proxy that adds the `Authorization` header browsers cannot set) plus a browser
 page with a recipe picker, push-to-talk microphone capture (16 kHz PCM), 24 kHz
 playback, live transcript panes, and an event log.
 
+The page also carries the barge-in reference behaviour handed to the client
+team: pressing the microphone stops playback, drops the scheduled buffers, and
+discards arriving assistant audio until a *new* `interaction_id` starts its
+audio — the event log shows the discarded frame count.
+
 Client developers connecting a real app (iOS) to this harness should follow
 `tests/README.md`, which covers the mock recipe endpoints, the cooking-session
 ID flow, and the audio format in client terms.
