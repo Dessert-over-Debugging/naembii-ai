@@ -29,3 +29,11 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Done: 계약 문서 기준 버전을 1.0.0으로 정정하고 재등록 필요 상태를 기록. 시퀀스 다이어그램에
   전사 흐름(입력·출력 전사, RunConfig 전사 활성화, closed 이전 마지막 전사 전달 보장) 반영.
 - Next: 1.0.0에 전사 메시지 병합 재등록(사용자 확인 후), 클라이언트 팀 공유.
+
+## 2026-07-25T03:04:02+0900 1.0.0 병합 재등록 완료 확인
+
+- Done: 레지스트리 조회로 등록된 1.0.0에 전사 메시지(InputAudioTranscript·
+  ResponseTranscript·TranscriptPayload, sendServerMessages 포함)가 병합되어 있음을 확인.
+  서버 구현과 레지스트리 정합 회복. 계약 문서 상태를 "공유 대기"로 갱신(Last verified
+  2026-07-25).
+- Next: 클라이언트 팀 공유.
