@@ -65,6 +65,16 @@ let ws = null;
 let micContext = null, micNode = null, micStream = null;
 let playContext = null, playhead = 0;
 let sentAudioBytes = 0, receivedAudioBytes = 0;
+// 재생 중인(예약된) 오디오 노드들. 끼어들기 때 한 번에 끊기 위해 들고 있습니다.
+const activeSources = new Set();
+// 끼어들기 이후 재생을 멈춘 상태와, 그 시점까지 본 interaction 식별자입니다.
+let ignoreAssistantAudio = false;
+let ignoredInteractionIds = new Set();
+const seenInteractionIds = new Set();
+// 발화가 끝나기 전에는 새 응답이 시작될 수 없으므로, 그 전에 오는 audio.started로는
+// 재생을 재개하지 않습니다(이미 전송된 옛 턴 이벤트가 늦게 도착하는 경우 방어).
+let awaitingUtteranceEnd = false;
+let droppedFrames = 0, droppedBytes = 0;
 
 function log(kind, label, detail) {
   const row = document.createElement("div");
@@ -98,9 +108,22 @@ function playChunk(arrayBuffer) {
   const source = playContext.createBufferSource();
   source.buffer = buffer;
   source.connect(playContext.destination);
+  // 끝난 노드는 바로 목록에서 지워, 긴 요리 세션에서도 목록이 커지지 않게 합니다.
+  source.onended = () => activeSources.delete(source);
+  activeSources.add(source);
   playhead = Math.max(playhead, playContext.currentTime + 0.05);
   source.start(playhead);
   playhead += buffer.duration;
+}
+
+// 끼어들기 레퍼런스 ①: 재생을 즉시 끊고 예약된 버퍼를 모두 버립니다.
+function stopPlayback() {
+  for (const source of activeSources) {
+    source.onended = null;
+    try { source.stop(); } catch (error) { /* 이미 끝난 노드는 무시합니다. */ }
+  }
+  activeSources.clear();
+  if (playContext) playhead = playContext.currentTime;
 }
 
 // ---------- 마이크: 16kHz PCM_S16LE, 100ms 단위 전송 ----------
@@ -209,12 +232,27 @@ connectBtn.onclick = async () => {
   ws.onmessage = (message) => {
     if (message.data instanceof ArrayBuffer) {
       receivedAudioBytes += message.data.byteLength;
+      if (ignoreAssistantAudio) {
+        // 끼어들기 레퍼런스 ②: 다음 응답의 audio.started 전까지 오는 오디오는 재생하지 않습니다.
+        droppedFrames += 1; droppedBytes += message.data.byteLength;
+        log("audio", "← binary audio 폐기", `${message.data.byteLength}B · 누적 ${droppedFrames}프레임`);
+        return;
+      }
       log("audio", "← binary audio", `${message.data.byteLength}B (누적 ${(receivedAudioBytes/1024).toFixed(0)}KB)`);
       playChunk(message.data);
       return;
     }
     const event = JSON.parse(message.data);
     log("server", "← " + event.type, JSON.stringify(event.payload));
+    const interactionId = event.payload?.interaction_id;
+    // 끼어들기 레퍼런스 ③: 재생 재개는 "새" interaction의 오디오부터입니다.
+    // 끼어들기 직전에 이미 시작된 응답의 audio.started로 재개하면 옛 음성이 다시 나옵니다.
+    if (event.type === "response.audio.started" && ignoreAssistantAudio
+        && !awaitingUtteranceEnd && !ignoredInteractionIds.has(interactionId)) {
+      ignoreAssistantAudio = false;
+      log("client", "재생 재개", `폐기 ${droppedFrames}프레임 ${(droppedBytes/1024).toFixed(1)}KB`);
+    }
+    if (interactionId) seenInteractionIds.add(interactionId);
     if (event.type === "assistant.ready") { talkBtn.disabled = false; closeBtn.disabled = false; setStatus("READY — 말할 수 있음"); }
     if (event.type === "input_audio.transcript") appendTranscript("userPane", event.payload);
     if (event.type === "response.transcript") appendTranscript("assistantPane", event.payload);
@@ -226,6 +264,9 @@ connectBtn.onclick = async () => {
     setStatus(`종료됨 (code ${event.code})`);
     talkBtn.disabled = true; closeBtn.disabled = true; connectBtn.disabled = false;
     stopMic();
+    // 소켓이 닫히면 남은 예약 재생도 정리합니다.
+    stopPlayback();
+    ignoreAssistantAudio = false;
   };
   ws.onerror = () => log("error", "WebSocket 오류");
 };
@@ -233,6 +274,13 @@ connectBtn.onclick = async () => {
 // ---------- 발화(push-to-talk) ----------
 function beginSpeaking() {
   if (talkBtn.disabled || talkBtn.classList.contains("speaking")) return;
+  // 계약: input_audio.started를 보내기 "전에" 재생과 버퍼를 정리하고,
+  // 다음 응답의 audio.started 전까지 도착하는 어시스턴트 오디오는 재생하지 않습니다.
+  stopPlayback();
+  ignoreAssistantAudio = true;
+  awaitingUtteranceEnd = true;
+  ignoredInteractionIds = new Set(seenInteractionIds);
+  droppedFrames = 0; droppedBytes = 0;
   talkBtn.classList.add("speaking");
   sentAudioBytes = 0;
   sendEvent({ type: "input_audio.started", payload: { client_context: clientContext() } });
@@ -240,6 +288,7 @@ function beginSpeaking() {
 function endSpeaking() {
   if (!talkBtn.classList.contains("speaking")) return;
   talkBtn.classList.remove("speaking");
+  awaitingUtteranceEnd = false;
   sendEvent({ type: "input_audio.ended", payload: {} });
   setStatus("응답 대기");
 }

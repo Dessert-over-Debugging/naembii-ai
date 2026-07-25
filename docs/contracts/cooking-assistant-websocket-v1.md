@@ -77,6 +77,49 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 - AI 서버는 기존 interaction의 대기 중인 audio와 후속 provider event를 폐기하며,
   중단된 interaction에 `response.audio.ended`와 `response.completed`를 보내지
   않습니다.
+
+서버 무효화의 시점과 범위 (T-015 구현):
+
+- 무효화 대상은 **아직 소켓으로 나가지 않은, 그 응답에 속한 출력**입니다. 항상
+  assistant binary audio를 버리고, 무효화 대상 응답의 대기 이벤트
+  — `response.started`·`response.audio.started`·`response.audio.ended`
+  ·`response.completed`와 그 응답의 `response.transcript` — 를 함께 버립니다.
+  서버는 출력 큐의 각 이벤트에 어느 응답의 것인지 내부 태그를 달아 두므로,
+  식별자가 없는 `response.transcript`도 정확히 그 응답의 것만 버립니다(태그는
+  내부 구현이며 공개 필드가 아닙니다). `input_audio.transcript`와 연결 수명주기
+  이벤트는 남습니다. 이미 전송된 이벤트는 되돌릴 수 없습니다.
+- 시작 이벤트를 무효화한 응답에는 종단 이벤트도 보내지 않습니다. Provider 완료
+  신호가 무효화보다 늦게 처리되는 순서에서도 `response.started` 없는
+  `response.completed`가 나가지 않게 막습니다.
+- 순서의 기준은 **서버 수명주기가 Provider 출력을 소비한 순서**입니다(Provider가
+  내부적으로 언제 완료 신호를 만들었는지가 아님). 서버는 단일 출력 펌프로 도착
+  순서대로 처리하므로 이 기준이 유일한 전체 순서이고, 아래 "완료된 턴은 재분류
+  하지 않는다"도 같은 기준으로 읽습니다.
+- 무효화는 두 시점에서 일어납니다. ① `input_audio.started` 수신 즉시 — 이 시점의
+  대기 출력은 클라이언트가 이미 재생을 멈추고 버리기로 한 것입니다.
+  ② Provider의 중단 신호 수신 시 — ①과 ② 사이(왕복 지연 구간)에 생성된 옛 턴
+  출력을 정리합니다.
+- 대기 이벤트까지 버리는 이유는 순서 때문입니다. `response.audio.started`가 큐에
+  남은 채로 나가면, 클라이언트는 그것을 "새 응답 시작"으로 오해해 끊었던 음성의
+  재생을 재개할 수 있습니다.
+- 이미 소켓에 써 버린 오디오는 되돌릴 수 없습니다. 실측(로컬)에서 중단 신호 직후
+  0.01초대에 도착하는 프레임이 남았습니다. 그래서 **클라이언트의 재생 버퍼 폐기가
+  barge-in 체감의 핵심**이고, 서버 무효화는 큐가 밀린 연결(모바일 네트워크)에서
+  옛 음성이 길게 이어지는 것을 막는 역할입니다.
+- 클라이언트의 재생 재개 판단은 이벤트 종류만으로 하면 안 됩니다. 다음 두 조건을
+  모두 만족하는 `response.audio.started`부터 재생을 재개합니다.
+  ① 끼어들기 시점까지 본 `interaction_id` 집합에 없는 새 식별자,
+  ② `input_audio.ended`를 보낸 뒤에 도착.
+  레퍼런스 구현은 `tests/manual/harness.html`에 있습니다. 이 두 조건은 현실적인
+  완화책이고 **보장은 아닙니다**: 끼어들기 전에 이미 전송된 옛 응답의 첫
+  `response.audio.started`가 발화 시간보다 더 지연되어 도착하면 두 조건을 모두
+  통과합니다. 공개 이벤트에는 이를 구분할 인과 표식이 없으므로 남은 구멍은
+  Open questions에 등록했습니다.
+- 서버가 완료 신호를 이미 소비한 턴은 클라이언트 발화 신호로 "중단"으로 재분류
+  하지 않습니다. 즉 완료된 턴의 `response.audio.ended`·`response.completed`는
+  그대로 전달되며(그 턴의 대기 오디오는 폐기될 수 있음), 중단 판단의 근거는 항상
+  Provider 스트림입니다. 이 경계 동작은 클라이언트 확인이 필요합니다
+  (Open questions 참조).
 - 공개 `interaction_id`는 응답 흐름을 구분하는 용도로 유지하며, Langfuse trace
   ID와 Gemini/ADK 내부 식별자는 클라이언트에 노출하지 않습니다.
 
@@ -380,7 +423,7 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
 | --- | --- | --- | --- |
 | `AWAITING_ATTACH` | 토큰 검증과 연결 수 제한 통과 후 HTTP 101 | `session.attach`, `assistant.close` | 프로토콜 위반으로 종료 (close 1008) |
 | `SESSION_ATTACHED` | backend bootstrap 성공, `session.attached(accepting_audio=false)` 송신 | 서버 내부 전이 상태 (수신 대기 없음) | — |
-| `UPSTREAM_CONNECTING` | Agent runtime 연결 시작 | 서버 내부 전이 상태 | 실패 시 close 1011 |
+| `UPSTREAM_CONNECTING` | Agent runtime 연결 시작 | `assistant.close` | 그 외 입력은 close 1008, 연결 실패·시간 초과는 close 1011 |
 | `READY` | runtime 준비 완료, `assistant.ready(accepting_audio=true)` 송신 | `input_audio.*`, binary audio, `tool.result`, `assistant.close` | 중복 `session.attach`는 close 1008 |
 | `CLOSING` | `assistant.close` 수신 또는 서버 종료 | 신규 입력 차단, 진행 작업 취소·정리 | — |
 | `CLOSED` | `assistant.closed` 송신 후 close 1000, 또는 오류 종료 | — | — |
@@ -390,7 +433,17 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
 - `session.attach`는 `AWAITING_ATTACH` 진입 후 설정된 attach timeout 안에
   도착해야 하며, 초과 시 close 1008로 종료합니다.
 - `assistant.close`는 어느 상태에서든 수신 가능하고 항상 동일한 정리 경로
-  (runtime 정리 → `assistant.closed` → close 1000)를 사용합니다.
+  (runtime 정리 → `assistant.closed` → close 1000)를 사용합니다. 업스트림 연결을
+  기다리는 `UPSTREAM_CONNECTING` 구간에서도 소켓 수신을 함께 대기하므로 종료
+  요청이 즉시 처리됩니다.
+- `assistant.ready(accepting_audio=true)`의 의미는 **에이전트 런타임이 사용자
+  오디오 입력을 읽기 시작했다**는 것입니다. 근거는 ADK가 Provider live 연결이
+  열린 뒤에야 입력 큐를 읽는 송신 루프에 들어간다는 점이며, Gemini의
+  setupComplete 자체는 ADK가 어댑터 경계에 노출하지 않아 관측할 수 없습니다
+  (그러므로 이 신호는 "송신 루프 진입"이고 "setupComplete 확인"이 아닙니다).
+  준비가 설정된 상한(`agent.upstream_ready_timeout_seconds`, 기본 10초) 안에
+  끝나지 않으면 세션 시작 실패로 처리해 close 1011로 종료합니다. 로컬 실측
+  기준 이 대기는 0.35~0.5초였습니다(상한은 튜닝값이 아닌 fail-closed 안전값).
 - 모든 종료 경로(정상·오류·클라이언트 단절·서버 종료)는 단일 cleanup 경로를
   거치며, agent runtime 정리와 연결 레지스트리 해제를 반드시 수행합니다.
 
@@ -420,10 +473,25 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
   있습니다. 재연결 정책 논의 시 "기존 연결 강제 퇴출" 또는 "일시 2개 허용"
   중 하나와 함께 한도의 성격(운영값 vs 불변식)을 결정해야 합니다.
   (담당: 팀 공통, 상태: 미합의)
-- `assistant.ready`와 Gemini setupComplete의 시점: ADK `run_live`는
-  setupComplete를 어댑터 경계에 노출하지 않아, 현재 서버는 live 스트림
-  소비 시작(즉시 실패 검사 포함)까지만 확인하고 `assistant.ready`를
-  보냅니다. 이후 Provider 연결 실패는 close 1011로 전파되므로 READY에
-  갇히지는 않지만, "ready = 업스트림 준비 완료"라는 의미와는 어긋날 수
-  있습니다. 첫 이벤트/활동 기반의 확정 신호로 보강할지는 barge-in 완성과
-  함께 결정합니다. (담당: AI 서버, 상태: 미해결 — T-015)
+- 끼어들기 이후 "새 응답"을 구분할 인과 표식 부재: 클라이언트는 `interaction_id`
+  집합과 `input_audio.ended` 전송 시점으로 옛 응답을 걸러내지만, 둘 다 클라이언트
+  로컬 근거입니다. 서버가 이미 전송한 옛 응답 이벤트가 발화 시간보다 더 지연되면
+  구분이 불가능합니다. 후보는 ① 응답 이벤트에 발화 세대(utterance generation)를
+  실어 주는 방식, ② 서버가 발화 경계 처리를 확인해 주는 이벤트입니다. 둘 다 공개
+  계약 변경이라 클라이언트·백엔드 합의가 필요합니다.
+  (담당: AI 서버 → 클라이언트 팀 제안, 상태: 미합의 — 실무상 영향은 지연이 발화
+  길이를 넘는 드문 경우로 한정)
+- 완료된 턴에 대한 끼어들기 처리(등록된 문구와의 차이): 등록된 1.0.0은
+  `input_audio.started`가 "직전 interaction의 대기 출력을 무효화한다"고만 적고
+  있어, 그 응답이 이미 완료된 경우까지 포함하는지가 정해지지 않았습니다. 서버는
+  "진행 중인 응답만 무효화"로 구현했습니다. 아래 항목의 결정과 같은 사안이며,
+  클라이언트 확인 후 필요하면 등록 명세 문구를 좁혀야 합니다.
+  (담당: AI 서버 → 클라이언트 팀 확인, 상태: 서버 동작 확정·명세 문구 미정리)
+- 완료된 턴에 대한 끼어들기 처리: 사용자가 `input_audio.started`를 보낸 시점에
+  Provider가 이미 그 응답을 완료했다면, 서버는 그 턴을 중단으로 보지 않고
+  `response.audio.ended`·`response.completed`를 그대로 보냅니다(대기 오디오는
+  폐기될 수 있음). 클라이언트가 "끼어들면 종단 이벤트가 오지 않는다"에
+  의존하는 상태 기계를 만들었다면 이 경계에서 어긋날 수 있으므로 확인이
+  필요합니다. 대안은 완료 턴의 종단 이벤트도 억제하는 것이지만, 그러면
+  클라이언트가 종료되지 않는 interaction을 스스로 정리해야 합니다.
+  (담당: 클라이언트 팀 확인, 상태: 서버 동작 확정·클라이언트 미합의)

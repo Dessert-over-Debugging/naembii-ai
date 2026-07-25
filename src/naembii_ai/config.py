@@ -120,6 +120,10 @@ class AgentSettings(_ConfigurationModel):
     context_window_compression_enabled: bool = True
     # 에이전트 세션 정리(Provider 연결 종료)를 기다리는 최대 시간입니다.
     close_timeout_seconds: PositiveFloat = 5.0
+    # 업스트림(ADK 런타임·Provider)이 입력을 받을 준비를 마칠 때까지 기다리는
+    # 최대 시간입니다. assistant.ready를 보내기 전에 사용하며, 초과하면 세션
+    # 시작 실패로 처리해 클라이언트를 READY 상태에 묶어두지 않습니다.
+    upstream_ready_timeout_seconds: PositiveFloat = 10.0
     # 전사 등 에이전트 출력이 소비될 때까지 세션 안에 보관할 최대 개수입니다.
     live_output_queue_capacity: PositiveInt = 64
     # Provider로 보내기 전 입력(오디오·활동 신호)을 보관할 최대 개수입니다.

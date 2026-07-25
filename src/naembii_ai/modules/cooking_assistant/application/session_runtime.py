@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Coroutine
 from dataclasses import dataclass
 from typing import Any, NoReturn, TypeVar
+from uuid import UUID
 
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
@@ -57,6 +58,10 @@ class RuntimeClosedError(SessionRuntimeError):
 @dataclass(frozen=True, slots=True)
 class _EventItem:
     event: ServerTextEvent
+    # 이 이벤트가 속한 응답 interaction입니다. 공개 필드가 아닌 내부 태그이며,
+    # 중단된 응답의 대기 출력만 정확히 골라 버리는 데 씁니다.
+    interaction_id: UUID | None = None
+    # 큐에 들어간 이벤트만 보고 어느 응답인지 (before/after) 알 수 없어서, 아이디로 구분
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,15 +117,75 @@ class SessionRuntime:
             name="cooking-assistant-outbound-writer",
         )
 
-    async def send_event(self, event: ServerTextEvent) -> None:
-        """서버 이벤트를 기다리지 않고 단일 writer 큐에 추가합니다."""
-        self._enqueue_outbound(_EventItem(event))
+    async def send_event(
+        self,
+        event: ServerTextEvent,
+        *,
+        interaction_id: UUID | None = None,
+    ) -> None:
+        """서버 이벤트를 기다리지 않고 단일 writer 큐에 추가합니다.
+
+        interaction_id는 응답에 속한 이벤트를 표시하는 내부 태그입니다.
+        중단 시 그 응답의 대기 출력만 무효화하는 근거가 됩니다.
+        """
+        self._enqueue_outbound(_EventItem(event, interaction_id))
         await self._handoff_to_writer()
 
     async def send_audio(self, chunk: AssistantAudioChunk) -> None:
         """서버 오디오를 기다리지 않고 단일 writer 큐에 추가합니다."""
         self._enqueue_outbound(_AudioItem(chunk))
         await self._handoff_to_writer()
+
+    def discard_pending_output(
+        self,
+        *,
+        invalidated_interaction_id: UUID | None = None,
+    ) -> int:
+        """아직 나가지 않은 어시스턴트 오디오와 그 응답의 이벤트를 버립니다.
+
+        중단된 응답의 대기 출력을 무효화하라는 계약을 이행합니다. 오디오는
+        항상 버리고, 텍스트 이벤트는 무효화 대상 응답의 태그와 일치할 때만
+        버립니다. -> 새로 들어온 user transcript은 남겨야함
+
+
+        남기는 항목과 writer 종료 신호는 원래 상대 순서를 유지한 채
+        되돌려 넣어 공개 이벤트 순서를 흔들지 않습니다. 꺼내기와 되넣기 사이에
+        await가 없어 writer나 종료 경로가 중간에 끼어들 수 없습니다. 버린 항목
+        수를 반환합니다. -> 전체 꺼냈다가 다시 넣기
+
+        동작 예시
+
+        폐기 전 큐 (writer가 느려 쌓인 상태):
+        [ started(A) , audio.started(A) , audio , audio , input_audio.transcript , STOP ]
+        태그=A         태그=A          -        -         태그=None            -
+
+        discard_pending_output(invalidated_interaction_id=A) 호출
+
+        폐기 후 큐:
+        [ input_audio.transcript , STOP ]        반환값 = 4
+
+        """
+        kept: list[_OutboundItem] = []
+        discarded = 0
+        while True:
+            try:
+                item = self._outbound.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            # 되넣는 항목은 새로 계수되므로, 꺼낸 항목은 모두 완료 처리합니다.
+            self._outbound.task_done()
+            if isinstance(item, _AudioItem) or (
+                isinstance(item, _EventItem)
+                and invalidated_interaction_id is not None
+                and item.interaction_id == invalidated_interaction_id
+            ):
+                discarded += 1
+            else:
+                kept.append(item)
+        for item in kept:
+            # 꺼낸 것의 부분집합이라 한도를 넘을 수 없습니다.
+            self._outbound.put_nowait(item)
+        return discarded
 
     async def put_inbound(self, item: _InboundItem) -> None:
         """입력 큐가 가득 차면 socket read 쪽에 자연스럽게 역압을 겁니다."""
