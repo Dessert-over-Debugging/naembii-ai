@@ -200,3 +200,18 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Next: PR #10 리뷰·머지 → 브라우저 마이크 끼어들기 수동 확인 → tasks.md에서 T-015
   Done 처리 → `backup/main-accidental-merge` 삭제. 클라이언트 공유 2건: ready가
   0.35~0.5초 뒤 도착하도록 바뀐 점, 재생 재개 판정 규칙 2조건.
+
+## 2026-07-25T19:06:19+0900 PR #11 머지·Done 처리 — 남은 수동 확인 명시
+
+- Done: PR #11이 `dev`에 머지되어(`c5d2eb8`) T-015의 코드·테스트·계약 문서가 모두
+  통합됨. 머지 후 `dev`에서 베이스라인 재확인 — `uv run pytest -q` **147 passed**,
+  `uv run ruff format --check .`/`ruff check .`/`mypy src`(33 files) 클린.
+  `docs/tasks.md`에서 Now → Done으로 이동.
+- Decided: 브라우저에서 사람이 마이크로 끼어드는 최종 확인은 이 태스크의 완료
+  조건에서 제외. 마이크 권한이 필요한 사람 개입 절차라 자동화 대상이 아니고,
+  서버 동작은 실모델 4라운드 검증과 하네스 node 검사로 이미 고정되어 있음.
+  남은 것은 사용자가 임의 시점에 수행하는 UX 눈확인이며, 결과가 서버 계약을
+  바꾸면 새 태스크로 등록한다.
+- Next: 클라이언트 공유 2건은 여전히 미완 — ready가 0.35~0.5초 뒤 도착하도록
+  바뀐 점, 재생 재개 판정 2조건(새 interaction_id AND input_audio.ended 이후).
+  `backup/main-accidental-merge` 원격 브랜치 삭제도 남아 있음.
