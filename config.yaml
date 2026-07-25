@@ -23,6 +23,11 @@ realtime:
   inbound_queue_capacity: 32
   outbound_queue_capacity: 32
 
+  # UI 명령(tool.call) 하나가 클라이언트 결과를 기다리는 상한과 동시 대기 수입니다.
+  # 동기 도구라 대기 동안 모델 출력이 멈추므로 짧게 둡니다.
+  client_command_timeout_seconds: 3.0
+  max_pending_client_commands: 4
+
   # 한 프로세스와 한 사용자에게 허용할 동시 연결 수입니다.
   # aws 환경과 동시 사용자 수에 따라 조정 필요
   max_connections: 100

@@ -54,6 +54,7 @@ from naembii_ai.modules.cooking_assistant.domain import (
     VerifiedPrincipal,
 )
 
+from .client_commands import ClientCommandBridge
 from .ports import (
     AccessTokenVerifier,
     AgentAudioChunk,
@@ -125,8 +126,6 @@ _SESSION_RUNTIME_FAILED: Final = "SESSION_RUNTIME_FAILED"
 _FRAME_TOO_LARGE: Final = "FRAME_TOO_LARGE"
 # 한 발화의 누적 오디오 상한 초과
 _INPUT_LIMIT_EXCEEDED: Final = "INPUT_LIMIT_EXCEEDED"
-# 후속 스트리밍 구현까지 처리가 보류된 유효 이벤트
-_DEFERRED_READY_EVENT: Final = "DEFERRED_READY_EVENT"
 
 
 class ConnectionState(StrEnum):
@@ -217,6 +216,8 @@ class _ConnectionFlow:
     # 이미 읽은 프레임을 잃지 않도록 READY 루프의 첫 수신으로 넘깁니다.
     pending_receive: "asyncio.Task[ClientTextEvent | ClientAudioChunk] | None" = None
     runtime: SessionRuntime | None = None
+    # 모델의 UI 명령을 클라이언트 실행으로 위임하는 연결별 브리지입니다.
+    client_commands: ClientCommandBridge | None = None
     accepted: bool = False
     should_close_connection: bool = True
     close_code: int = INTERNAL_ERROR_CLOSE_CODE
@@ -322,6 +323,7 @@ class _ConnectionFlow:
         await self._accept_and_create_runtime()
         attach_event = await self._await_attach()
         prompt_context = await self._bootstrap_prompt_context(principal, attach_event)
+        self._create_client_command_bridge(prompt_context)
         await self._send_session_attached()
         await self._start_agent_session(principal, prompt_context)
         await self._send_assistant_ready()
@@ -442,6 +444,23 @@ class _ConnectionFlow:
             initial_client_context=client_context,
         )
 
+    def _create_client_command_bridge(self, prompt_context: PromptContext) -> None:
+        """검증된 레시피 문맥으로 연결 전용 도구 브리지를 만듭니다.
+
+        모델이 만든 단계 번호를 신뢰하지 않으려면 백엔드가 준 실제 단계 집합이
+        필요하므로, bootstrap이 끝난 뒤에 만듭니다.
+        """
+        runtime = self.runtime
+        assert runtime is not None
+        self.client_commands = ClientCommandBridge(  # 실제 집합에서 인덱스 기반으로 정보 뽑기
+            runtime=runtime,
+            allowed_step_indexes=frozenset(
+                step.step_index for step in prompt_context.bootstrap_context.steps
+            ),
+            timeout_seconds=self.settings.client_command_timeout_seconds,
+            max_pending_commands=self.settings.max_pending_client_commands,
+        )
+
     async def _send_session_attached(self) -> None:
         """상태 관측이 성공 이벤트 전송보다 먼저 기록되게 유지합니다."""
         runtime = self.runtime
@@ -490,11 +509,14 @@ class _ConnectionFlow:
             error_code=_NO_ERROR,
         )
         runtime = self.runtime
+        client_commands = self.client_commands
         assert runtime is not None
+        assert client_commands is not None
         start_task = asyncio.create_task(
             self.agent_session_factory.start(
                 principal=principal,
                 prompt_context=prompt_context,
+                client_commands=client_commands,
             ),
             name="cooking-assistant-agent-start",
         )
@@ -626,14 +648,18 @@ class _ConnectionFlow:
             elif isinstance(event, ClientAudioChunk):
                 self._forward_utterance_audio(agent_session, event)
             elif isinstance(event, ToolResultEvent):
-                # TODO(T-009): 도구 결과와 client_context 갱신은 도구 브리지에서 처리합니다.
-                self._log(
-                    logging.DEBUG,
-                    state=self.state,
-                    correlation_id=self.correlation_id,
-                    user_id_hash=self.user_id_hash,
-                    error_code=_DEFERRED_READY_EVENT,
-                )
+                self._apply_tool_result(event)
+
+    def _apply_tool_result(self, event: ToolResultEvent) -> None:
+        """상관되는 명령이 있을 때만 결과와 클라이언트 진행 상태를 받아들입니다."""
+        client_commands = self.client_commands  # 이전에 보낸 명령이어야함
+        assert client_commands is not None
+        if not client_commands.resolve(event.payload):
+            # 시간 초과·취소 뒤 도착했거나 알 수 없는 식별자입니다. 계약 위반으로
+            # 끊지 않고(늦은 회신은 정상적인 경합 결과) 신뢰 상태도 바꾸지 않습니다.
+            return
+        # 계약상 tool.result는 실행 이후의 최신 진행 상태를 함께 전달합니다.
+        self.current_client_context = self._translate_client_context(event.payload.client_context)
 
     def _begin_utterance(
         self,
@@ -663,8 +689,20 @@ class _ConnectionFlow:
         # interaction의 것만 버려, 이미 정상 완료된 턴의 종단 이벤트는 지킵니다.
         # (이벤트가 섞이지 않도록)
 
+        # 발화 시작은 대기 중인 UI 명령도 무효로 만듭니다. 취소된 명령의 아직
+        # 나가지 않은 tool.call도 함께 회수해, 사용자가 방금 뒤집은 조작이
+        # 뒤늦게 실행되지 않게 합니다.
+        client_commands = self.client_commands
+        assert client_commands is not None
+        invalidated_tags = set(
+            client_commands.begin_utterance(
+                response_in_progress=self.open_interaction_id is not None
+            )
+        )
+        if self.open_interaction_id is not None:
+            invalidated_tags.add(self.open_interaction_id)
         # 전체 꺼냈다가 삭제해야하는 것만 삭제하고 넣기
-        runtime.discard_pending_output(invalidated_interaction_id=self.open_interaction_id)
+        runtime.discard_interrupted_output(invalidated_tags=frozenset(invalidated_tags))
         if self.open_interaction_id is not None:
             """
             응답 A 시작
@@ -742,25 +780,11 @@ class _ConnectionFlow:
         async for output in agent_session.outputs():
             if isinstance(output, AgentTurnStarted):
                 if interaction_id is None:
-                    interaction_id = self._open_interaction()  # 아이디 없으면 발급
-                    await runtime.send_event(
-                        ResponseStartedEvent(
-                            type="response.started",
-                            payload=InteractionPayload(interaction_id=interaction_id),
-                        ),
-                        interaction_id=interaction_id,
-                    )
+                    interaction_id = await self._start_response(runtime)
             elif isinstance(output, AgentAudioChunk):
                 # 방어: 시작 신호 없이 온 오디오도 공개 순서를 지켜 턴을 엽니다.
                 if interaction_id is None:
-                    interaction_id = self._open_interaction()
-                    await runtime.send_event(
-                        ResponseStartedEvent(
-                            type="response.started",
-                            payload=InteractionPayload(interaction_id=interaction_id),
-                        ),
-                        interaction_id=interaction_id,
-                    )
+                    interaction_id = await self._start_response(runtime)
                 if not audio_started:
                     audio_started = True
                     await runtime.send_event(
@@ -768,7 +792,7 @@ class _ConnectionFlow:
                             type="response.audio.started",
                             payload=InteractionPayload(interaction_id=interaction_id),
                         ),
-                        interaction_id=interaction_id,
+                        tag=interaction_id,
                     )
                 # Provider 조각이 공개 프레임 상한보다 크면 나눠서 보냅니다.
                 frame_limit = self.settings.max_binary_frame_bytes  # 세팅에서 바꿀 수 있음
@@ -782,7 +806,7 @@ class _ConnectionFlow:
                 # 사용자 발화 전사는 응답과 무관하므로 태그하지 않습니다.
                 await runtime.send_event(
                     self._translate_transcript(output),
-                    interaction_id=interaction_id if output.source == "assistant" else None,
+                    tag=interaction_id if output.source == "assistant" else None,
                 )
             elif isinstance(output, AgentTurnInterrupted):
                 # 중단된 interaction에는 audio.ended·completed를 보내지 않고,
@@ -790,12 +814,20 @@ class _ConnectionFlow:
                 # 무효화합니다(계약 Barge-in). 펌프가 유일한 생산자이고 도착
                 # 순서대로 처리하므로, 이 시점의 대기 출력은 모두 중단된 턴의
                 # 것입니다. 이미 나간 response.started는 되돌릴 수 없습니다.
-                runtime.discard_pending_output(invalidated_interaction_id=interaction_id)
+                #
+                # Provider가 중단을 확인해 준 시점이므로, 발화 시작 이후 열어 둔
+                # "옛 턴 호출이 도착할 수 있는 구간"도 여기서 닫습니다.
+                invalidated_tags = set(self._client_commands().notify_response_interrupted())
+                if interaction_id is not None:
+                    invalidated_tags.add(interaction_id)
+                runtime.discard_interrupted_output(invalidated_tags=frozenset(invalidated_tags))
                 self.open_interaction_id = None
                 self.invalidated_interaction_id = None
                 interaction_id = None
                 audio_started = False
             elif isinstance(output, AgentTurnCompleted):
+                # 완료도 옛 턴이 해소됐다는 증거이므로 같은 구간을 닫습니다.
+                self._client_commands().notify_response_completed()
                 # Provider가 완료한 턴은 더 이상 중단 대상이 아니므로, 종단
                 # 이벤트를 큐에 넣기 전에 "진행 중" 표시를 내립니다. 이 사이에
                 # 발화가 시작돼도 완료된 턴의 종단 이벤트는 지켜집니다.
@@ -814,14 +846,14 @@ class _ConnectionFlow:
                                 type="response.audio.ended",
                                 payload=InteractionPayload(interaction_id=interaction_id),
                             ),
-                            interaction_id=interaction_id,
+                            tag=interaction_id,
                         )
                     await runtime.send_event(
                         ResponseCompletedEvent(
                             type="response.completed",
                             payload=InteractionPayload(interaction_id=interaction_id),
                         ),
-                        interaction_id=interaction_id,
+                        tag=interaction_id,
                     )
                 interaction_id = None
                 audio_started = False
@@ -835,6 +867,33 @@ class _ConnectionFlow:
         interaction_id = uuid4()
         self.open_interaction_id = interaction_id
         return interaction_id
+
+    async def _start_response(self, runtime: SessionRuntime) -> UUID:
+        """새 응답을 열고 `response.started`를 보낸 뒤 도구 발행을 허가합니다.
+
+        계약상 `tool.call`은 `response.started` 뒤에만 나갈 수 있는데, 큐에 넣는
+        사이에 양보가 일어나 그 시작 이벤트가 무효화될 수 있습니다. 그래서 삽입
+        직후 아직 같은 응답이 유효할 때만 도구 브리지의 게이트를 엽니다.
+        """
+        interaction_id = self._open_interaction()
+        await runtime.send_event(
+            ResponseStartedEvent(
+                type="response.started",
+                payload=InteractionPayload(interaction_id=interaction_id),
+            ),
+            tag=interaction_id,
+        )
+        if self.open_interaction_id == interaction_id:  # 동일한 대화 세션이면
+            self._client_commands().notify_interaction_open(
+                interaction_id
+            )  # tool call 받을 수 있음
+        return interaction_id
+
+    def _client_commands(self) -> ClientCommandBridge:
+        """READY 이후 항상 존재하는 연결별 도구 브리지를 반환합니다."""
+        client_commands = self.client_commands
+        assert client_commands is not None
+        return client_commands
 
     @staticmethod
     def _translate_transcript(transcript: AgentTranscript) -> ServerTextEvent:
@@ -878,6 +937,14 @@ class _ConnectionFlow:
         )
 
         try:
+            if self.client_commands is not None:
+                # 종료를 먼저 알려야 대기 중인 도구가 즉시 풀려 에이전트 정리를
+                # 막지 않습니다. 아직 나가지 않은 tool.call도 함께 회수해,
+                # 종료를 요청한 사용자에게 새 UI 명령이 나가지 않게 합니다.
+                cancelled_tags = self.client_commands.close()
+                if self.runtime is not None and cancelled_tags:
+                    self.runtime.recall_queued_events(tags=cancelled_tags)
+
             if self.pending_receive is not None:
                 # READY 루프까지 가지 못한 수신 작업도 반드시 회수합니다.
                 self.pending_receive.cancel()

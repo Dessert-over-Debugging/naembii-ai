@@ -19,9 +19,15 @@ from naembii_ai.modules.cooking_assistant.adapters import (
     JwksSigningKeyResolver,
     JwtAccessTokenVerifier,
 )
+from naembii_ai.modules.cooking_assistant.agent.command_descriptions import (
+    CLIENT_COMMAND_DESCRIPTIONS,
+)
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     ASSISTANT_OUTPUT_AUDIO_FORMAT,
     CLIENT_INPUT_AUDIO_FORMAT,
+)
+from naembii_ai.modules.cooking_assistant.api.v1.tool_catalog import (
+    build_client_command_specs,
 )
 
 # DEBUG/INFO에서 원본 오디오·전사·세션 재개 핸들을 로그로 내보내는 의존성입니다.
@@ -49,6 +55,9 @@ def _create_app_with(settings: Settings) -> FastAPI:
         # 공개 오디오 계약은 전송 계층(protocol)이 소유하므로 조립 시점에 값으로 주입합니다.
         input_audio_mime_type=f"audio/pcm;rate={CLIENT_INPUT_AUDIO_FORMAT.sample_rate_hz}",
         output_audio_sample_rate_hz=ASSISTANT_OUTPUT_AUDIO_FORMAT.sample_rate_hz,
+        # 명령 이름·인자 스키마는 공개 계약이, 모델용 설명은 에이전트가 소유하므로
+        # 둘을 조립 시점에만 합쳐 어댑터와 계약이 서로를 모르게 유지합니다.
+        client_command_specs=build_client_command_specs(CLIENT_COMMAND_DESCRIPTIONS),
     )
     return create_app(
         settings,

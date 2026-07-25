@@ -6,16 +6,18 @@ ports의 Protocol과 AgentSessionError 계층만 노출합니다.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Literal, NoReturn, Protocol
+from typing import Any, Literal, NoReturn, Protocol
 
 from google.adk.agents import Agent, LiveRequestQueue
 from google.adk.agents.live_request_queue import LiveRequest
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
+from google.adk.tools.base_tool import BaseTool
+from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
 from naembii_ai.config import AgentSettings
@@ -31,6 +33,8 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentTurnCompleted,
     AgentTurnInterrupted,
     AgentTurnStarted,
+    ClientCommandExecutor,
+    ClientCommandSpec,
 )
 from naembii_ai.modules.cooking_assistant.domain import PromptContext, VerifiedPrincipal
 
@@ -44,6 +48,12 @@ _AGENT_NAME = "cooking_assistant"
 _AGENT_STREAM_FAILED = "AGENT_STREAM_FAILED"
 # 시작 실패 후 Runner 자원 정리 실패
 _AGENT_START_CLEANUP_FAILED = "AGENT_START_CLEANUP_FAILED"
+
+# 한 턴 안에서 중복 함수 호출을 걸러내려고 기억하는 식별자 수의 상한입니다.
+# 턴이 닫힐 때 비우므로 정상 세션에서는 몇 개를 넘지 않으며, 이 값을 넘는
+# 스트림은 비정상으로 보고 세션을 끝냅니다(오래된 것을 버리면 그 호출이 다시
+# 새 호출로 통과해 정지된 명령이 되살아납니다).
+_MAX_SEEN_FUNCTION_CALL_IDS = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +114,50 @@ class _BoundedLiveRequestQueue(LiveRequestQueue):
         super().close()
 
 
+class ClientCommandTool(BaseTool):
+    """클라이언트가 실행하는 UI 명령 하나를 모델 도구로 노출합니다.
+
+    도구 본문은 계산하지 않고 application의 브리지에 위임합니다. 인자 검증과
+    식별자 발급도 브리지가 담당하므로, 이 어댑터는 SDK 경계 변환만 합니다.
+    """
+
+    def __init__(self, *, spec: ClientCommandSpec, executor: ClientCommandExecutor) -> None:
+        # response_scheduling을 주지 않아 ADK의 동기 실행 경로를 씁니다. 모델이
+        # 결과를 받은 뒤에 말하게 해서, 실행 전 단정과 중복 안내를 막습니다.
+        super().__init__(name=spec.name, description=spec.description)
+        self._executor = executor
+        self._parameters = _build_parameters_schema(spec)
+
+    def _get_declaration(self) -> types.FunctionDeclaration | None:
+        return types.FunctionDeclaration(
+            name=self.name,
+            description=self.description,
+            parameters=self._parameters,
+            # 미설정으로 두면 Provider 기본값에 의존하게 되므로 명시합니다.
+            behavior=types.Behavior.BLOCKING,
+        )
+
+    async def run_async(self, *, args: dict[str, Any], tool_context: ToolContext) -> Any:
+        return await self._executor.execute(
+            call_id=tool_context.function_call_id,
+            name=self.name,
+            arguments=args or {},
+        )
+
+
+def _build_parameters_schema(spec: ClientCommandSpec) -> types.Schema | None:
+    """계약 JSON Schema를 Provider 선언 스키마로 변환합니다.
+
+    변환 과정에서 `additionalProperties: false` 같은 제약은 사라지므로, 모델
+    인자의 최종 검증은 계약 모델을 쓰는 application이 계속 담당합니다.
+    """
+    if spec.parameters_json_schema is None:
+        return None
+    return types.Schema.from_json_schema(
+        json_schema=types.JSONSchema(**dict(spec.parameters_json_schema))
+    )
+
+
 class AdkSessionService(Protocol):
     """어댑터가 사용하는 ADK 세션 저장소 동작의 최소 표면입니다."""
 
@@ -149,17 +203,30 @@ class AdkRuntimeBuilder(Protocol):
     """조립된 프롬프트와 설정으로 연결별 ADK 런타임을 만듭니다."""
 
     # config.py에 있는 AgentSetings를 사용
-    def __call__(self, *, instruction: str, settings: AgentSettings) -> AdkRuntimeBundle:
+    def __call__(
+        self,
+        *,
+        instruction: str,
+        settings: AgentSettings,
+        tools: Sequence[BaseTool],
+    ) -> AdkRuntimeBundle:
         """격리된 Runner 묶음을 반환합니다."""
         ...
 
 
-def _build_adk_runtime(*, instruction: str, settings: AgentSettings) -> AdkRuntimeBundle:
+def _build_adk_runtime(
+    *,
+    instruction: str,
+    settings: AgentSettings,
+    tools: Sequence[BaseTool],
+) -> AdkRuntimeBundle:
     """실제 ADK Agent·Runner를 연결마다 새로 만들어 상태 공유를 차단합니다."""
     agent = Agent(
         name=_AGENT_NAME,
         model=settings.model,
         instruction=instruction,
+        # 도구는 연결별 브리지에 묶여 있어 Agent도 연결마다 새로 만듭니다.
+        tools=list(tools),
     )
     session_service = InMemorySessionService()
     runner = Runner(
@@ -218,8 +285,10 @@ class AdkAgentSession:
         live_output_queue_capacity: int,
         input_audio_mime_type: str,
         output_audio_sample_rate_hz: int,
+        client_commands: ClientCommandExecutor,
     ) -> None:
         self._runner = runner
+        self._client_commands = client_commands
         self._live_request_queue = live_request_queue
         # 런타임이 입력 큐를 읽기 시작했음을 알리는 신호입니다(업스트림 준비).
         self._upstream_ready = upstream_ready
@@ -248,6 +317,10 @@ class AdkAgentSession:
         # ADK가 finished 전사에 누적 전문을 다시 실어 보내는 경우를 구분하려고
         # 방향별로 델타 전달 여부를 기억합니다.
         self._transcript_delta_seen: dict[str, bool] = {"user": False, "assistant": False}
+        # 진행 중인 턴에서 이미 관측한 함수 호출 식별자입니다. 같은 호출이
+        # 부분·최종 이벤트로 두 번 오더라도 턴을 두 번 열거나 관측을 두 번
+        # 기록하지 않게 막습니다. 턴이 닫히면 비웁니다.
+        self._seen_function_call_ids: dict[str, None] = {}
         # run_live 제너레이터는 첫 소비 시점에 Provider 연결을 열기 때문에
         # 세션 시작과 동시에 소비 작업을 시작합니다.
         # 백그라운드에서 돌면서 이벤트 있으면 바로바로 처리
@@ -423,6 +496,8 @@ class AdkAgentSession:
             # 않습니다. Provider는 중단 이후 옛 턴의 오디오를 더 보내지
             # 않으므로, 스트림에서 다음 오디오가 곧 새 턴의 시작입니다.
             self._suppress_assistant_transcripts = True
+            # 턴이 닫히면 그 턴의 중복 판별 근거도 함께 버립니다.
+            self._seen_function_call_ids.clear()
             if self._turn_open:
                 self._turn_open = False
                 if not self._enqueue_output(AgentTurnInterrupted()):
@@ -437,6 +512,34 @@ class AdkAgentSession:
                     error_type="ProviderAudioFormatMismatch",
                 )
                 return False
+            call_ids = self._new_function_call_ids(event)
+            if call_ids is None:
+                # 한 턴에서 중복 판별 한도를 넘겼습니다. 오래된 식별자를 버리면
+                # 그 호출이 다시 "새 호출"로 통과할 수 있으므로(정지된 옛 턴의
+                # 명령이 되살아남), 자격을 되살리는 대신 세션을 끝냅니다.
+                #
+                # TODO: 논의 필요, 어떤 에이전트가 함수를 여러 번 호출시켰다고 해서
+                # 세션을 종료시키는게 맞을지?
+                self._record_failure(
+                    AgentSessionStreamError("too many function calls in one turn"),
+                    error_type="FunctionCallDeduplicationOverflow",
+                )
+                return False
+            if call_ids:
+                # 관측 순서가 그대로 인과 순서가 되도록 await 없이 즉시 등록합니다.
+                # 런타임은 이 이벤트를 내보낸 뒤에야 도구 태스크를 만들기 때문에,
+                # 도구 안에서 세대를 읽으면 그사이 시작된 발화를 지나칩니다.
+                self._client_commands.observe_pending_calls(call_ids)
+                # 함수 호출도 새 생성이 시작됐다는 증거입니다.
+                self._suppress_assistant_transcripts = False
+                # 계약상 tool.call보다 response.started가 먼저 나가야 하므로,
+                # 오디오가 없는 도구 전용 턴도 여기서 엽니다.
+                if not self._turn_open:
+                    self._turn_open = True
+                    if not self._enqueue_output(AgentTurnStarted()):
+                        return False
+
+            # 함수 호출이 없는 부분(바로 오디오로 넘어감)
             for data in audio_chunks:
                 # 새 오디오는 새 생성이 시작됐다는 증거이므로 전사 억제를 풉니다.
                 self._suppress_assistant_transcripts = False
@@ -451,6 +554,8 @@ class AdkAgentSession:
             return False
         if bool(getattr(event, "turn_complete", None)) and not interrupted and self._turn_open:
             # 출력 없는 턴 완료(빈 턴·중복 신호)는 공개 이벤트를 만들지 않습니다.
+            # 턴이 닫히면 그 턴의 중복 판별 근거도 함께 버립니다.
+            self._seen_function_call_ids.clear()
             self._turn_open = False
             if not self._enqueue_output(AgentTurnCompleted()):
                 return False
@@ -479,6 +584,36 @@ class AdkAgentSession:
             if isinstance(data, bytes | bytearray) and data:
                 chunks.append(bytes(data))
         return chunks
+
+    def _new_function_call_ids(self, event: object) -> list[str] | None:
+        """이벤트에서 아직 보지 못한 함수 호출 식별자만 꺼냅니다.
+
+        모델 출력은 신뢰하지 않으므로 형태를 방어적으로 읽고, 식별자가 없는
+        호출은 상관할 방법이 없어 건너뜁니다. 한 턴의 중복 판별 한도를 넘으면
+        None을 돌려주어 호출부가 세션을 끝내게 합니다.
+        """
+        content = getattr(event, "content", None)
+        if content is None or getattr(content, "role", None) == "user":
+            # role=user인 이벤트는 함수 응답 등 우리가 되돌려 보낸 입력입니다.
+            return []
+        parts = getattr(content, "parts", None)
+        if not parts:
+            return []
+        call_ids: list[str] = []
+        for part in parts:
+            function_call = getattr(part, "function_call", None)
+            if function_call is None:
+                continue
+            call_id = getattr(function_call, "id", None)
+            if not isinstance(call_id, str) or not call_id:
+                continue
+            if call_id in self._seen_function_call_ids:
+                continue
+            if len(self._seen_function_call_ids) >= _MAX_SEEN_FUNCTION_CALL_IDS:
+                return None
+            self._seen_function_call_ids[call_id] = None
+            call_ids.append(call_id)
+        return call_ids
 
     def _forward_transcripts(self, event: object) -> bool:
         """이벤트의 입력·출력 전사를 큐로 옮기고 계속 소비할지 반환합니다."""
@@ -566,6 +701,7 @@ class AdkAgentSessionFactory:
         *,
         input_audio_mime_type: str,
         output_audio_sample_rate_hz: int,
+        client_command_specs: Sequence[ClientCommandSpec] = (),
         runtime_builder: AdkRuntimeBuilder | None = None,
     ) -> None:
         self._settings = agent_settings
@@ -573,6 +709,8 @@ class AdkAgentSessionFactory:
         # 어댑터가 특정 전송 버전에 직접 의존하지 않게 합니다.
         self._input_audio_mime_type = input_audio_mime_type
         self._output_audio_sample_rate_hz = output_audio_sample_rate_hz
+        # 도구 카탈로그도 같은 이유로 주입받습니다(이름·인자 스키마는 공개 계약 소유).
+        self._client_command_specs = tuple(client_command_specs)
         self._runtime_builder = runtime_builder or _build_adk_runtime
 
     async def start(
@@ -580,9 +718,14 @@ class AdkAgentSessionFactory:
         *,
         principal: VerifiedPrincipal,
         prompt_context: PromptContext,
+        client_commands: ClientCommandExecutor,
     ) -> AdkAgentSession:
         """프롬프트를 조립하고 ADK 세션·live 스트림을 시작합니다."""
         instruction = build_system_instruction(prompt_context)
+        tools = [
+            ClientCommandTool(spec=spec, executor=client_commands)
+            for spec in self._client_command_specs
+        ]
         # 연결별 세션 저장소라 충돌은 없지만, 검증된 제품 세션과의 추적 일관성을
         # 위해 cooking_session_id를 ADK 세션 ID로 사용합니다.
         adk_session_id = str(prompt_context.bootstrap_context.session.cooking_session_id)
@@ -591,6 +734,7 @@ class AdkAgentSessionFactory:
             bundle = self._runtime_builder(
                 instruction=instruction,
                 settings=self._settings,
+                tools=tools,
             )
             await bundle.session_service.create_session(
                 app_name=_ADK_APP_NAME,
@@ -633,6 +777,7 @@ class AdkAgentSessionFactory:
             live_output_queue_capacity=self._settings.live_output_queue_capacity,
             input_audio_mime_type=self._input_audio_mime_type,
             output_audio_sample_rate_hz=self._output_audio_sample_rate_hz,
+            client_commands=client_commands,
         )
         try:
             # 업스트림이 입력을 받을 준비를 마칠 때까지 기다립니다. 잘못된 모델명이나
@@ -679,4 +824,5 @@ __all__ = [
     "AdkRuntimeBuilder",
     "AdkRuntimeBundle",
     "AdkSessionService",
+    "ClientCommandTool",
 ]

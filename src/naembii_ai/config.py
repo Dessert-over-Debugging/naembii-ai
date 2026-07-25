@@ -97,6 +97,13 @@ class RealtimeSettings(_ConfigurationModel):
     outbound_queue_capacity: PositiveInt
     max_connections: PositiveInt
     max_connections_per_principal: PositiveInt
+    # UI 명령 하나가 발행부터 클라이언트 결과 수신까지 쓸 수 있는 전체 시간입니다.
+    # 동기 도구라 이 시간 동안 모델 출력이 멈추므로 클라이언트 왕복에 맞춰 짧게
+    # 두고, 초과하면 연결을 끊지 않고 모델에 실패를 돌려줍니다.
+    client_command_timeout_seconds: PositiveFloat
+    # 동시에 클라이언트 결과를 기다릴 수 있는 명령 수입니다.
+    # 모델이 도구를 연달아 호출해도 연결별 대기 상태가 무한정 늘지 않게 막습니다.
+    max_pending_client_commands: PositiveInt
 
     @model_validator(mode="after")
     def validate_connection_limits(self) -> Self:
