@@ -9,7 +9,7 @@
 
 ## Next
 - [ ] T-011 구조화 로깅 인프라 — core structlog 셋업(JSON stdout·레벨 설정 연동·redaction 프로세서), 연결 스코프 문맥 바인딩(bind/contextvars)으로 수명주기 `_log` 반복 제거, `_CloseConnection`의 진단 메시지를 redaction 후 로그에 포함. FastAPI+structlog 표준 구성 관례 준수
-- [ ] T-019 발화마다 갱신되는 client_context를 모델 대화에 주입 — 현재는 attach 시점 스냅샷만 시스템 프롬프트에 들어가고, 이후 `input_audio.started`·`tool.result`로 받은 최신 문맥은 저장만 되고 모델에 도달하지 않음(`ports.AgentSession`에 문맥 갱신 동작 없음). 계약은 각 interaction이 최신 문맥 기준이라고 적고 있어 실제 동작과 어긋남 (spec: docs/contracts/cooking-assistant-websocket-v1.md 270-274행, 코덱스 T-009 F-004)
+- [ ] T-019 발화마다 갱신되는 client_context를 모델 대화에 주입 — 현재는 attach 시점 스냅샷과 `tool.result`의 실행 후 상태(그 도구 결과에 실림)만 모델에 도달하고, `input_audio.started`가 보내는 최신 문맥은 저장만 됨(`ports.AgentSession`에 문맥 갱신 동작 없음). 계약은 각 interaction이 최신 문맥 기준이라고 적고 있어 도구를 쓰지 않는 대화에서 어긋남 (spec: docs/contracts/cooking-assistant-websocket-v1.md 270-274행, 코덱스 T-009 F-004)
 - [ ] T-012 에이전트 프롬프트 평가 시나리오 구축(정상·모호·위험 요청, 레시피 텍스트 주입 시도, 도구 실패·클라이언트 명령 실패) — 사용자 결정(2026-07-25)으로 T-008 선행 조건 해제, 사용자가 별도 평가 파이프라인 구축 예정
 
 ## Later

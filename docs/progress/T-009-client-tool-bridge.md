@@ -215,3 +215,32 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Next: 사용자 보고 → 승인 후 커밋. 남은 미해결은 계약 문서 open questions
   4건(실패 error_code 어휘, 성공의 required-null, 3초 상한 실측, 문맥 주입=T-019)과
   평가 시나리오 부재(T-012)입니다.
+
+## 2026-07-26T00:01:37+0900 커밋·PR #13·코덱스 최종 확인 라운드
+
+- Done: 컨벤션(영어+한국어 한 줄, 태스크 ID 없음, 사용자 단독 작성자)에 따라 3개
+  커밋으로 정리 — 461aed3(feat: UI 명령을 클라이언트에서 실행하고 결과를 모델에
+  반영), f662a54(test: 브리지 테스트와 브라우저 레퍼런스 핸들러), 14180a1(docs:
+  툴 호출 계약과 시간 제약·미합의 항목). push 시 pre-push 훅(mypy·pytest) 통과.
+  `dev` 대상 PR #13 생성.
+- Decided: (corrects 이 파일의 앞선 엔트리들) 리뷰 중 이름을 두 개 바꿨습니다.
+  `SessionRuntime.discard_tagged_events` → **`recall_queued_events`**,
+  `agent/client_commands.py` → **`agent/command_descriptions.py`**. 앞 엔트리에
+  적힌 옛 이름은 이 정정으로 대체합니다. 브리지의 `_generation`도
+  `_utterance_generation`으로 바꿔 interaction_id(출력 식별자)와 구분되게 했습니다.
+- Done: 커밋 상태로 코덱스 최종 확인 라운드. 정리 변경 5건(이름 2개, 주석 위치
+  이동, 줄바꿈, 잘못된 주석 정정)이 런타임 회귀를 만들지 않았음을 확인했고,
+  두 호출부에서 `recall_queued_events`의 의미가 맞다는 것도 확인받았습니다.
+  신규 3건 — F-001(low) 진행기록의 옛 이름 잔존 → 이 엔트리로 정정,
+  F-002(low) 계약 문서와 tasks.md가 문맥 주입 공백을 과장 → 정정(아래),
+  F-003(medium) 평가 커버리지 부재 → 기존에 등록된 것과 동일.
+- Decided: **F-002 정정** — "`tool.result`에서 받은 진행 상태가 모델에 주입되지
+  않는다"는 서술은 사실이 아니었습니다. `ClientCommandBridge._success()`가
+  `client_state`로 그 도구의 FunctionResponse에 실어 보냅니다. 실제 공백은
+  **`input_audio.started`가 보내는 발화 시점 문맥**이 이후 대화에 주입되지 않는
+  것입니다. 계약 문서 open question과 tasks.md T-019 문구를 그렇게 좁혔습니다.
+- Blocked: F-003 — 코덱스는 평가 시나리오 부재를 **머지 블로커**로 판정했습니다
+  (AGENTS.md가 프롬프트·도구 변경에 5종 시나리오를 요구). 사용자 결정으로 T-012를
+  분리해 둔 상태라, 머지 여부는 사용자 판단 사항입니다. 이 태스크가 요건을
+  충족했다고 주장하지 않습니다.
+- Next: PR #13에 리뷰 내용 공유 → 사용자 머지 판단.
