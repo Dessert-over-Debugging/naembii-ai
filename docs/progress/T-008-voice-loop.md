@@ -69,3 +69,18 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   binary 폐기) — T-015에서 클라이언트 협조 동작을 얹을 때도 이 불변식을 유지할 것.
 - Next: T-008 Done. 커밋은 사용자 확인 후. 후속: T-015(barge-in 완성·ready 정렬),
   T-016(ADK 입력 캐시), T-011/T-012, 클라이언트 팀 계약 공유.
+
+## 2026-07-25T12:02:49+0900 커밋 완료·PR 준비 — 세션 핸드오프
+
+- Done: 작업 전체를 컨벤션(영어+한국어 한 줄, T-ID 없음, 사용자 단독 작성자)에 따라
+  5개 커밋으로 정리 — 502b9f5(fix: readyz 복구), 0f53bf9(feat: 음성 루프),
+  4b15217(test: 웹 하네스), 7e10dd3(docs: 계약 전사 병합 확인), 29e86a6(docs: 커밋
+  규칙 명문화). 미푸시 범위의 기존 T-ID 커밋 메시지 4건 재작성(공유된 origin/dev
+  히스토리는 제외). 커밋 규칙을 AGENTS.md·CLAUDE.md에 명문화. pre-commit 훅 전체
+  통과·pytest 127 passed 확인 후 커밋.
+- Decided: T-015 범위를 구체화(송신 큐 옛 턴 binary 선별 폐기, 하네스 barge-in
+  레퍼런스 구현, ready/setupComplete 정렬, 실모델 시나리오 — tasks.md 반영).
+  T-009는 "ADK 함수 등록"이 아니라 클라이언트 실행 대기 비동기 브리지임을 명시.
+- Next: `git push -u origin feat/adk-runtime` 후 dev 대상 PR 생성(제목·본문 초안은
+  사용자에게 전달됨, 총 14개 커밋). 클라이언트 팀 공유 3건: 전사 이벤트 추가,
+  close code·발화 상한 정책, 브라우저 토큰 전달 방식 확인.

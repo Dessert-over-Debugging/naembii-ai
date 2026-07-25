@@ -11,9 +11,9 @@
 
 ## Later
 
-- [ ] T-015 barge-in 클라이언트 협조 동작 완성과 ready 시점 보강(assistant.ready와 Gemini setupComplete 정렬 — 계약 문서 open question 참조) — T-008에서 분리, 최소 계약 준수 중단 처리는 T-008에 포함됨
+- [ ] T-015 barge-in 마무리와 ready 시점 보강 — ① 중단 시 runtime 송신 큐의 옛 턴 binary 선별 폐기(계약 "대기 중인 audio 폐기" 완전 이행), ② 웹 하네스에 재생 중단·버퍼 폐기 레퍼런스 구현(클라이언트 팀 전달용), ③ assistant.ready와 Gemini setupComplete 정렬, ④ 실모델 끼어들기 시나리오 검증 — 중단 엔진(감지·폐기 규칙·이벤트)은 T-008에 포함됨
 - [ ] T-016 ADK 입력 오디오 캐시 메모리 성장 대응 — ADK 2.5.0이 입력 오디오를 세션 내내 무제한 리스트에 캐시함(base_llm_flow.py:808, 코덱스 F-002 검증). SDK 업그레이드 추적 또는 live 연결 주기적 갱신 정책으로 세션 메모리 상한 확보
-- [ ] T-009 UI 툴 호출 브리지(tool.call/tool.result·client_context 갱신)
+- [ ] T-009 UI 툴 호출 브리지 — ADK 등록 함수가 클라이언트 실행을 대기하는 비동기 브리지(tool.call 발급→tool.result 회신을 command_id로 상관, 대기 타임아웃, 실패 전파, 모델 인자 불신 검증, client_context 갱신). 도구 실행 주체는 클라이언트이므로 단순 함수 등록으로 끝나지 않음
 - [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain)
 
 ## Done
