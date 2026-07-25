@@ -1,19 +1,28 @@
 """ADK 에이전트 세션 어댑터의 시작·정리·오류 변환을 확인합니다."""
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 import pytest
 from google.adk.agents import LiveRequestQueue
 from google.adk.agents.run_config import RunConfig
+from google.adk.tools.base_tool import BaseTool
 from google.genai import types
 
 from naembii_ai.config import AgentSettings
 from naembii_ai.modules.cooking_assistant.adapters.adk_agent_session import (
     AdkAgentSessionFactory,
     AdkRuntimeBundle,
+)
+from naembii_ai.modules.cooking_assistant.agent.command_descriptions import (
+    CLIENT_COMMAND_DESCRIPTIONS,
+)
+from naembii_ai.modules.cooking_assistant.api.v1.tool_catalog import (
+    build_client_command_specs,
+    client_command_names,
 )
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentAudioChunk,
@@ -96,11 +105,24 @@ class FakeInlineData:
         self.data = data
 
 
+class FakeFunctionCall:
+    """content.parts[].function_call과 같은 속성 모양입니다."""
+
+    def __init__(self, call_id: str | None, name: str = "player.play") -> None:
+        self.id = call_id
+        self.name = name
+
+
 class FakePart:
     """content.parts 항목과 같은 속성 모양입니다."""
 
-    def __init__(self, inline_data: FakeInlineData | None) -> None:
+    def __init__(
+        self,
+        inline_data: FakeInlineData | None = None,
+        function_call: FakeFunctionCall | None = None,
+    ) -> None:
         self.inline_data = inline_data
+        self.function_call = function_call
 
 
 class FakeContent:
@@ -137,6 +159,26 @@ def audio_event(
     """계약 형식(24kHz PCM)의 모델 오디오 이벤트를 만듭니다."""
     return FakeAdkEvent(
         content=FakeContent(role="model", parts=[FakePart(FakeInlineData(mime_type, data))])
+    )
+
+
+def function_call_event(*call_ids: str | None) -> FakeAdkEvent:
+    """모델이 UI 명령을 고른 함수 호출 이벤트를 만듭니다."""
+    return FakeAdkEvent(
+        content=FakeContent(
+            role="model",
+            parts=[FakePart(function_call=FakeFunctionCall(call_id)) for call_id in call_ids],
+        )
+    )
+
+
+def function_response_event(call_id: str) -> FakeAdkEvent:
+    """서버가 되돌려 보낸 함수 응답 이벤트(role=user)를 만듭니다."""
+    return FakeAdkEvent(
+        content=FakeContent(
+            role="user",
+            parts=[FakePart(function_call=FakeFunctionCall(call_id))],
+        )
     )
 
 
@@ -262,6 +304,35 @@ class FakeLiveRunner:
             raise self.close_failure
 
 
+class FakeToolContext:
+    """도구 실행에 필요한 function_call_id만 노출하는 최소 문맥입니다."""
+
+    def __init__(self, function_call_id: str | None) -> None:
+        self.function_call_id = function_call_id
+
+
+class RecordingClientCommands:
+    """도구 호출 관측과 실행 요청을 기록하는 연결별 브리지 스텁입니다."""
+
+    def __init__(self, *, outcome: Mapping[str, Any] | None = None) -> None:
+        self.observed: list[list[str]] = []
+        self.executed: list[tuple[str | None, str, Mapping[str, Any]]] = []
+        self._outcome = outcome or {"status": "SUCCEEDED", "error_code": None}
+
+    def observe_pending_calls(self, call_ids: Sequence[str]) -> None:
+        self.observed.append(list(call_ids))
+
+    async def execute(
+        self,
+        *,
+        call_id: str | None,
+        name: str,
+        arguments: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        self.executed.append((call_id, name, arguments))
+        return self._outcome
+
+
 class FakeRuntimeBuilder:
     """조립 인자를 기록하고 고정된 fake 런타임 묶음을 반환합니다."""
 
@@ -277,10 +348,18 @@ class FakeRuntimeBuilder:
         self.session_service = session_service or FakeSessionService()
         self.instructions: list[str] = []
         self.settings: list[AgentSettings] = []
+        self.tools: list[list[BaseTool]] = []
 
-    def __call__(self, *, instruction: str, settings: AgentSettings) -> AdkRuntimeBundle:
+    def __call__(
+        self,
+        *,
+        instruction: str,
+        settings: AgentSettings,
+        tools: Sequence[BaseTool],
+    ) -> AdkRuntimeBundle:
         self.instructions.append(instruction)
         self.settings.append(settings)
+        self.tools.append(list(tools))
         if self.fail:
             raise RuntimeError("agent construction failed")
         return AdkRuntimeBundle(
@@ -368,6 +447,7 @@ async def test_start_creates_isolated_session_with_trusted_identity() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
     await session.close()
 
@@ -390,6 +470,7 @@ async def test_start_assembles_instruction_from_prompt_context() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
     await session.close()
 
@@ -404,6 +485,7 @@ async def test_run_config_enforces_contracted_realtime_behavior() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
     await session.close()
 
@@ -439,6 +521,7 @@ async def test_run_config_honors_disabled_optional_features() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
     await session.close()
 
@@ -458,6 +541,7 @@ async def test_builder_failure_raises_typed_start_error() -> None:
         await factory.start(
             principal=create_principal(),
             prompt_context=create_prompt_context(),
+            client_commands=RecordingClientCommands(),
         )
 
 
@@ -469,6 +553,7 @@ async def test_session_creation_failure_raises_typed_start_error() -> None:
         await factory.start(
             principal=create_principal(),
             prompt_context=create_prompt_context(),
+            client_commands=RecordingClientCommands(),
         )
 
     assert builder.runner.run_live_calls == []
@@ -485,6 +570,7 @@ async def test_cancelled_start_during_session_creation_cleans_runner() -> None:
         factory.start(
             principal=create_principal(),
             prompt_context=create_prompt_context(),
+            client_commands=RecordingClientCommands(),
         )
     )
     await asyncio.wait_for(service.entered.wait(), timeout=1.0)
@@ -503,6 +589,7 @@ async def test_immediate_stream_failure_is_promoted_to_start_error() -> None:
         await factory.start(
             principal=create_principal(),
             prompt_context=create_prompt_context(),
+            client_commands=RecordingClientCommands(),
         )
 
     assert builder.runner.close_calls == 1
@@ -519,6 +606,7 @@ async def test_start_waits_until_runtime_begins_reading_input() -> None:
         factory.start(
             principal=create_principal(),
             prompt_context=create_prompt_context(),
+            client_commands=RecordingClientCommands(),
         )
     )
     # 스트림 소비까지 진행됐지만 아직 입력을 읽지 않은 지점에서 확인합니다.
@@ -545,6 +633,7 @@ async def test_start_times_out_when_runtime_never_reads_input() -> None:
             factory.start(
                 principal=create_principal(),
                 prompt_context=create_prompt_context(),
+                client_commands=RecordingClientCommands(),
             ),
             timeout=1.0,
         )
@@ -562,6 +651,7 @@ async def test_failure_while_waiting_for_readiness_is_promoted_to_start_error() 
         factory.start(
             principal=create_principal(),
             prompt_context=create_prompt_context(),
+            client_commands=RecordingClientCommands(),
         )
     )
     # 준비 대기에 들어간 뒤에 실패가 도착하는 순서를 명시적으로 만듭니다.
@@ -580,6 +670,7 @@ async def test_close_finishes_stream_and_closes_runner_once() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     await session.close()
@@ -597,6 +688,7 @@ async def test_close_cancels_stream_that_ignores_close_signal() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     await session.close()
@@ -611,6 +703,7 @@ async def test_stream_failure_after_start_raises_from_wait_for_failure() -> None
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     runner.fail_trigger.set()
@@ -635,6 +728,7 @@ async def test_unexpected_stream_end_is_reported_as_failure() -> None:
         await factory.start(
             principal=create_principal(),
             prompt_context=create_prompt_context(),
+            client_commands=RecordingClientCommands(),
         )
 
     assert runner.close_calls == 1
@@ -650,6 +744,7 @@ async def test_cancelled_close_caller_still_completes_cleanup() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     close_caller = asyncio.create_task(session.close())
@@ -675,6 +770,7 @@ async def test_input_and_output_transcriptions_stream_in_arrival_order() -> None
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     collected = await collect_outputs(session, 2)
@@ -697,6 +793,7 @@ async def test_finished_only_transcription_is_forwarded_with_empty_text() -> Non
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     collected = await collect_outputs(session, 1)
@@ -721,6 +818,7 @@ async def test_transcript_overflow_without_consumer_fails_session() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     # 시작이 끝난 뒤 전사가 몰려오는데 소비자가 없으면
@@ -742,6 +840,7 @@ async def test_hanging_runner_close_raises_typed_close_error() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     # 멈춘 Runner 정리가 연결 정리 경로를 무한정 붙잡으면 안 됩니다.
@@ -771,6 +870,7 @@ async def test_cancelled_probe_before_ownership_transfer_cleans_up() -> None:
         await factory.start(
             principal=create_principal(),
             prompt_context=create_prompt_context(),
+            client_commands=RecordingClientCommands(),
         )
 
     # 수명주기에 세션이 넘어가기 전의 취소는 팩토리가 자원을 회수해야 합니다.
@@ -785,6 +885,7 @@ async def test_runner_close_failure_raises_typed_close_error() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     with pytest.raises(AgentSessionCloseError):
@@ -805,6 +906,7 @@ async def test_audio_turn_emits_started_chunks_and_completed_in_order() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     collected = await collect_outputs(session, 5)
@@ -831,6 +933,7 @@ async def test_turn_complete_without_any_output_is_ignored() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     collected = await collect_outputs(session, 1)
@@ -862,6 +965,7 @@ async def test_interrupted_turn_suppresses_stale_flush_until_new_audio() -> None
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     # end_user_activity 호출 없이도(늦게 도착한 중단 레이스 재현) 새 턴이 열립니다.
@@ -894,6 +998,7 @@ async def test_interrupted_event_discards_audio_carried_with_it() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     # 중단 이벤트에 실려 온 취소된 오디오(\x09)는 전달되지 않고,
@@ -926,6 +1031,7 @@ async def test_close_stays_bounded_with_full_queue_and_dead_consumer() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     await asyncio.wait_for(session.close(), timeout=1.0)
@@ -948,6 +1054,7 @@ async def test_stream_end_signal_survives_exactly_full_output_queue() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     # 출력 1개가 용량 1짜리 큐를 가득 채운 채 스트림이 끝나도,
@@ -975,6 +1082,7 @@ async def test_incompatible_provider_audio_format_fails_session() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     # 계약(24kHz PCM) 밖 형식은 그대로 전달하지 않고 세션 실패로 끝냅니다.
@@ -999,6 +1107,7 @@ async def test_accumulated_final_transcript_after_deltas_is_emptied() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     collected = await collect_outputs(session, 3)
@@ -1024,6 +1133,7 @@ async def test_single_shot_final_transcript_keeps_its_text() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     collected = await collect_outputs(session, 1)
@@ -1039,6 +1149,7 @@ async def test_send_audio_chunk_forwards_contracted_blob_to_live_queue() -> None
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     session.start_user_activity()
@@ -1068,6 +1179,7 @@ async def test_input_queue_overflow_fails_session_instead_of_growing() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
 
     for _ in range(3):
@@ -1086,6 +1198,7 @@ async def test_input_sends_after_close_are_ignored() -> None:
     session = await factory.start(
         principal=create_principal(),
         prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
     )
     await session.close()
 
@@ -1095,3 +1208,187 @@ async def test_input_sends_after_close_are_ignored() -> None:
     session.end_user_activity()
 
     assert session.startup_failure() is None
+
+
+async def test_registered_tools_declare_the_injected_command_catalog() -> None:
+    builder = FakeRuntimeBuilder()
+    factory = AdkAgentSessionFactory(
+        create_agent_settings(),
+        input_audio_mime_type="audio/pcm;rate=16000",
+        output_audio_sample_rate_hz=24_000,
+        client_command_specs=build_client_command_specs(CLIENT_COMMAND_DESCRIPTIONS),
+        runtime_builder=builder,
+    )
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    await session.close()
+
+    tools = builder.tools[0]
+    declarations = {}
+    for tool in tools:
+        declaration = tool._get_declaration()
+        assert declaration is not None
+        declarations[declaration.name] = declaration
+    assert set(declarations) == client_command_names()
+    # 미설정으로 두면 Provider 기본값에 의존하므로 동기 실행을 명시해야 합니다.
+    assert declarations["player.seek"].behavior == types.Behavior.BLOCKING
+    assert all(tool.response_scheduling is None for tool in tools)
+    seek_parameters = declarations["player.seek"].parameters
+    assert seek_parameters is not None
+    assert seek_parameters.properties is not None
+    assert "position_ms" in seek_parameters.properties
+    # 인자 없는 명령은 파라미터 스키마를 만들지 않습니다.
+    assert declarations["timer.pause"].parameters is None
+
+
+async def test_tool_execution_delegates_to_the_connection_bridge() -> None:
+    builder = FakeRuntimeBuilder()
+    commands = RecordingClientCommands(outcome={"status": "SUCCEEDED", "error_code": None})
+    factory = AdkAgentSessionFactory(
+        create_agent_settings(),
+        input_audio_mime_type="audio/pcm;rate=16000",
+        output_audio_sample_rate_hz=24_000,
+        client_command_specs=build_client_command_specs(CLIENT_COMMAND_DESCRIPTIONS),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=commands,
+    )
+
+    seek_tool = next(tool for tool in builder.tools[0] if tool.name == "player.seek")
+    outcome = await seek_tool.run_async(
+        args={"position_ms": 4200},
+        tool_context=FakeToolContext("call-77"),
+    )
+    await session.close()
+
+    assert commands.executed == [("call-77", "player.seek", {"position_ms": 4200})]
+    assert outcome == {"status": "SUCCEEDED", "error_code": None}
+
+
+async def test_function_call_opens_a_turn_and_is_observed_before_execution() -> None:
+    commands = RecordingClientCommands()
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            function_call_event("call-1"),
+            FakeAdkEvent(turn_complete=True),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=commands,
+    )
+
+    outputs = await collect_outputs(session, 2)
+    await session.close()
+
+    # 계약상 tool.call보다 response.started가 먼저 나가야 하므로, 오디오가 없는
+    # 도구 전용 턴도 시작 신호를 만들어야 합니다.
+    assert [type(output) for output in outputs] == [AgentTurnStarted, AgentTurnCompleted]
+    assert commands.observed == [["call-1"]]
+
+
+async def test_duplicate_function_call_id_opens_only_one_turn() -> None:
+    commands = RecordingClientCommands()
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            function_call_event("call-1"),
+            # 부분·최종 이벤트로 같은 호출이 두 번 와도 턴은 하나여야 합니다.
+            function_call_event("call-1"),
+            FakeAdkEvent(turn_complete=True),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=commands,
+    )
+
+    outputs = await collect_outputs(session, 2)
+    await session.close()
+
+    assert [type(output) for output in outputs] == [AgentTurnStarted, AgentTurnCompleted]
+    assert commands.observed == [["call-1"]]
+
+
+async def test_returned_function_response_is_not_observed_as_a_new_call() -> None:
+    commands = RecordingClientCommands()
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            # role=user는 우리가 되돌려 보낸 입력이므로 새 호출이 아닙니다.
+            function_response_event("call-1"),
+            FakeAdkEvent(turn_complete=True),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=commands,
+    )
+
+    await session.close()
+
+    assert commands.observed == []
+
+
+async def test_function_call_ids_are_released_at_turn_boundaries() -> None:
+    """턴이 닫히면 그 턴의 중복 판별 근거도 함께 비워져야 합니다."""
+    commands = RecordingClientCommands()
+    turns = 20
+    events: list[FakeAdkEvent] = []
+    for index in range(turns):
+        events.append(function_call_event(f"call-{index}"))
+        events.append(FakeAdkEvent(turn_complete=True))
+    runner = FakeLiveRunner(events_to_emit=events)
+    builder = FakeRuntimeBuilder(runner=runner)
+    # fake는 소비 전에 전부 내보내므로 출력 큐를 여러 턴 분량으로 넓힙니다.
+    factory = create_factory(
+        settings=create_agent_settings(live_output_queue_capacity=turns * 2 + 2),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=commands,
+    )
+
+    outputs = await collect_outputs(session, turns * 2)
+    await session.close()
+
+    assert len(commands.observed) == turns
+    assert [type(output) for output in outputs[:2]] == [AgentTurnStarted, AgentTurnCompleted]
+    # 연결이 길어져도 상태가 쌓이지 않습니다.
+    assert session._seen_function_call_ids == {}
+
+
+async def test_too_many_function_calls_in_one_turn_fails_the_session() -> None:
+    """자격을 되살리는 축출 대신 세션을 끝내야 합니다."""
+    commands = RecordingClientCommands()
+    runner = FakeLiveRunner(
+        events_to_emit=[function_call_event(f"call-{index}") for index in range(200)]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+
+    with pytest.raises(AgentSessionStartError):
+        await factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+            client_commands=commands,
+        )
+
+    # 상한을 넘긴 뒤로는 더 관측하지 않습니다.
+    assert sum(len(observed) for observed in commands.observed) <= 128

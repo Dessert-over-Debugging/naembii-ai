@@ -1,8 +1,8 @@
 """요리비서 연결 수명주기가 의존하는 최소 포트를 정의합니다."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, NoReturn, Protocol, TypeAlias
+from typing import Any, Literal, NoReturn, Protocol, TypeAlias
 
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
@@ -189,6 +189,52 @@ class AgentSession(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class ClientCommandSpec:
+    """모델에 노출할 클라이언트 UI 명령 하나의 정의입니다.
+
+    전송 버전과 SDK 어느 쪽에도 의존하지 않는 값이라, 공개 계약(api/v1)에서
+    만들어 조립 시점에 어댑터로 주입합니다.
+    """
+
+    # 공개 계약의 명령 이름을 그대로 씁니다(예: player.seek).
+    name: str
+    # 모델이 언제 이 명령을 쓸지 판단하는 근거입니다.
+    # ADK에 넘겨줄 함수 설명
+    description: str
+    # 인자 JSON Schema이며, 인자가 없는 명령은 None입니다.
+    parameters_json_schema: Mapping[str, Any] | None
+
+
+class ClientCommandExecutor(Protocol):
+    """모델이 요청한 UI 명령을 클라이언트에 위임하고 결과를 받습니다."""
+
+    def observe_pending_calls(self, call_ids: Sequence[str]) -> None:
+        """어댑터가 함수 호출을 관측한 시점을 명령의 인과 기준으로 등록합니다.
+
+        도구 코루틴은 이보다 늦게 실행되므로(런타임이 관측 뒤에 태스크를
+        만듭니다), 실행 시점에 발화 세대를 읽으면 끼어들기를 지나친 옛 턴의
+        호출을 새 호출로 오인합니다. 반드시 await 없이 즉시 등록해야 관측
+        순서가 그대로 인과 순서가 됩니다.
+        """
+        ...
+
+    async def execute(
+        self,
+        *,
+        call_id: str | None,
+        name: str,
+        arguments: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        """명령을 클라이언트에 보내고 결과를 모델이 읽을 형태로 반환합니다.
+
+        arguments는 모델이 만든 신뢰할 수 없는 입력이며 구현이 검증합니다.
+        (ex. 밀리초 , 음수 단계, ...)
+        예외를 던지지 않고 실패도 결과 값으로 표현합니다.
+        """
+        ...
+
+
 class AgentSessionFactory(Protocol):
     """검증된 주체와 프롬프트 문맥으로 에이전트 세션을 시작합니다."""
 
@@ -197,11 +243,13 @@ class AgentSessionFactory(Protocol):
         *,
         principal: VerifiedPrincipal,
         prompt_context: PromptContext,
+        client_commands: ClientCommandExecutor,
     ) -> AgentSession:
         """연결별로 격리된 에이전트 세션을 반환합니다.
 
         principal은 토큰 검증을 통과한 서버측 신뢰 문맥입니다.
         모델이나 클라이언트가 제시한 식별자를 여기로 전달하면 안 됩니다.
+        client_commands도 연결별 객체라 세션 간에 공유하면 안 됩니다.
         """
         ...
 
@@ -220,6 +268,8 @@ __all__ = [
     "AgentTurnCompleted",
     "AgentTurnInterrupted",
     "AgentTurnStarted",
+    "ClientCommandExecutor",
+    "ClientCommandSpec",
     "RealtimeConnection",
     "SessionBootstrap",
     "SessionBootstrapError",

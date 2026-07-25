@@ -176,13 +176,79 @@ function stopMic() {
   micContext = null; micNode = null; micStream = null;
 }
 
+// ---------- 목업 플레이어 상태 (클라이언트가 소유합니다) ----------
+// 서버는 이 상태를 저장하지 않고, client_context와 tool.result로만 알게 됩니다.
+const player = {
+  currentStepIndex: 0,
+  videoPositionMs: 0,
+  playbackState: "PAUSED",
+  timer: null, // { state, remainingMs }
+};
+
 function clientContext() {
   return {
-    current_step_index: 0,
-    video_position_ms: 0,
-    playback_state: "PAUSED",
-    timer: null,
+    current_step_index: player.currentStepIndex,
+    video_position_ms: player.videoPositionMs,
+    playback_state: player.playbackState,
+    timer: player.timer && { state: player.timer.state, remaining_ms: player.timer.remainingMs },
   };
+}
+
+// ---------- tool.call 실행 레퍼런스 ----------
+// 앱은 명령을 실행한 뒤 반드시 tool.result를 회신해야 합니다. 서버는 짧은 상한
+// (기본 3초) 안에 회신이 없으면 실패로 처리하고 모델에 알립니다.
+const TOOL_HANDLERS = {
+  "player.play": () => { player.playbackState = "PLAYING"; },
+  "player.pause": () => { player.playbackState = "PAUSED"; },
+  "player.seek": (args) => { player.videoPositionMs = args.position_ms; },
+  "timer.start": (args) => { player.timer = { state: "RUNNING", remainingMs: args.duration_ms }; },
+  "timer.pause": () => {
+    if (!player.timer) throw new Error("TIMER_NOT_FOUND");
+    player.timer.state = "PAUSED";
+  },
+  "timer.resume": () => {
+    if (!player.timer) throw new Error("TIMER_NOT_FOUND");
+    player.timer.state = "RUNNING";
+  },
+  "timer.cancel": () => { player.timer = null; },
+  "cooking.step.go_to": (args) => { player.currentStepIndex = args.step_index; },
+};
+
+function handleToolCall(payload) {
+  const handler = TOOL_HANDLERS[payload.name];
+  let result;
+  if (!handler) {
+    // 앱이 모르는 명령도 회신해야 서버가 매달리지 않습니다.
+    result = { status: "FAILED", error_code: "UNSUPPORTED_COMMAND" };
+  } else {
+    try {
+      handler(payload.arguments || {});
+      // 성공 시에도 error_code를 null로 명시해야 합니다(계약상 필수 필드).
+      result = { status: "SUCCEEDED", error_code: null };
+    } catch (error) {
+      result = { status: "FAILED", error_code: String(error.message || "COMMAND_FAILED") };
+    }
+  }
+  log("client", "UI 명령 실행", `${payload.name} → ${result.status}`);
+  renderPlayerState();
+  sendEvent({
+    type: "tool.result",
+    payload: {
+      command_id: payload.command_id,
+      result,
+      // 실행 이후의 최신 상태를 함께 보냅니다(서버는 이 값을 모델에 돌려줍니다).
+      client_context: clientContext(),
+    },
+  });
+}
+
+function renderPlayerState() {
+  const timer = player.timer ? `${player.timer.state} ${Math.round(player.timer.remainingMs / 1000)}초` : "없음";
+  log(
+    "client",
+    "플레이어 상태",
+    `단계 ${player.currentStepIndex} · ${player.playbackState} · ${player.videoPositionMs}ms · 타이머 ${timer}`,
+  );
 }
 
 function sendEvent(event) {
@@ -254,6 +320,7 @@ connectBtn.onclick = async () => {
     }
     if (interactionId) seenInteractionIds.add(interactionId);
     if (event.type === "assistant.ready") { talkBtn.disabled = false; closeBtn.disabled = false; setStatus("READY — 말할 수 있음"); }
+    if (event.type === "tool.call") handleToolCall(event.payload);
     if (event.type === "input_audio.transcript") appendTranscript("userPane", event.payload);
     if (event.type === "response.transcript") appendTranscript("assistantPane", event.payload);
     if (event.type === "assistant.closed") setStatus("서버가 종료를 확정함");

@@ -1,0 +1,623 @@
+"""모델 UI 명령을 클라이언트 실행으로 위임하는 브리지 동작을 확인합니다."""
+
+import asyncio
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+
+from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
+    AssistantAudioChunk,
+    ServerTextEvent,
+)
+from naembii_ai.modules.cooking_assistant.api.v1.protocol.client_events import ToolResultPayload
+from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import (
+    AssistantReadyEvent,
+    AssistantReadyPayload,
+    ToolCallEvent,
+)
+from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import ClientContext
+from naembii_ai.modules.cooking_assistant.application.client_commands import ClientCommandBridge
+from naembii_ai.modules.cooking_assistant.application.session_runtime import SessionRuntime
+
+
+class StubConnection:
+    """전송을 원하는 시점까지 붙잡아 큐에 남은 항목을 검증하게 해 줍니다."""
+
+    def __init__(self) -> None:
+        self.sent_events: list[ServerTextEvent] = []
+        self.sent_audio: list[AssistantAudioChunk] = []
+        self.block_sends: asyncio.Event | None = None
+        self.send_attempted = asyncio.Event()
+        self.tool_call_sent = asyncio.Event()
+        self.marker_sent = asyncio.Event()
+
+    @property
+    def authorization_header(self) -> str:
+        return "present"
+
+    async def accept(self) -> None:
+        return None
+
+    async def receive(self) -> Any:
+        # 브리지 테스트는 수신 경로를 쓰지 않습니다.
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def send_event(self, event: ServerTextEvent) -> None:
+        self.send_attempted.set()
+        if self.block_sends is not None:
+            await self.block_sends.wait()
+        self.sent_events.append(event)
+        if isinstance(event, ToolCallEvent):
+            self.tool_call_sent.set()
+        if isinstance(event, AssistantReadyEvent):
+            self.marker_sent.set()
+
+    async def send_audio(self, chunk: AssistantAudioChunk) -> None:
+        self.send_attempted.set()
+        if self.block_sends is not None:
+            await self.block_sends.wait()
+        self.sent_audio.append(chunk)
+
+    async def close(self, code: int = 1000) -> None:
+        return None
+
+
+def marker_event() -> AssistantReadyEvent:
+    """writer가 특정 지점을 지났는지 확인하는 데만 쓰는 마커 이벤트입니다."""
+    return AssistantReadyEvent(
+        type="assistant.ready",
+        payload=AssistantReadyPayload(accepting_audio=True),
+    )
+
+
+def create_runtime(connection: StubConnection) -> SessionRuntime:
+    return SessionRuntime(
+        connection=connection,
+        inbound_queue_capacity=4,
+        outbound_queue_capacity=8,
+        shutdown_grace_seconds=1.0,
+    )
+
+
+def create_bridge(
+    runtime: SessionRuntime,
+    *,
+    allowed_step_indexes: frozenset[int] = frozenset({0, 1, 2}),
+    timeout_seconds: float = 0.5,
+    max_pending_commands: int = 2,
+) -> ClientCommandBridge:
+    return ClientCommandBridge(
+        runtime=runtime,
+        allowed_step_indexes=allowed_step_indexes,
+        timeout_seconds=timeout_seconds,
+        max_pending_commands=max_pending_commands,
+    )
+
+
+def create_client_context(*, step_index: int = 1) -> ClientContext:
+    return ClientContext(
+        current_step_index=step_index,
+        video_position_ms=1000,
+        playback_state="paused",
+        timer=None,
+    )
+
+
+def create_result_payload(command_id: UUID, *, step_index: int = 1) -> ToolResultPayload:
+    return ToolResultPayload.model_validate(
+        {
+            "command_id": str(command_id),
+            "result": {"status": "SUCCEEDED", "error_code": None},
+            "client_context": create_client_context(step_index=step_index).model_dump(),
+        }
+    )
+
+
+def only_tool_call(connection: StubConnection) -> ToolCallEvent:
+    calls = [event for event in connection.sent_events if isinstance(event, ToolCallEvent)]
+    assert len(calls) == 1
+    return calls[0]
+
+
+async def wait_for_tool_call(connection: StubConnection) -> ToolCallEvent:
+    """발행된 tool.call이 실제로 소켓에 나갈 때까지 기다립니다."""
+    await asyncio.wait_for(connection.tool_call_sent.wait(), timeout=1.0)
+    return only_tool_call(connection)
+
+
+async def test_successful_command_returns_client_result_and_state() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    task = asyncio.create_task(
+        bridge.execute(call_id="call-1", name="player.seek", arguments={"position_ms": 4200})
+    )
+    tool_call = await wait_for_tool_call(connection)
+    assert bridge.resolve(create_result_payload(tool_call.payload.command_id, step_index=2))
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    assert tool_call.payload.name == "player.seek"
+    assert outcome["status"] == "SUCCEEDED"
+    assert outcome["error_code"] is None
+    # 상태의 주인은 클라이언트이므로 실행 후 스냅샷을 그대로 모델에 돌려줍니다.
+    assert outcome["client_state"]["current_step_index"] == 2
+    await runtime.close(flush=False)
+
+
+async def test_server_issues_command_id_instead_of_trusting_the_model() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    model_supplied = uuid4()
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    task = asyncio.create_task(
+        bridge.execute(
+            call_id="call-1",
+            name="timer.pause",
+            # 모델이 식별자를 끼워 넣어도 계약 검증에서 걸러져야 합니다.
+            arguments={"command_id": str(model_supplied)},
+        )
+    )
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    assert outcome["status"] == "FAILED"
+    assert outcome["error_code"] == "INVALID_ARGUMENTS"
+    assert connection.sent_events == []
+    await runtime.close(flush=False)
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("player.seek", {"position_ms": -1}),
+        ("player.seek", {}),
+        ("timer.start", {"duration_ms": 0}),
+        ("kitchen.explode", {}),
+        ("player.play", {"unexpected": 1}),
+    ],
+)
+async def test_invalid_model_arguments_are_rejected_without_publishing(
+    name: str,
+    arguments: dict[str, Any],
+) -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    outcome = await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name=name, arguments=arguments),
+        timeout=1.0,
+    )
+
+    assert outcome == {"status": "FAILED", "error_code": "INVALID_ARGUMENTS", "client_state": None}
+    assert connection.sent_events == []
+    await runtime.close(flush=False)
+
+
+async def test_step_outside_the_recipe_is_rejected_by_membership_not_count() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    # 단계 번호가 연속이라는 보장이 없으므로 개수 비교로는 막을 수 없습니다.
+    bridge = create_bridge(runtime, allowed_step_indexes=frozenset({0, 2}))
+    bridge.notify_interaction_open(uuid4())
+
+    bridge.observe_pending_calls(["call-1"])
+    missing = await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="cooking.step.go_to", arguments={"step_index": 1}),
+        timeout=1.0,
+    )
+    bridge.observe_pending_calls(["call-2"])
+    present_task = asyncio.create_task(
+        bridge.execute(call_id="call-2", name="cooking.step.go_to", arguments={"step_index": 2})
+    )
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    present = await asyncio.wait_for(present_task, timeout=1.0)
+
+    assert missing["error_code"] == "STEP_NOT_IN_RECIPE"
+    assert present["status"] == "SUCCEEDED"
+    await runtime.close(flush=False)
+
+
+async def test_timeout_recalls_the_queued_call_without_touching_queued_audio() -> None:
+    connection = StubConnection()
+    connection.block_sends = asyncio.Event()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime, timeout_seconds=0.05)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+    # 첫 오디오로 writer를 붙잡고, 두 번째 오디오를 큐에 남겨 둡니다.
+    await runtime.send_audio(AssistantAudioChunk(data=b"\x00\x01"))
+    await asyncio.wait_for(connection.send_attempted.wait(), timeout=1.0)
+    await runtime.send_audio(AssistantAudioChunk(data=b"\x02\x03"))
+
+    outcome = await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.play", arguments={}),
+        timeout=1.0,
+    )
+    connection.block_sends.set()
+    await runtime.close(flush=True)
+
+    assert outcome["error_code"] == "CLIENT_TIMEOUT"
+    # 아직 writer가 꺼내지 않은 명령이므로 회수되어 클라이언트로 나가지 않습니다.
+    assert [event for event in connection.sent_events if isinstance(event, ToolCallEvent)] == []
+    # 명령 회수가 진행 중인 응답의 대기 오디오까지 지우면 안 됩니다.
+    assert [chunk.data for chunk in connection.sent_audio] == [b"\x00\x01", b"\x02\x03"]
+
+
+async def test_timeout_cannot_recall_a_call_the_writer_already_dequeued() -> None:
+    """회수 경계가 '소켓 전송 완료'가 아니라 'writer가 꺼낸 시점'임을 고정합니다."""
+    connection = StubConnection()
+    connection.block_sends = asyncio.Event()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime, timeout_seconds=0.05)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    outcome = await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.play", arguments={}),
+        timeout=1.0,
+    )
+    # writer가 이미 꺼내 전송 중이던 명령은 되돌릴 수 없습니다(문서화된 한계).
+    connection.block_sends.set()
+    await wait_for_tool_call(connection)
+
+    assert outcome["error_code"] == "CLIENT_TIMEOUT"
+    await runtime.close(flush=False)
+
+
+async def test_late_or_unknown_results_are_ignored() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime, timeout_seconds=0.05)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="timer.cancel", arguments={}))
+    tool_call = await wait_for_tool_call(connection)
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    assert outcome["error_code"] == "CLIENT_TIMEOUT"
+    # 시간 초과 뒤 도착한 결과와 알 수 없는 식별자는 모두 상관되지 않습니다.
+    assert bridge.resolve(create_result_payload(tool_call.payload.command_id)) is False
+    assert bridge.resolve(create_result_payload(uuid4())) is False
+    await runtime.close(flush=False)
+
+
+async def test_duplicate_result_for_the_same_command_is_ignored() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="timer.resume", arguments={}))
+    tool_call = await wait_for_tool_call(connection)
+    assert bridge.resolve(create_result_payload(tool_call.payload.command_id)) is True
+    assert bridge.resolve(create_result_payload(tool_call.payload.command_id)) is False
+    await asyncio.wait_for(task, timeout=1.0)
+    await runtime.close(flush=False)
+
+
+async def test_pending_command_limit_rejects_further_commands() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime, max_pending_commands=1)
+    bridge.notify_interaction_open(uuid4())
+    bridge.observe_pending_calls(["call-1", "call-2"])
+
+    first = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await wait_for_tool_call(connection)
+    second = await asyncio.wait_for(
+        bridge.execute(call_id="call-2", name="player.pause", arguments={}),
+        timeout=1.0,
+    )
+
+    assert second["error_code"] == "TOO_MANY_PENDING_COMMANDS"
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    await runtime.close(flush=False)
+
+
+async def test_barge_in_cancels_pending_command_and_reports_its_tag() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    tool_call = await wait_for_tool_call(connection)
+    cancelled_tags = bridge.begin_utterance(response_in_progress=True)
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    assert outcome["error_code"] == "INTERRUPTED_BY_USER"
+    # 반환된 태그로 아직 나가지 않은 tool.call을 회수할 수 있어야 합니다.
+    assert cancelled_tags == frozenset({tool_call.payload.command_id})
+    await runtime.close(flush=False)
+
+
+async def test_call_observed_before_barge_in_is_not_published_afterwards() -> None:
+    """런타임이 관측 뒤에 도구 태스크를 만드는 순서를 재현합니다."""
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.notify_interaction_open(uuid4())
+    # 어댑터가 함수 호출을 관측한 시점 — 아직 도구는 실행되지 않았습니다.
+    bridge.observe_pending_calls(["call-1"])
+
+    # 그 사이 사용자가 말을 시작합니다.
+    bridge.begin_utterance(response_in_progress=False)
+    bridge.notify_interaction_open(uuid4())
+
+    outcome = await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.play", arguments={}),
+        timeout=1.0,
+    )
+
+    assert outcome["error_code"] == "INTERRUPTED_BY_USER"
+    assert connection.sent_events == []
+    await runtime.close(flush=False)
+
+
+async def test_calls_during_unresolved_barge_in_window_fail_closed() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.notify_interaction_open(uuid4())
+    # 응답이 진행 중일 때의 발화 시작은 Provider 확인 전까지 창을 열어 둡니다.
+    bridge.begin_utterance(response_in_progress=True)
+    bridge.notify_interaction_open(uuid4())
+
+    bridge.observe_pending_calls(["call-1"])
+    suppressed = await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.play", arguments={}),
+        timeout=1.0,
+    )
+
+    # Provider가 중단을 확인해 주면 창이 닫히고 새 명령은 정상 발행됩니다.
+    bridge.notify_response_interrupted()
+    bridge.notify_interaction_open(uuid4())
+    bridge.observe_pending_calls(["call-2"])
+    allowed_task = asyncio.create_task(
+        bridge.execute(call_id="call-2", name="player.play", arguments={})
+    )
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    allowed = await asyncio.wait_for(allowed_task, timeout=1.0)
+
+    assert suppressed["error_code"] == "INTERRUPTED_BY_USER"
+    assert allowed["status"] == "SUCCEEDED"
+    await runtime.close(flush=False)
+
+
+async def test_command_waits_until_the_response_is_open() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await asyncio.sleep(0)
+    # 명령보다 뒤에 넣은 마커가 먼저 나가면, 그 사이 tool.call은 큐에 없었다는 뜻입니다.
+    # (발행됐다면 FIFO상 마커보다 앞서 나갔어야 합니다.)
+    await runtime.send_event(marker_event())
+    await asyncio.wait_for(connection.marker_sent.wait(), timeout=1.0)
+    # 계약상 response.started보다 앞설 수 없으므로 아직 아무것도 나가지 않습니다.
+    assert [event for event in connection.sent_events if isinstance(event, ToolCallEvent)] == []
+
+    bridge.notify_interaction_open(uuid4())
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    assert outcome["status"] == "SUCCEEDED"
+    await runtime.close(flush=False)
+
+
+async def test_completed_response_closes_the_gate_without_publishing() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await asyncio.sleep(0)
+    bridge.notify_response_completed()
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    assert outcome["error_code"] == "RESPONSE_CLOSED"
+    assert connection.sent_events == []
+    await runtime.close(flush=False)
+
+
+async def test_close_releases_waiters_and_blocks_new_commands() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1", "call-2"])
+    bridge.notify_interaction_open(uuid4())
+
+    pending = asyncio.create_task(
+        bridge.execute(call_id="call-1", name="player.play", arguments={})
+    )
+    tool_call = await wait_for_tool_call(connection)
+    cancelled_tags = bridge.close()
+    outcome = await asyncio.wait_for(pending, timeout=1.0)
+    after_close = await asyncio.wait_for(
+        bridge.execute(call_id="call-2", name="player.pause", arguments={}),
+        timeout=1.0,
+    )
+
+    assert outcome["error_code"] == "ASSISTANT_CLOSING"
+    assert cancelled_tags == frozenset({tool_call.payload.command_id})
+    assert after_close["error_code"] == "ASSISTANT_CLOSING"
+    await runtime.close(flush=False)
+
+
+async def test_external_cancellation_is_not_converted_into_a_command_failure() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime, timeout_seconds=5.0)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await wait_for_tool_call(connection)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await runtime.close(flush=False)
+
+
+async def test_runtime_failure_while_publishing_fails_the_command() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+    # 종료가 시작된 런타임은 새 이벤트를 받지 않습니다.
+    await runtime.close(flush=False)
+
+    outcome = await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.play", arguments={}),
+        timeout=1.0,
+    )
+
+    assert outcome["error_code"] == "COMMAND_TRANSPORT_FAILED"
+
+
+async def test_call_without_an_observation_is_not_published() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.notify_interaction_open(uuid4())
+
+    # 관측 기록이 없으면 어느 발화의 호출인지 확정할 수 없습니다.
+    unseen = await asyncio.wait_for(
+        bridge.execute(call_id="never-observed", name="player.play", arguments={}),
+        timeout=1.0,
+    )
+    # 식별자 자체가 없는 호출도 같은 근거로 막습니다.
+    unidentified = await asyncio.wait_for(
+        bridge.execute(call_id=None, name="player.play", arguments={}),
+        timeout=1.0,
+    )
+
+    assert unseen["error_code"] == "UNVERIFIED_CALL_ORIGIN"
+    assert unidentified["error_code"] == "UNVERIFIED_CALL_ORIGIN"
+    assert connection.sent_events == []
+    await runtime.close(flush=False)
+
+
+async def test_commands_waiting_on_the_gate_count_against_the_limit() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime, max_pending_commands=1)
+    bridge.observe_pending_calls(["call-1", "call-2"])
+
+    # 둘 다 게이트에서 대기하므로, 한도 검사가 대기 중인 명령을 세지 않으면
+    # 두 개가 함께 발행됩니다.
+    first = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    second = asyncio.create_task(
+        bridge.execute(call_id="call-2", name="player.pause", arguments={})
+    )
+    await asyncio.sleep(0)
+    bridge.notify_interaction_open(uuid4())
+    tool_call = await wait_for_tool_call(connection)
+    second_outcome = await asyncio.wait_for(second, timeout=1.0)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    await asyncio.wait_for(first, timeout=1.0)
+
+    assert second_outcome["error_code"] == "TOO_MANY_PENDING_COMMANDS"
+    assert len([e for e in connection.sent_events if isinstance(e, ToolCallEvent)]) == 1
+    await runtime.close(flush=False)
+
+
+async def test_response_completed_after_the_gate_opens_blocks_publication() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await asyncio.sleep(0)
+    # 게이트를 연 직후, 대기하던 도구가 깨어나기 전에 그 응답이 끝난 경우입니다.
+    bridge.notify_interaction_open(uuid4())
+    bridge.notify_response_completed()
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    # 끝난 응답 뒤에 tool.call을 보내면 계약 순서가 깨집니다.
+    assert outcome["error_code"] == "RESPONSE_CLOSED"
+    assert connection.sent_events == []
+    await runtime.close(flush=False)
+
+
+async def test_cancelled_command_releases_its_slot_and_recalls_its_call() -> None:
+    connection = StubConnection()
+    connection.block_sends = asyncio.Event()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime, max_pending_commands=1, timeout_seconds=5.0)
+    bridge.observe_pending_calls(["call-1", "call-2"])
+    bridge.notify_interaction_open(uuid4())
+    # writer를 붙잡아 취소 시점에 명령이 큐에 남아 있게 만듭니다.
+    await runtime.send_audio(AssistantAudioChunk(data=b"\x00\x01"))
+    await asyncio.wait_for(connection.send_attempted.wait(), timeout=1.0)
+
+    first = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+
+    # 취소가 자리를 반환하지 않으면 다음 명령이 한도에 걸립니다.
+    second = asyncio.create_task(
+        bridge.execute(call_id="call-2", name="player.pause", arguments={})
+    )
+    await asyncio.sleep(0)
+    connection.block_sends.set()
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    outcome = await asyncio.wait_for(second, timeout=1.0)
+
+    assert outcome["status"] == "SUCCEEDED"
+    # 취소된 명령은 회수되어 클라이언트로 나가지 않습니다.
+    assert tool_call.payload.name == "player.pause"
+    assert len([e for e in connection.sent_events if isinstance(e, ToolCallEvent)]) == 1
+    await runtime.close(flush=False)
+
+
+async def test_client_failure_result_is_passed_through_with_its_state() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="timer.pause", arguments={}))
+    tool_call = await wait_for_tool_call(connection)
+    failure = ToolResultPayload.model_validate(
+        {
+            "command_id": str(tool_call.payload.command_id),
+            "result": {"status": "FAILED", "error_code": "TIMER_NOT_FOUND"},
+            "client_context": create_client_context(step_index=3).model_dump(),
+        }
+    )
+    assert bridge.resolve(failure)
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    # 클라이언트 실패는 서버가 해석하지 않고 그대로 모델에 전달합니다.
+    assert outcome["status"] == "FAILED"
+    assert outcome["error_code"] == "TIMER_NOT_FOUND"
+    assert outcome["client_state"]["current_step_index"] == 3
+    await runtime.close(flush=False)

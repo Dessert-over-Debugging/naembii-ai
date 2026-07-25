@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import NoReturn
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
@@ -23,6 +23,8 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.client_events import (
     InputAudioStartedPayload,
     SessionAttachEvent,
     SessionAttachPayload,
+    ToolResultEvent,
+    ToolResultPayload,
 )
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import (
     AssistantReadyEvent,
@@ -31,6 +33,12 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import (
     AssistantClosePayload,
     ClientContext,
     EmptyPayload,
+)
+from naembii_ai.modules.cooking_assistant.api.v1.protocol.tool_events import (
+    ToolExecutionSucceeded,
+)
+from naembii_ai.modules.cooking_assistant.application.client_commands import (
+    ClientCommandBridge,
 )
 from naembii_ai.modules.cooking_assistant.application.connection_lifecycle import (
     AUTH_OR_PROTOCOL_CLOSE_CODE,
@@ -48,6 +56,7 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentTurnCompleted,
     AgentTurnInterrupted,
     AgentTurnStarted,
+    ClientCommandExecutor,
     SessionBootstrapError,
 )
 from naembii_ai.modules.cooking_assistant.application.registry import (
@@ -268,6 +277,9 @@ class StubAgentSessionFactory:
         self.principals: list[VerifiedPrincipal] = []
         self.prompt_contexts: list[PromptContext] = []
         self.sessions: list[StubAgentSession] = []
+        # 수명주기가 만든 연결별 도구 브리지입니다. 테스트가 모델 대신 명령을
+        # 발행해 실제 펌프·런타임을 통과하는 순서를 확인할 때 씁니다.
+        self.client_commands: list[ClientCommandExecutor] = []
         self.session_created = asyncio.Event()
 
     async def start(
@@ -275,9 +287,11 @@ class StubAgentSessionFactory:
         *,
         principal: VerifiedPrincipal,
         prompt_context: PromptContext,
+        client_commands: ClientCommandExecutor,
     ) -> StubAgentSession:
         self.principals.append(principal)
         self.prompt_contexts.append(prompt_context)
+        self.client_commands.append(client_commands)
         if self.failure is not None:
             raise self.failure
         if self.fail:
@@ -304,10 +318,15 @@ class BlockingAgentSessionFactory(StubAgentSessionFactory):
         *,
         principal: VerifiedPrincipal,
         prompt_context: PromptContext,
+        client_commands: ClientCommandExecutor,
     ) -> StubAgentSession:
         self.start_entered.set()
         await self.release_start.wait()
-        return await super().start(principal=principal, prompt_context=prompt_context)
+        return await super().start(
+            principal=principal,
+            prompt_context=prompt_context,
+            client_commands=client_commands,
+        )
 
 
 class DisconnectDuringStartFactory(StubAgentSessionFactory):
@@ -322,8 +341,13 @@ class DisconnectDuringStartFactory(StubAgentSessionFactory):
         *,
         principal: VerifiedPrincipal,
         prompt_context: PromptContext,
+        client_commands: ClientCommandExecutor,
     ) -> StubAgentSession:
-        session = await super().start(principal=principal, prompt_context=prompt_context)
+        session = await super().start(
+            principal=principal,
+            prompt_context=prompt_context,
+            client_commands=client_commands,
+        )
         # 시작을 반환하기 전에 소켓 실패를 확정시켜, 두 작업이 같은 대기에서
         # 함께 완료된 상태로 수명주기가 재개되게 합니다.
         self._connection.fail_receive_with = WebSocketDisconnect(code=1001)
@@ -393,6 +417,8 @@ def create_handler(
             outbound_queue_capacity=outbound_queue_capacity,
             max_connections=2,
             max_connections_per_principal=1,
+            client_command_timeout_seconds=1.0,
+            max_pending_client_commands=4,
         ),
         token_verifier=StubTokenVerifier(),
         session_bootstrap=bootstrap,
@@ -887,7 +913,7 @@ async def test_utterance_over_byte_limit_closes_with_input_limit() -> None:
 
 
 async def test_utterance_start_updates_current_client_context() -> None:
-    # 저장된 스냅샷은 T-009 전까지 외부로 드러나지 않으므로 flow 상태를 직접 검증합니다.
+    # 발화 시작 경로만 떼어 확인하려고 flow 상태를 직접 검증합니다.
     flow = _ConnectionFlow(
         settings=RealtimeSettings(
             attach_timeout_seconds=1.0,
@@ -899,6 +925,8 @@ async def test_utterance_start_updates_current_client_context() -> None:
             outbound_queue_capacity=2,
             max_connections=2,
             max_connections_per_principal=1,
+            client_command_timeout_seconds=1.0,
+            max_pending_client_commands=4,
         ),
         token_verifier=StubTokenVerifier(),
         session_bootstrap=StubBootstrap(),
@@ -912,6 +940,12 @@ async def test_utterance_start_updates_current_client_context() -> None:
         inbound_queue_capacity=2,
         outbound_queue_capacity=2,
         shutdown_grace_seconds=1.0,
+    )
+    flow.client_commands = ClientCommandBridge(
+        runtime=runtime,
+        allowed_step_indexes=frozenset({0}),
+        timeout_seconds=1.0,
+        max_pending_commands=4,
     )
     flow.utterance_bytes = 17  # 직전 발화의 누적치가 초기화되는지 확인용
 
@@ -1378,3 +1412,190 @@ async def test_close_during_open_turn_still_ends_with_assistant_closed() -> None
     assert event_types[-1] == "assistant.closed"
     assert "response.completed" not in event_types
     assert connection.close_codes == [1000]
+
+
+def create_tool_result_event(command_id: UUID, *, step_index: int = 1) -> ToolResultEvent:
+    """클라이언트가 UI 명령 실행 결과를 회신한 이벤트를 만듭니다."""
+    return ToolResultEvent(
+        type="tool.result",
+        payload=ToolResultPayload(
+            command_id=command_id,
+            result=ToolExecutionSucceeded(status="SUCCEEDED", error_code=None),
+            client_context=ClientContext(
+                current_step_index=step_index,
+                video_position_ms=2_000,
+                playback_state="PLAYING",
+                timer=None,
+            ),
+        ),
+    )
+
+
+def create_close_event() -> AssistantCloseEvent:
+    return AssistantCloseEvent(
+        type="assistant.close",
+        payload=AssistantClosePayload(reason="user_closed"),
+    )
+
+
+async def test_tool_call_is_sent_after_response_started_of_the_open_turn() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+    await asyncio.wait_for(session.outputs_started.wait(), timeout=1.0)
+    bridge = factory.client_commands[0]
+
+    # 응답이 열리기 전에는 계약 순서를 지킬 수 없어 발행하지 않습니다.
+    bridge.observe_pending_calls(["call-1"])
+    command = asyncio.create_task(
+        bridge.execute(call_id="call-1", name="player.play", arguments={})
+    )
+    await asyncio.sleep(0)
+    assert [event for event in connection.sent_events if event.type == "tool.call"] == []
+
+    await session.output_feed.put(AgentTurnStarted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(event, "type", None) == "tool.call" for event in stream)
+    )
+    sent_types = [getattr(event, "type", None) for event in connection.sent_stream]
+    assert sent_types.index("response.started") < sent_types.index("tool.call")
+
+    tool_call = next(event for event in connection.sent_events if event.type == "tool.call")
+    connection.push_event(create_tool_result_event(tool_call.payload.command_id, step_index=2))
+    outcome = await asyncio.wait_for(command, timeout=1.0)
+    assert outcome["status"] == "SUCCEEDED"
+    assert outcome["client_state"]["current_step_index"] == 2
+
+    connection.push_event(create_close_event())
+    await asyncio.wait_for(handler_task, timeout=1.0)
+    assert registry.active_count == 0
+
+
+async def test_uncorrelated_tool_result_does_not_close_the_connection() -> None:
+    connection, _, registry, handler_task = await start_ready_connection()
+
+    # 시간 초과 뒤 도착한 회신은 정상적인 경합 결과이므로 계약 위반이 아닙니다.
+    connection.push_event(create_tool_result_event(uuid4()))
+    connection.push_event(create_close_event())
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert connection.close_codes == [1000]
+    assert [event for event in connection.sent_events if event.type == "assistant.closed"]
+    assert registry.active_count == 0
+
+
+async def test_close_cancels_pending_command_and_recalls_its_queued_call() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.started",
+    )
+    session = factory.sessions[0]
+    await asyncio.wait_for(session.outputs_started.wait(), timeout=1.0)
+    bridge = factory.client_commands[0]
+
+    # writer를 response.started에 붙잡아 두어 tool.call이 큐에 남게 만듭니다.
+    await session.output_feed.put(AgentTurnStarted())
+    await asyncio.wait_for(connection.send_started.wait(), timeout=1.0)
+    bridge.observe_pending_calls(["call-1"])
+    command = asyncio.create_task(
+        bridge.execute(call_id="call-1", name="player.play", arguments={})
+    )
+    await asyncio.sleep(0)
+
+    connection.push_event(create_close_event())
+    connection.release_send.set()
+    outcome = await asyncio.wait_for(command, timeout=1.0)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert outcome["error_code"] == "ASSISTANT_CLOSING"
+    # 종료 뒤에는 어떤 UI 명령도 나가지 않아야 합니다. writer가 이미 꺼낸 명령은
+    # 되돌릴 수 없지만, 그 경우에도 assistant.closed보다 뒤에 놓이면 안 됩니다.
+    sent_types = [event.type for event in connection.sent_events]
+    closed_index = sent_types.index("assistant.closed")
+    assert all(index < closed_index for index, name in enumerate(sent_types) if name == "tool.call")
+    assert registry.active_count == 0
+
+
+async def test_barge_in_recalls_the_queued_tool_call_of_the_interrupted_turn() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.started",
+    )
+    session = factory.sessions[0]
+    await asyncio.wait_for(session.outputs_started.wait(), timeout=1.0)
+    bridge = factory.client_commands[0]
+
+    await session.output_feed.put(AgentTurnStarted())
+    await asyncio.wait_for(connection.send_started.wait(), timeout=1.0)
+    bridge.observe_pending_calls(["call-1"])
+    command = asyncio.create_task(
+        bridge.execute(call_id="call-1", name="player.play", arguments={})
+    )
+    await asyncio.sleep(0)
+
+    # 사용자가 말을 시작하면 그 응답의 대기 출력과 함께 UI 명령도 무효가 됩니다.
+    connection.push_event(create_utterance_started_event())
+    outcome = await asyncio.wait_for(command, timeout=1.0)
+    connection.release_send.set()
+
+    connection.push_event(create_close_event())
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert outcome["error_code"] == "INTERRUPTED_BY_USER"
+    assert [event for event in connection.sent_events if event.type == "tool.call"] == []
+    assert registry.active_count == 0
+
+
+async def test_correlated_tool_result_updates_the_stored_client_context() -> None:
+    # 저장된 스냅샷은 외부로 드러나지 않으므로 flow 상태를 직접 검증합니다.
+    runtime_connection = StubConnection([])
+    runtime = SessionRuntime(
+        connection=runtime_connection,
+        inbound_queue_capacity=2,
+        outbound_queue_capacity=4,
+        shutdown_grace_seconds=1.0,
+    )
+    flow = _ConnectionFlow(
+        settings=RealtimeSettings(
+            attach_timeout_seconds=1.0,
+            shutdown_grace_seconds=1.0,
+            max_text_frame_bytes=1024,
+            max_binary_frame_bytes=1024,
+            max_utterance_bytes=1024,
+            inbound_queue_capacity=2,
+            outbound_queue_capacity=4,
+            max_connections=2,
+            max_connections_per_principal=1,
+            client_command_timeout_seconds=1.0,
+            max_pending_client_commands=4,
+        ),
+        token_verifier=StubTokenVerifier(),
+        session_bootstrap=StubBootstrap(),
+        agent_session_factory=StubAgentSessionFactory(),
+        registry=ConnectionRegistry(max_connections=2, max_connections_per_principal=1),
+        connection=StubConnection([]),
+    )
+    bridge = ClientCommandBridge(
+        runtime=runtime,
+        allowed_step_indexes=frozenset({0, 1, 2}),
+        timeout_seconds=1.0,
+        max_pending_commands=4,
+    )
+    flow.client_commands = bridge
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+    command = asyncio.create_task(
+        bridge.execute(call_id="call-1", name="player.play", arguments={})
+    )
+    await runtime_connection.wait_for_stream(
+        lambda stream: any(getattr(event, "type", None) == "tool.call" for event in stream)
+    )
+    tool_call = next(event for event in runtime_connection.sent_events if event.type == "tool.call")
+
+    # 상관되지 않는 결과는 신뢰 상태를 바꾸지 않습니다.
+    flow._apply_tool_result(create_tool_result_event(uuid4(), step_index=7))
+    assert flow.current_client_context is None
+
+    flow._apply_tool_result(create_tool_result_event(tool_call.payload.command_id, step_index=2))
+    assert flow.current_client_context is not None
+    assert flow.current_client_context.current_step_index == 2
+
+    await asyncio.wait_for(command, timeout=1.0)
+    await runtime.close(flush=False)

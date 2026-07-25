@@ -1,7 +1,7 @@
 """승인된 요리비서 연결 하나의 큐와 작업 수명주기를 관리합니다."""
 
 import asyncio
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, NoReturn, TypeVar
 from uuid import UUID
@@ -58,10 +58,12 @@ class RuntimeClosedError(SessionRuntimeError):
 @dataclass(frozen=True, slots=True)
 class _EventItem:
     event: ServerTextEvent
-    # 이 이벤트가 속한 응답 interaction입니다. 공개 필드가 아닌 내부 태그이며,
-    # 중단된 응답의 대기 출력만 정확히 골라 버리는 데 씁니다.
-    interaction_id: UUID | None = None
-    # 큐에 들어간 이벤트만 보고 어느 응답인지 (before/after) 알 수 없어서, 아이디로 구분
+    # 이 이벤트가 어느 흐름에 속하는지 알려주는 내부 태그입니다. 공개 필드가 아니며,
+    # 무효화 대상만 정확히 골라 버리는 데 씁니다. 응답 이벤트에는 interaction_id를,
+    # tool.call에는 command_id를 답니다. 런타임은 태그의 의미를 알지 못하고
+    # 같은지만 비교합니다.
+    tag: UUID | None = None
+    # 큐에 들어간 이벤트만 보고 어느 흐름인지 알 수 없어서, 아이디로 구분
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,14 +123,14 @@ class SessionRuntime:
         self,
         event: ServerTextEvent,
         *,
-        interaction_id: UUID | None = None,
+        tag: UUID | None = None,
     ) -> None:
         """서버 이벤트를 기다리지 않고 단일 writer 큐에 추가합니다.
 
-        interaction_id는 응답에 속한 이벤트를 표시하는 내부 태그입니다.
-        중단 시 그 응답의 대기 출력만 무효화하는 근거가 됩니다.
+        tag는 이 이벤트가 어느 흐름에 속하는지 표시하는 내부 태그입니다.
+        무효화 시 그 흐름의 대기 출력만 골라 버리는 근거가 됩니다.
         """
-        self._enqueue_outbound(_EventItem(event, interaction_id))
+        self._enqueue_outbound(_EventItem(event, tag))
         await self._handoff_to_writer()
 
     async def send_audio(self, chunk: AssistantAudioChunk) -> None:
@@ -136,22 +138,13 @@ class SessionRuntime:
         self._enqueue_outbound(_AudioItem(chunk))
         await self._handoff_to_writer()
 
-    def discard_pending_output(
-        self,
-        *,
-        invalidated_interaction_id: UUID | None = None,
-    ) -> int:
-        """아직 나가지 않은 어시스턴트 오디오와 그 응답의 이벤트를 버립니다.
+    def discard_interrupted_output(self, *, invalidated_tags: frozenset[UUID]) -> int:
+        """끼어들기로 무효가 된 대기 출력을 버립니다.
 
-        중단된 응답의 대기 출력을 무효화하라는 계약을 이행합니다. 오디오는
-        항상 버리고, 텍스트 이벤트는 무효화 대상 응답의 태그와 일치할 때만
-        버립니다. -> 새로 들어온 user transcript은 남겨야함
-
-
-        남기는 항목과 writer 종료 신호는 원래 상대 순서를 유지한 채
-        되돌려 넣어 공개 이벤트 순서를 흔들지 않습니다. 꺼내기와 되넣기 사이에
-        await가 없어 writer나 종료 경로가 중간에 끼어들 수 없습니다. 버린 항목
-        수를 반환합니다. -> 전체 꺼냈다가 다시 넣기
+        중단된 응답의 대기 출력을 무효화하라는 계약을 이행합니다. 어시스턴트
+        오디오는 무조건 버리고(클라이언트도 이 시점에 재생과 버퍼를 비웁니다),
+        텍스트 이벤트는 무효화 태그와 일치할 때만 버립니다.
+        -> 새로 들어온 user transcript은 남겨야함
 
         동작 예시
 
@@ -159,11 +152,38 @@ class SessionRuntime:
         [ started(A) , audio.started(A) , audio , audio , input_audio.transcript , STOP ]
         태그=A         태그=A          -        -         태그=None            -
 
-        discard_pending_output(invalidated_interaction_id=A) 호출
+        discard_interrupted_output(invalidated_tags={A}) 호출
 
         폐기 후 큐:
         [ input_audio.transcript , STOP ]        반환값 = 4
+        """
+        return self._discard(
+            lambda item: (
+                isinstance(item, _AudioItem)
+                or (isinstance(item, _EventItem) and item.tag in invalidated_tags)
+            )
+        )
 
+    def recall_queued_events(self, *, tags: frozenset[UUID]) -> int:
+        """아직 나가지 않은 특정 이벤트만 큐에서 되가져옵니다.
+
+        `discard_interrupted_output`과의 차이가 핵심입니다. 저쪽은 끼어들기로
+        무효가 된 **출력 전체**(오디오 포함)를 버리고, 이쪽은 지목한 이벤트만
+        빼며 **오디오는 그대로 둡니다**. 취소·시간초과된 `tool.call` 하나를
+        회수할 때 쓰며, 진행 중인 응답의 음성을 건드리면 안 되기 때문에 두
+        연산을 반드시 분리합니다.
+        """
+        if not tags:
+            return 0
+        return self._discard(lambda item: isinstance(item, _EventItem) and item.tag in tags)
+
+    def _discard(self, should_discard: Callable[[_OutboundItem], bool]) -> int:
+        """조건에 맞는 대기 항목만 빼고 나머지는 순서 그대로 되돌려 넣습니다.
+
+        남기는 항목과 writer 종료 신호는 원래 상대 순서를 유지한 채 되돌려 넣어
+        공개 이벤트 순서를 흔들지 않습니다. 꺼내기와 되넣기 사이에 await가 없어
+        writer나 종료 경로가 중간에 끼어들 수 없습니다. 버린 항목 수를 반환합니다.
+        -> 전체 꺼냈다가 다시 넣기
         """
         kept: list[_OutboundItem] = []
         discarded = 0
@@ -174,11 +194,8 @@ class SessionRuntime:
                 break
             # 되넣는 항목은 새로 계수되므로, 꺼낸 항목은 모두 완료 처리합니다.
             self._outbound.task_done()
-            if isinstance(item, _AudioItem) or (
-                isinstance(item, _EventItem)
-                and invalidated_interaction_id is not None
-                and item.interaction_id == invalidated_interaction_id
-            ):
+            # 종료 신호는 어떤 폐기에서도 남겨야 writer가 정상 종료할 수 있습니다.
+            if not isinstance(item, _StopWriter) and should_discard(item):
                 discarded += 1
             else:
                 kept.append(item)

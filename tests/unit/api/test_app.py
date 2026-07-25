@@ -29,6 +29,7 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentOutput,
     AgentSessionError,
+    ClientCommandExecutor,
     SessionBootstrapError,
     TokenVerificationError,
 )
@@ -130,6 +131,7 @@ class StubAgentSessionFactory:
         *,
         principal: VerifiedPrincipal,
         prompt_context: PromptContext,
+        client_commands: ClientCommandExecutor,
     ) -> StubAgentSession:
         self.principals.append(principal)
         self.prompt_contexts.append(prompt_context)
@@ -173,6 +175,8 @@ def create_settings(
             outbound_queue_capacity=2,
             max_connections=max_connections,
             max_connections_per_principal=max_connections_per_principal,
+            client_command_timeout_seconds=1.0,
+            max_pending_client_commands=4,
         ),
         agent=AgentSettings(model="gemini-live-test-model"),
     )
