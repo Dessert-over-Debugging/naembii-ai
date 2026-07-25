@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>naembii-ai 음성 하네스</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: -apple-system, "Apple SD Gothic Neo", sans-serif; margin: 0;
+         background: #14161a; color: #e8e8e8; display: grid;
+         grid-template-rows: auto auto 1fr; height: 100vh; }
+  header { padding: 12px 16px; background: #1d2026; display: flex; gap: 8px;
+           align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0 12px 0 0; color: #9ecbff; }
+  button { background: #2d3340; color: #e8e8e8; border: 1px solid #454c5c;
+           border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  #talk { background: #29513a; }
+  #talk.speaking { background: #d43f3f; }
+  #status { font-size: 12px; color: #9aa3b2; margin-left: auto; }
+  #transcripts { display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+                 background: #000; border-top: 1px solid #000; min-height: 120px; }
+  .pane { background: #191c21; padding: 10px 14px; overflow-y: auto; max-height: 22vh; }
+  .pane h2 { font-size: 12px; margin: 0 0 6px; color: #8a93a5; font-weight: 600; }
+  .pane .line { font-size: 14px; margin-bottom: 4px; }
+  .pane .live { color: #ffd479; }
+  #log { overflow-y: auto; padding: 10px 14px; font: 12px/1.6 ui-monospace, monospace;
+         background: #101216; }
+  .evt { white-space: pre-wrap; word-break: break-all; }
+  .evt .t { color: #6b7484; }
+  .evt.server .k { color: #7dd3a0; }
+  .evt.client .k { color: #9ecbff; }
+  .evt.audio .k { color: #c792ea; }
+  .evt.error .k { color: #ff7070; }
+</style>
+</head>
+<body>
+<header>
+  <h1>naembii-ai 음성 하네스</h1>
+  <button id="connect">연결</button>
+  <button id="talk" disabled>누르는 동안 말하기</button>
+  <button id="closeBtn" disabled>정상 종료</button>
+  <span id="status">대기</span>
+</header>
+
+<div id="transcripts">
+  <div class="pane"><h2>사용자 발화 전사 (input_audio.transcript)</h2><div id="userPane"></div></div>
+  <div class="pane"><h2>AI 응답 전사 (response.transcript)</h2><div id="assistantPane"></div></div>
+</div>
+
+<div id="log"></div>
+
+<script>
+"use strict";
+const COOKING_SESSION_ID = "01926abc-1234-7890-abcd-123456789001";
+const logEl = document.getElementById("log");
+const statusEl = document.getElementById("status");
+const connectBtn = document.getElementById("connect");
+const talkBtn = document.getElementById("talk");
+const closeBtn = document.getElementById("closeBtn");
+
+let ws = null;
+let micContext = null, micNode = null, micStream = null;
+let playContext = null, playhead = 0;
+let sentAudioBytes = 0, receivedAudioBytes = 0;
+
+function log(kind, label, detail) {
+  const row = document.createElement("div");
+  row.className = "evt " + kind;
+  const time = new Date().toISOString().slice(11, 23);
+  row.innerHTML = `<span class="t">${time}</span> <span class="k">${label}</span> ${detail ?? ""}`;
+  logEl.appendChild(row);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function appendTranscript(paneId, payload) {
+  const pane = document.getElementById(paneId);
+  let live = pane.querySelector(".line.live");
+  if (!live) { live = document.createElement("div"); live.className = "line live"; pane.appendChild(live); }
+  live.textContent += payload.text;
+  if (payload.finished) live.classList.remove("live");
+  pane.parentElement.scrollTop = pane.parentElement.scrollHeight;
+}
+
+function setStatus(text) { statusEl.textContent = text; }
+
+// ---------- 재생: 24kHz PCM_S16LE ----------
+function playChunk(arrayBuffer) {
+  if (!playContext) { playContext = new AudioContext({ sampleRate: 24000 }); playhead = playContext.currentTime; }
+  const int16 = new Int16Array(arrayBuffer);
+  if (int16.length === 0) return;
+  const float32 = new Float32Array(int16.length);
+  for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
+  const buffer = playContext.createBuffer(1, float32.length, 24000);
+  buffer.copyToChannel(float32, 0);
+  const source = playContext.createBufferSource();
+  source.buffer = buffer;
+  source.connect(playContext.destination);
+  playhead = Math.max(playhead, playContext.currentTime + 0.05);
+  source.start(playhead);
+  playhead += buffer.duration;
+}
+
+// ---------- 마이크: 16kHz PCM_S16LE, 100ms 단위 전송 ----------
+const workletSource = `
+class PcmCapture extends AudioWorkletProcessor {
+  process(inputs) {
+    const channel = inputs[0][0];
+    if (channel) this.port.postMessage(channel.slice(0));
+    return true;
+  }
+}
+registerProcessor("pcm-capture", PcmCapture);
+`;
+
+async function startMic() {
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  micContext = new AudioContext({ sampleRate: 16000 });
+  const workletUrl = URL.createObjectURL(new Blob([workletSource], { type: "application/javascript" }));
+  await micContext.audioWorklet.addModule(workletUrl);
+  const source = micContext.createMediaStreamSource(micStream);
+  micNode = new AudioWorkletNode(micContext, "pcm-capture");
+  let pending = [];
+  let pendingSamples = 0;
+  micNode.port.onmessage = (event) => {
+    pending.push(event.data);
+    pendingSamples += event.data.length;
+    if (pendingSamples >= 1600) { // 16kHz 기준 100ms
+      const int16 = new Int16Array(pendingSamples);
+      let offset = 0;
+      for (const block of pending) {
+        for (let i = 0; i < block.length; i++) {
+          const v = Math.max(-1, Math.min(1, block[i]));
+          int16[offset++] = v < 0 ? v * 32768 : v * 32767;
+        }
+      }
+      pending = []; pendingSamples = 0;
+      if (ws && ws.readyState === WebSocket.OPEN && talkBtn.classList.contains("speaking")) {
+        ws.send(int16.buffer);
+        sentAudioBytes += int16.buffer.byteLength;
+        setStatus(`발화 중 · 보낸 오디오 ${(sentAudioBytes/1024).toFixed(0)}KB`);
+      }
+    }
+  };
+  source.connect(micNode);
+}
+
+function stopMic() {
+  micStream?.getTracks().forEach((track) => track.stop());
+  micContext?.close();
+  micContext = null; micNode = null; micStream = null;
+}
+
+function clientContext() {
+  return {
+    current_step_index: 0,
+    video_position_ms: 0,
+    playback_state: "PAUSED",
+    timer: null,
+  };
+}
+
+function sendEvent(event) {
+  ws.send(JSON.stringify(event));
+  log("client", "→ " + event.type);
+}
+
+// ---------- 연결 ----------
+connectBtn.onclick = async () => {
+  connectBtn.disabled = true;
+  try { await startMic(); }
+  catch (error) { log("error", "마이크 권한 실패", String(error)); connectBtn.disabled = false; return; }
+
+  ws = new WebSocket(`ws://${location.host}/proxy`);
+  ws.binaryType = "arraybuffer";
+
+  ws.onopen = () => {
+    setStatus("연결됨 · attach 전송");
+    sendEvent({
+      type: "session.attach",
+      payload: { cooking_session_id: COOKING_SESSION_ID, client_context: clientContext() },
+    });
+  };
+
+  ws.onmessage = (message) => {
+    if (message.data instanceof ArrayBuffer) {
+      receivedAudioBytes += message.data.byteLength;
+      log("audio", "← binary audio", `${message.data.byteLength}B (누적 ${(receivedAudioBytes/1024).toFixed(0)}KB)`);
+      playChunk(message.data);
+      return;
+    }
+    const event = JSON.parse(message.data);
+    log("server", "← " + event.type, JSON.stringify(event.payload));
+    if (event.type === "assistant.ready") { talkBtn.disabled = false; closeBtn.disabled = false; setStatus("READY — 말할 수 있음"); }
+    if (event.type === "input_audio.transcript") appendTranscript("userPane", event.payload);
+    if (event.type === "response.transcript") appendTranscript("assistantPane", event.payload);
+    if (event.type === "assistant.closed") setStatus("서버가 종료를 확정함");
+  };
+
+  ws.onclose = (event) => {
+    log("server", "연결 종료", `code=${event.code}`);
+    setStatus(`종료됨 (code ${event.code})`);
+    talkBtn.disabled = true; closeBtn.disabled = true; connectBtn.disabled = false;
+    stopMic();
+  };
+  ws.onerror = () => log("error", "WebSocket 오류");
+};
+
+// ---------- 발화(push-to-talk) ----------
+function beginSpeaking() {
+  if (talkBtn.disabled || talkBtn.classList.contains("speaking")) return;
+  talkBtn.classList.add("speaking");
+  sentAudioBytes = 0;
+  sendEvent({ type: "input_audio.started", payload: { client_context: clientContext() } });
+}
+function endSpeaking() {
+  if (!talkBtn.classList.contains("speaking")) return;
+  talkBtn.classList.remove("speaking");
+  sendEvent({ type: "input_audio.ended", payload: {} });
+  setStatus("응답 대기");
+}
+talkBtn.onmousedown = beginSpeaking;
+talkBtn.onmouseup = endSpeaking;
+talkBtn.onmouseleave = endSpeaking;
+talkBtn.ontouchstart = (event) => { event.preventDefault(); beginSpeaking(); };
+talkBtn.ontouchend = (event) => { event.preventDefault(); endSpeaking(); };
+
+closeBtn.onclick = () => sendEvent({ type: "assistant.close", payload: { reason: "user_closed" } });
+</script>
+</body>
+</html>

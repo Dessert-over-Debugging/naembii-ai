@@ -38,7 +38,7 @@ backend:
   service_credential: local-dev-credential
 
 agent:
-  model: gemini-live-2.5-flash-native-audio
+  model: gemini-3.1-flash-live-preview
 
 server:
   host: 127.0.0.1
@@ -95,8 +95,55 @@ Requires real dependencies:
   credentials are read by google-genai directly and are intentionally not
   part of the `NAEMBII_AI_*` settings.
 
-Until T-008 lands, the assistant does not stream audio back; the reachable
-flow ends at `assistant.ready`.
+## Browser voice harness (manual end-to-end test)
+
+`tests/manual/` contains an `adk web`-style harness: a local stub server
+(JWKS + token minting + fake backend bootstrap + WebSocket proxy that adds
+the `Authorization` header browsers cannot set) plus a browser page with
+push-to-talk microphone capture (16 kHz PCM), 24 kHz playback, live
+transcript panes, and an event log.
+
+1. Point the AI server at the harness. Either edit `config.local.yaml`:
+
+   ```yaml
+   auth:
+     issuer: http://127.0.0.1:8800
+     audience: naembii-ai
+     jwks_url: http://127.0.0.1:8800/jwks.json
+   backend:
+     base_url: http://127.0.0.1:8800
+   ```
+
+   or export the equivalent `NAEMBII_AI_AUTH__*` / `NAEMBII_AI_BACKEND__*`
+   environment variables (environment overrides YAML).
+
+2. Ensure Gemini credentials reach the AI server process
+   (`GOOGLE_API_KEY`, or the Vertex variable set) — required to reach
+   `assistant.ready`. Either export them in the shell, or keep them in a
+   gitignored local `.env` at the repository root and pass
+   `--env-file .env` when launching. Never commit the `.env` file.
+
+3. Start both processes in separate terminals:
+
+   ```bash
+   ./tests/manual/harness_server.py               # http://127.0.0.1:8800
+   uv run --env-file .env naembii-ai              # ws://127.0.0.1:8000
+   ```
+
+   Repository executable scripts carry the `#!/usr/bin/env -S uv run
+   --locked --script` shebang (same convention as `./test`); `naembii-ai`
+   is an installed console entry point, so it is launched through
+   `uv run`.
+
+4. Open `http://127.0.0.1:8800`, click 연결, wait for `assistant.ready` in
+   the log, then hold 누르는 동안 말하기 and speak. Expect the ordered
+   event flow (`response.started` → `response.audio.started` → binary
+   audio + transcripts → `response.audio.ended` → `response.completed`)
+   and audible playback. 정상 종료 sends `assistant.close`.
+
+The harness signing key is generated in memory at startup and never
+persisted. The harness is a manual development aid only — it is not part
+of pytest and must never run against production endpoints.
 
 ## Stop / rollback
 
