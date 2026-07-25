@@ -19,19 +19,37 @@ from naembii_ai.modules.cooking_assistant.adapters import (
     JwksSigningKeyResolver,
     JwtAccessTokenVerifier,
 )
+from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
+    ASSISTANT_OUTPUT_AUDIO_FORMAT,
+    CLIENT_INPUT_AUDIO_FORMAT,
+)
+
+# DEBUG/INFO에서 원본 오디오·전사·세션 재개 핸들을 로그로 내보내는 의존성입니다.
+# 서비스 로그 레벨과 무관하게 dependency_log_level 상한을 강제합니다.
+_SENSITIVE_DEPENDENCY_LOGGERS = ("google_adk", "google_genai", "websockets")
 
 
 def _create_app_with(settings: Settings) -> FastAPI:
     """검증된 설정 하나로 실어댑터와 서비스 앱을 조립합니다."""
     # TODO(T-011): 구조화(JSON) 로깅으로 교체 전까지의 최소 로그 구성입니다.
     logging.basicConfig(level=settings.observability.log_level.value)
+    for dependency_logger_name in _SENSITIVE_DEPENDENCY_LOGGERS:
+        logging.getLogger(dependency_logger_name).setLevel(
+            settings.observability.dependency_log_level.value
+        )
 
     token_verifier = JwtAccessTokenVerifier(
         settings.auth,
         JwksSigningKeyResolver(settings.auth),
     )
+    # 백엔드 내부 API를 호출하는 HTTP 클라이언트입니다(서버가 아니라 호출자).
     session_bootstrap = BackendSessionBootstrap.create(settings.backend)
-    agent_session_factory = AdkAgentSessionFactory(settings.agent)
+    agent_session_factory = AdkAgentSessionFactory(
+        settings.agent,
+        # 공개 오디오 계약은 전송 계층(protocol)이 소유하므로 조립 시점에 값으로 주입합니다.
+        input_audio_mime_type=f"audio/pcm;rate={CLIENT_INPUT_AUDIO_FORMAT.sample_rate_hz}",
+        output_audio_sample_rate_hz=ASSISTANT_OUTPUT_AUDIO_FORMAT.sample_rate_hz,
+    )
     return create_app(
         settings,
         CookingAssistantAdapters(
@@ -46,6 +64,7 @@ def _create_app_with(settings: Settings) -> FastAPI:
 
 def create_production_app() -> FastAPI:
     """`uvicorn naembii_ai.main:create_production_app --factory`용 팩토리입니다."""
+    # 앱만 만들어서 uvicorn이 실행하는 프로세스에서 설정을 읽도록 합니다.
     return _create_app_with(load_settings())
 
 

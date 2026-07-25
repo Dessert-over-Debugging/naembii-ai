@@ -7,13 +7,14 @@ from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, NoReturn
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
 from naembii_ai.config import RealtimeSettings
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
+    AssistantAudioChunk,
     ClientAudioChunk,
     ClientTextEvent,
 )
@@ -29,6 +30,10 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import (
     AssistantReadyEvent,
     AssistantReadyPayload,
     InputAudioTranscriptEvent,
+    ResponseAudioEndedEvent,
+    ResponseAudioStartedEvent,
+    ResponseCompletedEvent,
+    ResponseStartedEvent,
     ResponseTranscriptEvent,
     ServerTextEvent,
     SessionAttachedEvent,
@@ -39,6 +44,7 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import (
     AssistantClosePayload,
     AssistantCloseReason,
     ClientContext,
+    InteractionPayload,
 )
 from naembii_ai.modules.cooking_assistant.api.v1.websocket import FrameTooLargeError
 from naembii_ai.modules.cooking_assistant.domain import (
@@ -50,9 +56,14 @@ from naembii_ai.modules.cooking_assistant.domain import (
 
 from .ports import (
     AccessTokenVerifier,
+    AgentAudioChunk,
     AgentSession,
     AgentSessionError,
     AgentSessionFactory,
+    AgentTranscript,
+    AgentTurnCompleted,
+    AgentTurnInterrupted,
+    AgentTurnStarted,
     RealtimeConnection,
     SessionBootstrap,
     SessionBootstrapError,
@@ -112,6 +123,8 @@ _UNEXPECTED_LIFECYCLE_FAILURE: Final = "UNEXPECTED_LIFECYCLE_FAILURE"
 _SESSION_RUNTIME_FAILED: Final = "SESSION_RUNTIME_FAILED"
 # 허용된 WebSocket 프레임 크기 초과
 _FRAME_TOO_LARGE: Final = "FRAME_TOO_LARGE"
+# 한 발화의 누적 오디오 상한 초과
+_INPUT_LIMIT_EXCEEDED: Final = "INPUT_LIMIT_EXCEEDED"
 # 후속 스트리밍 구현까지 처리가 보류된 유효 이벤트
 _DEFERRED_READY_EVENT: Final = "DEFERRED_READY_EVENT"
 
@@ -199,12 +212,18 @@ class _ConnectionFlow:
     user_id_hash: str | None = None
     slot: ConnectionSlot | None = None
     agent_session: AgentSession | None = None
-    transcript_pump: "asyncio.Task[None] | None" = None
+    output_pump: "asyncio.Task[None] | None" = None
     runtime: SessionRuntime | None = None
     accepted: bool = False
     should_close_connection: bool = True
     close_code: int = INTERNAL_ERROR_CLOSE_CODE
     closed_reason: AssistantCloseReason | None = None
+    # 클라이언트가 소유한 최신 진행 상태 스냅샷입니다. attach와 각
+    # input_audio.started에서 갱신되며, 도구 실행(T-009)의 판단 근거가 됩니다.
+    current_client_context: ClientCookingContext | None = None
+    # 클라이언트 VAD 발화 경계(started~ended) 상태와 누적 오디오 크기입니다.
+    user_speaking: bool = False
+    utterance_bytes: int = 0
 
     async def execute(self) -> None:
         """단계 실행에서 발생한 종료 결정을 매핑한 뒤 항상 정리합니다."""
@@ -391,6 +410,8 @@ class _ConnectionFlow:
     ) -> PromptContext:
         """신뢰 주체와 클라이언트 스냅샷을 분리해 프롬프트 문맥을 만듭니다."""
         client_context = self._translate_client_context(attach_event.payload.client_context)
+        # 계약상 최신 진행 상태는 attach와 각 발화 시작에서 갱신됩니다.
+        self.current_client_context = client_context
         assert self.correlation_id is not None
         try:
             bootstrap_context = await self.session_bootstrap.bootstrap(  # 백엔드 요청
@@ -431,6 +452,12 @@ class _ConnectionFlow:
                 payload=SessionAttachedPayload(accepting_audio=False),
             )
         )
+
+    """ 하는 일
+    1. 상태를 UPSTREAM_CONNECTING으로 바꾸고
+    2. ADKfactory 호출
+    3. 실패하면 _CloseConnection 발생
+    """
 
     async def _start_agent_session(
         self,
@@ -481,20 +508,20 @@ class _ConnectionFlow:
         )
 
     async def _serve_ready_events(self) -> None:
-        """준비 상태에서 종료와 현재 지원되는 이벤트 정책을 적용합니다."""
+        """준비 상태에서 종료·발화 경계·오디오 입력 정책을 적용합니다."""
         runtime = self.runtime
         agent_session = self.agent_session
         assert runtime is not None
         assert agent_session is not None
-        # 에이전트 전사를 공개 전사 이벤트로 변환해 단일 writer 큐로 보냅니다.
-        # runtime이 소유한 자식 작업이라 연결 종료 시 함께 회수됩니다.
-        self.transcript_pump = runtime.spawn(
-            self._pump_agent_transcripts(runtime, agent_session),
-            name="cooking-assistant-transcript-pump",
+        # 에이전트 출력(오디오·전사·턴 경계)을 공개 이벤트로 변환해 단일
+        # writer 큐로 보냅니다. runtime이 소유한 자식 작업이라 연결 종료 시
+        # 함께 회수됩니다.
+        self.output_pump = runtime.spawn(
+            self._pump_agent_outputs(runtime, agent_session),
+            name="cooking-assistant-output-pump",
         )
         while True:
             event = await self._receive()
-            # 음성 대기
             if isinstance(event, AssistantCloseEvent):
                 raise _CloseConnection(
                     close_code=NORMAL_CLOSE_CODE,
@@ -508,16 +535,14 @@ class _ConnectionFlow:
                     error_code=_PROTOCOL_VIOLATION,
                     log_level=logging.WARNING,
                 )
-            if isinstance(
-                event,
-                (
-                    ClientAudioChunk,
-                    InputAudioStartedEvent,
-                    InputAudioEndedEvent,
-                    ToolResultEvent,
-                ),
-            ):
-                # TODO(T-008/T-009): 계약상 유효한 입력은 후속 스트리밍 작업에서 처리합니다.
+            if isinstance(event, InputAudioStartedEvent):
+                self._begin_utterance(agent_session, event)
+            elif isinstance(event, InputAudioEndedEvent):
+                self._end_utterance(agent_session)
+            elif isinstance(event, ClientAudioChunk):
+                self._forward_utterance_audio(agent_session, event)
+            elif isinstance(event, ToolResultEvent):
+                # TODO(T-009): 도구 결과와 client_context 갱신은 도구 브리지에서 처리합니다.
                 self._log(
                     logging.DEBUG,
                     state=self.state,
@@ -526,29 +551,154 @@ class _ConnectionFlow:
                     error_code=_DEFERRED_READY_EVENT,
                 )
 
-    @staticmethod
-    async def _pump_agent_transcripts(
+    def _begin_utterance(
+        self,
+        agent_session: AgentSession,
+        event: InputAudioStartedEvent,
+    ) -> None:
+        """발화 경계를 검증하고 클라이언트 진행 상태를 갱신한 뒤 시작을 알립니다."""
+        if self.user_speaking:
+            # 종료 신호 없는 중복 시작은 계약 위반입니다.
+            # 시작 -> 시작 : 오류 !
+            raise _CloseConnection(
+                close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                error_code=_PROTOCOL_VIOLATION,
+                log_level=logging.WARNING,
+            )
+        # 계약: 발화 시작마다 클라이언트 소유 진행 상태를 검증·갱신합니다.
+        self.current_client_context = self._translate_client_context(event.payload.client_context)
+        self.user_speaking = True
+        self.utterance_bytes = 0
+        agent_session.start_user_activity()
+
+    # NOTE: 현재 설계 기준 -> input_audio.started ~ ended 사이의 상태를
+    # 기억하기 위해 user_speaking 사용
+    def _end_utterance(self, agent_session: AgentSession) -> None:
+        """발화 종료 신호를 검증하고 Provider에 전달합니다."""
+        if not self.user_speaking:
+            raise _CloseConnection(
+                close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                error_code=_PROTOCOL_VIOLATION,
+                log_level=logging.WARNING,
+            )
+        self.user_speaking = False
+        agent_session.end_user_activity()
+
+    def _forward_utterance_audio(
+        self,
+        agent_session: AgentSession,
+        chunk: ClientAudioChunk,
+    ) -> None:
+        """발화 중에만 오디오를 받고 발화당 누적 상한을 강제합니다."""
+        if not self.user_speaking:
+            # input_audio.started 없이 온 오디오는 계약 위반입니다.
+            raise _CloseConnection(
+                close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                error_code=_PROTOCOL_VIOLATION,
+                log_level=logging.WARNING,
+            )
+        self.utterance_bytes += len(chunk.data)
+        if self.utterance_bytes > self.settings.max_utterance_bytes:
+            # 종료 신호를 잃은 클라이언트가 무한 발화가 되지 않게 막습니다.
+            raise _CloseConnection(
+                close_code=MESSAGE_TOO_BIG_CLOSE_CODE,
+                error_code=_INPUT_LIMIT_EXCEEDED,
+                log_level=logging.WARNING,
+            )
+        agent_session.send_audio_chunk(chunk.data)
+
+    async def _pump_agent_outputs(
+        self,
         runtime: SessionRuntime,
         agent_session: AgentSession,
     ) -> None:
-        """에이전트 전사 조각을 v1 전사 이벤트로 변환해 전송합니다."""
-        async for transcript in agent_session.transcripts():
-            payload = TranscriptPayload(
-                text=transcript.text,
-                finished=transcript.finished,
+        """에이전트 출력 스트림을 v1 공개 이벤트 순서로 변환해 전송합니다.
+
+        interaction_id는 전송 계약의 식별자이므로 어댑터가 아닌 이곳에서
+        발급하며, 하나의 턴에 대해 response.started → response.audio.started →
+        binary audio → response.audio.ended → response.completed 순서를
+        보장합니다. 중단된 턴은 계약대로 종단 이벤트 없이 폐기합니다.
+        """
+        interaction_id: UUID | None = None
+        audio_started = False
+
+        # 비동기 반복문 실행
+        async for output in agent_session.outputs():
+            if isinstance(output, AgentTurnStarted):
+                if interaction_id is None:
+                    interaction_id = uuid4()  # 아이디 없으면 발급
+                    await runtime.send_event(
+                        ResponseStartedEvent(
+                            type="response.started",
+                            payload=InteractionPayload(interaction_id=interaction_id),
+                        )
+                    )
+            elif isinstance(output, AgentAudioChunk):
+                # 방어: 시작 신호 없이 온 오디오도 공개 순서를 지켜 턴을 엽니다.
+                if interaction_id is None:
+                    interaction_id = uuid4()
+                    await runtime.send_event(
+                        ResponseStartedEvent(
+                            type="response.started",
+                            payload=InteractionPayload(interaction_id=interaction_id),
+                        )
+                    )
+                if not audio_started:
+                    audio_started = True
+                    await runtime.send_event(
+                        ResponseAudioStartedEvent(
+                            type="response.audio.started",
+                            payload=InteractionPayload(interaction_id=interaction_id),
+                        )
+                    )
+                # Provider 조각이 공개 프레임 상한보다 크면 나눠서 보냅니다.
+                frame_limit = self.settings.max_binary_frame_bytes  # 세팅에서 바꿀 수 있음
+                data = output.data
+                for offset in range(0, len(data), frame_limit):
+                    await runtime.send_audio(
+                        AssistantAudioChunk(data=data[offset : offset + frame_limit])
+                    )
+            elif isinstance(output, AgentTranscript):
+                await runtime.send_event(self._translate_transcript(output))
+            elif isinstance(output, AgentTurnInterrupted):
+                # 중단된 interaction에는 audio.ended·completed를 보내지 않습니다.
+                # 사용자가 에이전트 말 끊는 상황임
+                interaction_id = None
+                audio_started = False
+            elif isinstance(output, AgentTurnCompleted):
+                if interaction_id is not None:
+                    if audio_started:
+                        await runtime.send_event(
+                            ResponseAudioEndedEvent(
+                                type="response.audio.ended",
+                                payload=InteractionPayload(interaction_id=interaction_id),
+                            )
+                        )
+                    await runtime.send_event(
+                        ResponseCompletedEvent(
+                            type="response.completed",
+                            payload=InteractionPayload(interaction_id=interaction_id),
+                        )
+                    )
+                interaction_id = None
+                audio_started = False
+
+    @staticmethod
+    def _translate_transcript(transcript: AgentTranscript) -> ServerTextEvent:
+        """에이전트 전사 조각을 방향에 맞는 v1 전사 이벤트로 바꿉니다."""
+        payload = TranscriptPayload(
+            text=transcript.text,
+            finished=transcript.finished,
+        )
+        if transcript.source == "user":
+            return InputAudioTranscriptEvent(
+                type="input_audio.transcript",
+                payload=payload,
             )
-            event: ServerTextEvent
-            if transcript.source == "user":
-                event = InputAudioTranscriptEvent(
-                    type="input_audio.transcript",
-                    payload=payload,
-                )
-            else:
-                event = ResponseTranscriptEvent(
-                    type="response.transcript",
-                    payload=payload,
-                )
-            await runtime.send_event(event)
+        return ResponseTranscriptEvent(
+            type="response.transcript",
+            payload=payload,
+        )
 
     def _apply_close_decision(self, decision: _CloseConnection) -> None:
         """단계의 종료 결정을 연결 상태에 반영하고 필요한 로그만 남깁니다."""
@@ -589,15 +739,15 @@ class _ConnectionFlow:
                         error_code=_AGENT_SESSION_CLOSE_FAILED,
                     )
 
-            # 에이전트 종료가 내보낸 마지막 전사까지 assistant.closed보다 먼저
-            # 큐에 들어가도록 펌프 완료를 기다립니다.
-            if self.transcript_pump is not None:
+            # 에이전트 종료가 내보낸 마지막 출력(오디오·전사)까지 assistant.closed
+            # 보다 먼저 큐에 들어가도록 펌프 완료를 기다립니다.
+            if self.output_pump is not None:
                 try:
                     async with asyncio.timeout(self.settings.shutdown_grace_seconds):
-                        await asyncio.wait({self.transcript_pump})
+                        await asyncio.wait({self.output_pump})
                 except TimeoutError:
-                    self.transcript_pump.cancel()
-                await asyncio.gather(self.transcript_pump, return_exceptions=True)
+                    self.output_pump.cancel()
+                await asyncio.gather(self.output_pump, return_exceptions=True)
 
             flush_runtime = self.accepted and self.closed_reason is not None
             """ TODO: 논의 포인트 -> 사용자가 종료 요청을 보낼 때 모델이 말을 하고 있다면,
@@ -667,6 +817,7 @@ class _ConnectionFlow:
             self.connection.receive(),
             name="cooking-assistant-socket-receive",
         )
+        # runtime 실패  , agent_session 실패
         failure_tasks: list[asyncio.Task[NoReturn]] = [
             asyncio.create_task(
                 runtime.wait_for_failure(),

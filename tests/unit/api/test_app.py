@@ -27,8 +27,8 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
     OVER_CAPACITY_CLOSE_CODE,
 )
 from naembii_ai.modules.cooking_assistant.application.ports import (
+    AgentOutput,
     AgentSessionError,
-    AgentTranscript,
     SessionBootstrapError,
     TokenVerificationError,
 )
@@ -86,15 +86,26 @@ class StubSessionBootstrap:
 
 
 class StubAgentSession:
-    """에이전트 세션 정리 횟수를 기록합니다."""
+    """에이전트 세션 정리 횟수와 입력 전달을 기록합니다."""
 
     def __init__(self) -> None:
         self.close_calls = 0
+        self.sent_audio: list[bytes] = []
+        self.activity_signals: list[str] = []
 
-    async def transcripts(self) -> AsyncIterator[AgentTranscript]:
-        # 통합 흐름 테스트에서는 전사를 방출하지 않고 즉시 스트림을 끝냅니다.
+    async def outputs(self) -> AsyncIterator[AgentOutput]:
+        # 통합 흐름 테스트에서는 출력을 방출하지 않고 즉시 스트림을 끝냅니다.
         return
         yield  # 이 함수가 async generator가 되기 위한 도달 불가 지점입니다.
+
+    def send_audio_chunk(self, data: bytes) -> None:
+        self.sent_audio.append(data)
+
+    def start_user_activity(self) -> None:
+        self.activity_signals.append("start")
+
+    def end_user_activity(self) -> None:
+        self.activity_signals.append("end")
 
     async def wait_for_failure(self) -> NoReturn:
         # 통합 흐름 테스트에서는 Provider 실패를 재현하지 않습니다.
@@ -157,6 +168,7 @@ def create_settings(
             shutdown_grace_seconds=shutdown_grace_seconds,
             max_text_frame_bytes=max_text_frame_bytes,
             max_binary_frame_bytes=max_binary_frame_bytes,
+            max_utterance_bytes=1024,
             inbound_queue_capacity=2,
             outbound_queue_capacity=2,
             max_connections=max_connections,
@@ -367,7 +379,21 @@ def test_binary_frame_exactly_at_limit_is_accepted() -> None:
         assert websocket.receive_json()["type"] == "session.attached"
         assert websocket.receive_json()["type"] == "assistant.ready"
 
+        websocket.send_json(
+            {
+                "type": "input_audio.started",
+                "payload": {
+                    "client_context": {
+                        "current_step_index": 1,
+                        "video_position_ms": 250,
+                        "playback_state": "PAUSED",
+                        "timer": None,
+                    }
+                },
+            }
+        )
         websocket.send_bytes(b"\x00\x01")
+        websocket.send_json({"type": "input_audio.ended", "payload": {}})
         websocket.send_json(assistant_close_event())
         assert websocket.receive_json()["type"] == "assistant.closed"
         with pytest.raises(WebSocketDisconnect) as closed:
@@ -482,7 +508,6 @@ def test_principal_limit_rejects_second_connection_and_releases_slot() -> None:
                 pass
             assert rejected.value.code == OVER_CAPACITY_CLOSE_CODE
 
-            first.send_json({"type": "input_audio.ended", "payload": {}})
             first.send_json(assistant_close_event())
             assert first.receive_json() == {
                 "type": "assistant.closed",

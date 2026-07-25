@@ -15,6 +15,10 @@ realtime:
   max_text_frame_bytes: 65536
   max_binary_frame_bytes: 65536
 
+  # 한 발화(input_audio.started~ended)의 누적 오디오 상한입니다.
+  # 16kHz PCM_S16LE 기준 약 32초 분량입니다.
+  max_utterance_bytes: 1048576
+
   # 사용자별 Runtime이 메모리에 보관할 입출력 항목 수입니다.
   inbound_queue_capacity: 32
   outbound_queue_capacity: 32

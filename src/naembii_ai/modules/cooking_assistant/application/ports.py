@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Literal, NoReturn, Protocol
+from typing import Literal, NoReturn, Protocol, TypeAlias
 
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
@@ -113,11 +113,67 @@ class AgentTranscript:
     finished: bool
 
 
+@dataclass(frozen=True, slots=True)
+class AgentAudioChunk:
+    """에이전트 음성 응답의 raw PCM 조각입니다.
+
+    어댑터가 계약된 출력 형식(24kHz PCM_S16LE)임을 검증한 뒤에만 내보냅니다.
+    """
+
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class AgentTurnStarted:
+    """에이전트가 한 응답 턴의 출력을 시작했음을 알립니다."""
+
+
+@dataclass(frozen=True, slots=True)
+class AgentTurnCompleted:
+    """현재 응답 턴의 출력이 정상적으로 끝났음을 알립니다."""
+
+
+@dataclass(frozen=True, slots=True)
+class AgentTurnInterrupted:
+    """현재 응답 턴이 사용자 발화로 중단되었음을 알립니다.
+
+    계약상 중단된 interaction에는 종단 이벤트를 보내지 않고 남은 출력을
+    폐기해야 하므로 정상 완료와 별도 신호로 구분합니다.
+
+    TODO: client와 합의를 통해 Queue 비우기
+    """
+
+
+# 어댑터가 도착 순서 그대로 하나의 스트림으로 내보내는 에이전트 출력입니다.
+# 오디오·전사·턴 경계의 상대 순서가 공개 이벤트 순서 보장의 근거입니다.
+AgentOutput: TypeAlias = (
+    AgentTranscript | AgentAudioChunk | AgentTurnStarted | AgentTurnCompleted | AgentTurnInterrupted
+)
+
+
 class AgentSession(Protocol):
     """시작된 에이전트 세션의 최소 수명주기 동작입니다."""
 
-    def transcripts(self) -> AsyncIterator[AgentTranscript]:
-        """세션이 끝날 때까지 전사 조각을 도착 순서대로 내보냅니다."""
+    def outputs(self) -> AsyncIterator[AgentOutput]:
+        """세션이 끝날 때까지 출력 조각을 도착 순서대로 내보냅니다."""
+        ...
+
+    def send_audio_chunk(self, data: bytes) -> None:
+        """검증된 사용자 오디오 한 조각을 Provider 입력으로 전달합니다.
+
+        입력 큐가 가득 차면 세션 실패로 기록되어 wait_for_failure로
+        전파되며, 이 호출 자체는 예외를 던지지 않습니다.
+
+        실패는 _receive의 3가지 경우가 잡는 것.
+        """
+        ...
+
+    def start_user_activity(self) -> None:
+        """클라이언트 VAD의 발화 시작 신호를 Provider에 전달합니다."""
+        ...
+
+    def end_user_activity(self) -> None:
+        """클라이언트 VAD의 발화 종료 신호를 Provider에 전달합니다."""
         ...
 
     async def wait_for_failure(self) -> NoReturn:
@@ -152,6 +208,8 @@ class AgentSessionFactory(Protocol):
 
 __all__ = [
     "AccessTokenVerifier",
+    "AgentAudioChunk",
+    "AgentOutput",
     "AgentSession",
     "AgentSessionCloseError",
     "AgentSessionError",
@@ -159,6 +217,9 @@ __all__ = [
     "AgentSessionStartError",
     "AgentSessionStreamError",
     "AgentTranscript",
+    "AgentTurnCompleted",
+    "AgentTurnInterrupted",
+    "AgentTurnStarted",
     "RealtimeConnection",
     "SessionBootstrap",
     "SessionBootstrapError",

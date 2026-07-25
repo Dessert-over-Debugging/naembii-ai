@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Literal, NoReturn, Protocol
 
 from google.adk.agents import Agent, LiveRequestQueue
+from google.adk.agents.live_request_queue import LiveRequest
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
@@ -20,11 +21,16 @@ from google.genai import types
 from naembii_ai.config import AgentSettings
 from naembii_ai.modules.cooking_assistant.agent import build_system_instruction
 from naembii_ai.modules.cooking_assistant.application.ports import (
+    AgentAudioChunk,
+    AgentOutput,
     AgentSessionCloseError,
     AgentSessionError,
     AgentSessionStartError,
     AgentSessionStreamError,
     AgentTranscript,
+    AgentTurnCompleted,
+    AgentTurnInterrupted,
+    AgentTurnStarted,
 )
 from naembii_ai.modules.cooking_assistant.domain import PromptContext, VerifiedPrincipal
 
@@ -41,14 +47,52 @@ _AGENT_START_CLEANUP_FAILED = "AGENT_START_CLEANUP_FAILED"
 
 
 @dataclass(frozen=True, slots=True)
-class _TranscriptStreamEnd:
-    """전사 소비자에게 스트림 종료를 알리는 내부 신호입니다."""
+class _OutputStreamEnd:
+    """출력 소비자에게 스트림 종료를 알리는 내부 신호입니다."""
+
+    # 이 신호가 온다 -> 더 이상의 에이전트 출력은 없다.
 
 
-_TRANSCRIPT_STREAM_END = _TranscriptStreamEnd()
+_OUTPUT_STREAM_END = _OutputStreamEnd()
 
-# 시작 직후 설정 오류처럼 즉시 드러나는 스트림 실패를 승격하기 위한 양보 횟수입니다.
+# 시작 직후 발생하는 ADK/Provider 오류를 발견하려고 이벤트 루프에서 실행권을 세 번 양보
 _STARTUP_FAILURE_PROBE_ITERATIONS = 3
+
+
+def _parse_pcm_sample_rate(mime_type: str) -> int | None:
+    """`audio/pcm;rate=24000` 형태에서 샘플레이트를 읽고, PCM이 아니면 None입니다."""
+    media_type, _, parameters = mime_type.partition(";")
+    if media_type.strip().lower() != "audio/pcm":
+        return None
+    for parameter in parameters.split(";"):
+        key, _, value = parameter.partition("=")
+        if key.strip().lower() == "rate" and value.strip().isdigit():
+            return int(value.strip())
+    return None
+
+
+class _BoundedLiveRequestQueue(LiveRequestQueue):
+    """연결별 bounded 큐 규칙을 ADK 입력 큐에도 적용합니다.
+
+    기본 구현은 무제한 큐라 Provider 전송이 멈춘 연결이 프로세스 메모리를
+    계속 키울 수 있습니다. 가득 찬 큐에 대한 send는 QueueFull을 던지며,
+    호출부(세션)가 이를 세션 실패로 변환합니다.
+
+    입력 큐가 가득 찬 상태에도 종료 신호를 넣을 수 있도록 처리
+    """
+
+    def __init__(self, *, maxsize: int) -> None:
+        super().__init__()
+        self._queue: asyncio.Queue[LiveRequest] = asyncio.Queue(maxsize=maxsize)
+
+    def close(self) -> None:
+        # 종료 신호가 가득 찬 큐에 막히지 않도록 남은 입력을 버리고 닫습니다.
+        while True:
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        super().close()
 
 
 class AdkSessionService(Protocol):
@@ -95,6 +139,7 @@ class AdkRuntimeBundle:
 class AdkRuntimeBuilder(Protocol):
     """조립된 프롬프트와 설정으로 연결별 ADK 런타임을 만듭니다."""
 
+    # config.py에 있는 AgentSetings를 사용
     def __call__(self, *, instruction: str, settings: AgentSettings) -> AdkRuntimeBundle:
         """격리된 Runner 묶음을 반환합니다."""
         ...
@@ -120,6 +165,7 @@ def _build_run_config(settings: AgentSettings) -> RunConfig:
     """계약된 실시간 음성 동작을 ADK RunConfig로 변환합니다."""
     voice_config = (
         types.VoiceConfig(
+            # 특정 음성(여성,남성..) 으로 하고 싶으면 config에서 지정 필요
             prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=settings.voice_name)
         )
         if settings.voice_name is not None
@@ -133,6 +179,7 @@ def _build_run_config(settings: AgentSettings) -> RunConfig:
             voice_config=voice_config,
         ),
         # 계약상 클라이언트 VAD를 사용하므로 Provider 자동 발화 감지를 끕니다.
+        # Gemini Live는 전적으로 Client VAD에 의존 (이중 VAD 방지)
         realtime_input_config=types.RealtimeInputConfig(
             automatic_activity_detection=types.AutomaticActivityDetection(disabled=True)
         ),
@@ -140,6 +187,7 @@ def _build_run_config(settings: AgentSettings) -> RunConfig:
             types.SessionResumptionConfig() if settings.session_resumption_enabled else None
         ),
         context_window_compression=(
+            # 공식문서 : 세션이 길어질 경우, 이 옵션이 켜져 있으면 모델이 멍청해질 수 있음
             types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow())
             if settings.context_window_compression_enabled
             else None
@@ -158,21 +206,39 @@ class AdkAgentSession:
         event_stream: AsyncIterator[object],
         close_timeout_seconds: float,
         live_output_queue_capacity: int,
+        input_audio_mime_type: str,
+        output_audio_sample_rate_hz: int,
     ) -> None:
         self._runner = runner
         self._live_request_queue = live_request_queue
         self._close_timeout_seconds = close_timeout_seconds
+        self._input_audio_mime_type = input_audio_mime_type
+        self._output_audio_sample_rate_hz = output_audio_sample_rate_hz
         self._close_requested = False
         self._close_task: asyncio.Task[None] | None = None
         self._failure: asyncio.Future[AgentSessionError] = (
             asyncio.get_running_loop().create_future()
         )
-        # 소비자(수명주기 전사 펌프)가 멈추면 실패로 전환해 메모리 상한을 지킵니다.
-        self._transcripts: asyncio.Queue[AgentTranscript | _TranscriptStreamEnd] = asyncio.Queue(
-            maxsize=live_output_queue_capacity
+        # 공개 이벤트 순서의 근거가 되는 단일 출력 큐입니다. 오디오·전사·턴
+        # 경계가 도착 순서 그대로 담기며, 실사용량을 넘으면 세션 실패로
+        # 처리합니다. +1은 종료 신호 전용 예약석이라 어떤 상태에서도 종료
+        # 신호 삽입이 막히지 않습니다.
+        self._output_capacity = live_output_queue_capacity
+        self._outputs: asyncio.Queue[AgentOutput | _OutputStreamEnd] = asyncio.Queue(
+            maxsize=live_output_queue_capacity + 1
         )
+        # 응답 턴이 열려 있는지 추적해 시작·완료 신호를 한 번씩만 내보냅니다.
+        self._turn_open = False
+        # 중단 뒤 Provider가 흘려보내는 취소된 턴의 전사 flush를 폐기하기 위한
+        # 상태입니다(계약 Barge-in 규칙). 클라이언트 신호 타이밍에 의존하지
+        # 않도록, 새 생성이 시작됐다는 증거인 다음 오디오 도착에서 해제합니다.
+        self._suppress_assistant_transcripts = False
+        # ADK가 finished 전사에 누적 전문을 다시 실어 보내는 경우를 구분하려고
+        # 방향별로 델타 전달 여부를 기억합니다.
+        self._transcript_delta_seen: dict[str, bool] = {"user": False, "assistant": False}
         # run_live 제너레이터는 첫 소비 시점에 Provider 연결을 열기 때문에
         # 세션 시작과 동시에 소비 작업을 시작합니다.
+        # 백그라운드에서 돌면서 이벤트 있으면 바로바로 처리
         self._event_task = asyncio.create_task(
             self._consume_events(event_stream),
             name="cooking-assistant-agent-events",
@@ -184,16 +250,53 @@ class AdkAgentSession:
             return self._failure.result()
         return None
 
-    async def transcripts(self) -> AsyncIterator[AgentTranscript]:
-        """스트림이 끝날 때까지 전사 조각을 도착 순서대로 내보냅니다."""
+    async def outputs(self) -> AsyncIterator[AgentOutput]:
+        """스트림이 끝날 때까지 출력 조각을 도착 순서대로 내보냅니다."""
         while True:
-            item = await self._transcripts.get()
-            if isinstance(item, _TranscriptStreamEnd):
+            item = await self._outputs.get()
+            if isinstance(item, _OutputStreamEnd):
                 return
             yield item
 
+    def send_audio_chunk(self, data: bytes) -> None:
+        """사용자 오디오 한 조각을 Provider 입력 큐로 전달합니다."""
+        if self._close_requested:
+            return
+        try:
+            self._live_request_queue.send_realtime(
+                types.Blob(data=data, mime_type=self._input_audio_mime_type)
+            )
+        except asyncio.QueueFull:
+            self._record_input_overflow()
+
+    def start_user_activity(self) -> None:
+        """클라이언트 VAD의 발화 시작 신호를 Provider에 전달합니다."""
+        if self._close_requested:
+            return
+        try:
+            self._live_request_queue.send_activity_start()
+        except asyncio.QueueFull:
+            self._record_input_overflow()
+
+    def end_user_activity(self) -> None:
+        """클라이언트 VAD의 발화 종료 신호를 Provider에 전달합니다."""
+        if self._close_requested:
+            return
+        try:
+            self._live_request_queue.send_activity_end()
+        except asyncio.QueueFull:
+            self._record_input_overflow()
+
+    def _record_input_overflow(self) -> None:
+        # Provider 전송이 밀린 연결은 무한 버퍼링 대신 세션 실패로 끝냅니다.
+        self._record_failure(
+            AgentSessionStreamError("live input queue overflow"),
+            error_type="LiveInputQueueOverflow",
+        )
+
     async def wait_for_failure(self) -> NoReturn:
         """Provider 스트림이 중단될 때까지 기다린 뒤 typed 오류를 냅니다."""
+        # 제미나이 측에서 끊긴 경우 이벤트 기록이 필요하다
         failure = await asyncio.shield(self._failure)
         raise failure
 
@@ -216,6 +319,13 @@ class AdkAgentSession:
     async def _finish_close(self) -> None:
         try:
             # close 요청이 큐에 들어가면 run_live가 Provider 연결을 닫고 끝납니다.
+            """
+            정상 종료 신호
+            → 일정 시간 대기
+            → 안 끝나면 강제 취소
+            → 취소된 Task 회수
+            → Runner 명시적 종료
+            """
             self._live_request_queue.close()
             try:
                 async with asyncio.timeout(self._close_timeout_seconds):
@@ -236,8 +346,7 @@ class AdkAgentSession:
         try:
             try:
                 async for event in event_stream:
-                    # TODO(T-008): 오디오·중단 이벤트도 이 지점에서 연결합니다.
-                    if not self._forward_transcripts(event):
+                    if not self._forward_outputs(event):
                         return
             except asyncio.CancelledError:
                 raise
@@ -254,7 +363,73 @@ class AdkAgentSession:
                     error_type="StreamEndedUnexpectedly",
                 )
         finally:
-            self._end_transcript_stream()
+            self._end_output_stream()  # 이벤트 소비하고 나서, 클라이언트로 전송
+
+    def _forward_outputs(self, event: object) -> bool:
+        """이벤트의 오디오·전사·턴 경계를 큐로 옮기고 계속 소비할지 반환합니다."""
+        interrupted = bool(getattr(event, "interrupted", None))
+        if interrupted:
+            # 계약상 중단된 턴은 종단 이벤트 없이 폐기합니다. 같은 이벤트에
+            # 실려 온 오디오와 뒤따르는 취소된 턴의 전사 flush도 전달하지
+            # 않습니다. Provider는 중단 이후 옛 턴의 오디오를 더 보내지
+            # 않으므로, 스트림에서 다음 오디오가 곧 새 턴의 시작입니다.
+            self._suppress_assistant_transcripts = True
+            if self._turn_open:
+                self._turn_open = False
+                if not self._enqueue_output(AgentTurnInterrupted()):
+                    return False
+        else:
+            # 만약 interruption이 아니라면, 새로운 대화 turn
+            audio_chunks = self._extract_audio_chunks(event)
+            if audio_chunks is None:
+                # 계약(24kHz PCM) 밖 형식은 그대로 내보내지 않고 세션을 끝냅니다.
+                self._record_failure(
+                    AgentSessionStreamError("unexpected provider audio format"),
+                    error_type="ProviderAudioFormatMismatch",
+                )
+                return False
+            for data in audio_chunks:
+                # 새 오디오는 새 생성이 시작됐다는 증거이므로 전사 억제를 풉니다.
+                self._suppress_assistant_transcripts = False
+                # 첫 오디오가 턴을 열어 response.started가 항상 선행하게 합니다.
+                if not self._turn_open:
+                    self._turn_open = True
+                    if not self._enqueue_output(AgentTurnStarted()):
+                        return False
+                if not self._enqueue_output(AgentAudioChunk(data=data)):
+                    return False
+        if not self._forward_transcripts(event):
+            return False
+        if bool(getattr(event, "turn_complete", None)) and not interrupted and self._turn_open:
+            # 출력 없는 턴 완료(빈 턴·중복 신호)는 공개 이벤트를 만들지 않습니다.
+            self._turn_open = False
+            if not self._enqueue_output(AgentTurnCompleted()):
+                return False
+        return True
+
+    def _extract_audio_chunks(self, event: object) -> list[bytes] | None:
+        """이벤트에서 계약 형식의 오디오 조각을 꺼내고, 형식 위반이면 None입니다."""
+        content = getattr(event, "content", None)
+        if content is None or getattr(content, "role", None) == "user":
+            return []
+        parts = getattr(content, "parts", None)
+        if not parts:
+            return []
+        chunks: list[bytes] = []
+        for part in parts:
+            inline_data = getattr(part, "inline_data", None)
+            if inline_data is None:
+                continue
+            mime_type = getattr(inline_data, "mime_type", None)
+            data = getattr(inline_data, "data", None)
+            if (
+                not isinstance(mime_type, str)
+                or _parse_pcm_sample_rate(mime_type) != self._output_audio_sample_rate_hz
+            ):
+                return None
+            if isinstance(data, bytes | bytearray) and data:
+                chunks.append(bytes(data))
+        return chunks
 
     def _forward_transcripts(self, event: object) -> bool:
         """이벤트의 입력·출력 전사를 큐로 옮기고 계속 소비할지 반환합니다."""
@@ -267,30 +442,53 @@ class AdkAgentSession:
             transcription = getattr(event, attribute, None)
             if transcription is None:
                 continue
-            text = getattr(transcription, "text", None)
-            finished = getattr(transcription, "finished", None)
+            raw_text = getattr(transcription, "text", None)
+            text = raw_text if isinstance(raw_text, str) else ""
+            finished = bool(getattr(transcription, "finished", None))
             if not text and not finished:
+                # 끝나지 않았으면 다시 추출
                 continue
-            transcript = AgentTranscript(
-                source=source,
-                text=text if isinstance(text, str) else "",
-                finished=bool(finished),
-            )
-            try:
-                self._transcripts.put_nowait(transcript)
-            except asyncio.QueueFull:
-                # 소비자가 멈춘 연결은 무한 버퍼링 대신 실패로 종료합니다.
-                self._record_failure(
-                    AgentSessionStreamError("transcript queue overflow"),
-                    error_type="TranscriptQueueOverflow",
-                )
+            if source == "assistant" and self._suppress_assistant_transcripts:
+                # 취소된 턴의 잔여 전사는 폐기합니다. 다음 턴의 finished가
+                # 잘못 비워지지 않도록 델타 추적도 함께 초기화합니다.
+                self._transcript_delta_seen[source] = False
+                """
+                중간 전사: "안녕"
+                중간 전사: "하세요" <- Delta로 기억하기
+                최종 전사: "안녕하세요"
+                """
+                continue
+            if finished:
+                # ADK는 델타를 보낸 뒤 finished에 누적 전문을 다시 실을 수 있어,
+                # 델타를 이미 전달했다면 빈 완료 신호로 바꿔 중복을 막습니다.
+                emitted_text = "" if self._transcript_delta_seen[source] else text
+                self._transcript_delta_seen[source] = False
+                transcript = AgentTranscript(source=source, text=emitted_text, finished=True)
+            else:
+                if text:
+                    self._transcript_delta_seen[source] = True
+                transcript = AgentTranscript(source=source, text=text, finished=False)
+            if not self._enqueue_output(transcript):
                 return False
         return True
 
-    def _end_transcript_stream(self) -> None:
-        # 큐가 가득 차 신호를 넣지 못해도 close가 펌프 작업을 함께 회수합니다.
+    def _enqueue_output(self, output: AgentOutput) -> bool:
+        # 실사용량 검사로 예약석(+1)을 데이터가 차지하지 못하게 지킵니다.
+        if self._outputs.qsize() >= self._output_capacity:
+            # 소비자가 멈춘 연결은 무한 버퍼링 대신 실패로 종료합니다.
+            self._record_failure(
+                AgentSessionStreamError("agent output queue overflow"),
+                error_type="AgentOutputQueueOverflow",
+            )
+            return False
+        self._outputs.put_nowait(output)
+        return True
+
+    def _end_output_stream(self) -> None:
+        # 데이터는 실사용량까지만 들어오므로 항상 성공합니다.
+        # (대기 없는 삽입이라 취소된 정리 경로에서도 멈추지 않습니다.)
         with suppress(asyncio.QueueFull):
-            self._transcripts.put_nowait(_TRANSCRIPT_STREAM_END)
+            self._outputs.put_nowait(_OUTPUT_STREAM_END)
 
     def _record_failure(self, failure: AgentSessionError, *, error_type: str) -> None:
         # 원문 메시지는 남기지 않고 실패 유형만 관측합니다.
@@ -317,9 +515,15 @@ class AdkAgentSessionFactory:
         self,
         agent_settings: AgentSettings,
         *,
+        input_audio_mime_type: str,
+        output_audio_sample_rate_hz: int,
         runtime_builder: AdkRuntimeBuilder | None = None,
     ) -> None:
         self._settings = agent_settings
+        # 공개 오디오 계약(전송 계층 소유)은 조립 시점에 값으로 주입받아,
+        # 어댑터가 특정 전송 버전에 직접 의존하지 않게 합니다.
+        self._input_audio_mime_type = input_audio_mime_type
+        self._output_audio_sample_rate_hz = output_audio_sample_rate_hz
         self._runtime_builder = runtime_builder or _build_adk_runtime
 
     async def start(
@@ -344,8 +548,11 @@ class AdkAgentSessionFactory:
                 user_id=principal.user_id,
                 session_id=adk_session_id,
             )
-            live_request_queue = LiveRequestQueue()
+            live_request_queue = _BoundedLiveRequestQueue(
+                maxsize=self._settings.live_input_queue_capacity
+            )
             event_stream = bundle.runner.run_live(
+                # 최종적으로 각 요리마다 Gemini 실행
                 user_id=principal.user_id,
                 session_id=adk_session_id,
                 live_request_queue=live_request_queue,
@@ -368,13 +575,17 @@ class AdkAgentSessionFactory:
             raise AgentSessionStartError("agent session start failed") from error
 
         session = AdkAgentSession(
+            # 생성한 Runner 를 보관
             runner=bundle.runner,
             live_request_queue=live_request_queue,
             event_stream=event_stream,
             close_timeout_seconds=self._settings.close_timeout_seconds,
             live_output_queue_capacity=self._settings.live_output_queue_capacity,
+            input_audio_mime_type=self._input_audio_mime_type,
+            output_audio_sample_rate_hz=self._output_audio_sample_rate_hz,
         )
         try:
+            # 시작하기 전에, 잘못된 모델명이나 설정 오류 발견하면 즉시 실패 처리하기 위함
             await self._probe_startup_failure(session)
         except (asyncio.CancelledError, AgentSessionStartError):
             # start가 반환되기 전에는 수명주기가 세션을 모르는 상태이므로,
@@ -388,10 +599,27 @@ class AdkAgentSessionFactory:
         """잘못된 실행 설정처럼 즉시 드러나는 스트림 실패를 시작 실패로 승격합니다.
 
         이후의 실패는 wait_for_failure가 수명주기에 전달합니다.
+        목표 : assistant.ready를 보내기 직전에 초기 실패를 처리하기 위함
         """
-        for _ in range(_STARTUP_FAILURE_PROBE_ITERATIONS):
+        for _ in range(_STARTUP_FAILURE_PROBE_ITERATIONS):  # 설정에서 3번의 기회
             await asyncio.sleep(0)
-        startup_failure = session.startup_failure()
+
+        """
+        Factory Task
+        └─ sleep(0)로 실행권 양보
+
+        _event_task
+        ├─ async for 시작
+        ├─ run_live 초기 코드 실행
+        ├─ 모델 설정 확인
+        └─ 잘못된 모델명으로 즉시 실패
+        └─ _failure에 오류 저장
+
+        Factory Task 재개
+        └─ startup_failure 확인
+        └─ AgentSessionStartError 발생
+        """
+        startup_failure = session.startup_failure()  # event_task에서 발생한 실패를 가져옴
         if startup_failure is not None:
             raise AgentSessionStartError("agent session start failed") from startup_failure
 

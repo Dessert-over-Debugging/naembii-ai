@@ -90,6 +90,9 @@ class RealtimeSettings(_ConfigurationModel):
     shutdown_grace_seconds: PositiveFloat
     max_text_frame_bytes: PositiveInt  # 한 번에 받을 텍스트 프레임 최대 크기입니다.
     max_binary_frame_bytes: PositiveInt  # 한 번에 받을 오디오 프레임 최대 크기입니다.
+    # 한 번의 발화(input_audio.started~ended)에 허용하는 누적 오디오 바이트입니다.
+    # 클라이언트 VAD가 종료 신호를 잃어도 무한 발화가 되지 않게 막습니다.
+    max_utterance_bytes: PositiveInt
     inbound_queue_capacity: PositiveInt
     outbound_queue_capacity: PositiveInt
     max_connections: PositiveInt
@@ -119,6 +122,9 @@ class AgentSettings(_ConfigurationModel):
     close_timeout_seconds: PositiveFloat = 5.0
     # 전사 등 에이전트 출력이 소비될 때까지 세션 안에 보관할 최대 개수입니다.
     live_output_queue_capacity: PositiveInt = 64
+    # Provider로 보내기 전 입력(오디오·활동 신호)을 보관할 최대 개수입니다.
+    # Provider 전송이 멈춘 연결이 프로세스 메모리를 무한정 쓰지 않게 막습니다.
+    live_input_queue_capacity: PositiveInt = 256
 
 
 class ServerSettings(_ConfigurationModel):
@@ -132,6 +138,9 @@ class ObservabilitySettings(_ConfigurationModel):
     """로그와 추적처럼 서비스 상태를 확인하는 설정을 관리합니다."""
 
     log_level: LogLevel = LogLevel.INFO
+    # ADK·genai 같은 의존성 로거는 DEBUG/INFO에서 원본 오디오·전사·재개 핸들을
+    # 그대로 출력하므로, 서비스 로그 레벨과 무관하게 별도 상한을 둡니다.
+    dependency_log_level: LogLevel = LogLevel.WARNING
 
 
 class Settings(BaseSettings):
