@@ -44,7 +44,7 @@ _ASSISTANT_ROLE_AND_RULES = """\
 
 def build_system_instruction(prompt_context: PromptContext) -> str:
     """레시피 문맥과 연결 시점 진행 상태를 하나의 시스템 프롬프트로 만듭니다."""
-    sections = (
+    sections = (  # 시스템 프롬프트 만들기
         _ASSISTANT_ROLE_AND_RULES,
         _render_recipe_section(prompt_context.bootstrap_context),
         _render_client_state_section(
@@ -120,6 +120,8 @@ def _sanitize_field(text: str) -> str:
 
     Backend·클라이언트가 보낸 값이 줄바꿈으로 프롬프트 섹션이나 규칙처럼
     보이는 구조를 흉내 내지 못하게 하는 최소한의 경계입니다.
+
+    [최소한의 방어 가드레일]
     """
     cleaned = "".join(ch if ch.isprintable() else " " for ch in text)
     return " ".join(cleaned.split())

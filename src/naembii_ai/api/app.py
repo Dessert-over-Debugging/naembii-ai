@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
@@ -72,7 +72,7 @@ def create_app(
     """검증된 설정과 어댑터로 배포 가능한 FastAPI 앱을 구성합니다."""
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         registry = ConnectionRegistry(
             max_connections=settings.realtime.max_connections,
             max_connections_per_principal=(settings.realtime.max_connections_per_principal),
@@ -126,8 +126,12 @@ def create_app(
     @app.get("/healthz", response_model=HealthResponse)
     async def health() -> HealthResponse:
         """프로세스 생존 여부를 외부 상태와 무관하게 반환합니다."""
+
+        # ALB,ECS 용
+        """살아있는가? -> 아니라면 컨테이너 죽이고 재시작"""
         return HealthResponse()
 
+    # ALB,ECS 용: 웹소켓이 준비되었는가.
     @app.get(
         "/readyz",
         response_model=ReadinessResponse,
