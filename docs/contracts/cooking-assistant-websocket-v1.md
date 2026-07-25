@@ -7,7 +7,64 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 클라이언트 WebSocket 재연결과 백그라운드 동작은 현재 범위에서 제외합니다.
 
 - Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 1.0.0 (AsyncAPI 3.0.0)
-- Last verified: 2026-07-23
+- Last verified: 2026-07-25
+- 버전 운영: draft 단계에서는 단일 버전 1.0.0만 유지하기로 결정
+  (2026-07-24, 팀 수동 정리 — 별도 1.1.0을 만들지 않고 1.0.0을 갱신)
+
+## 실시간 전사 이벤트
+
+기존 이벤트를 바꾸지 않는 서버→클라이언트 전사 이벤트 두 개입니다.
+전사를 렌더링하지 않는 클라이언트는 무시해도 됩니다.
+
+- `input_audio.transcript` — 사용자 발화의 실시간 전사.
+- `response.transcript` — AI 음성 응답의 실시간 전사.
+- payload는 두 이벤트 모두 `{text: string, finished: boolean}`이며, text는
+  도착 순서대로 이어 붙이는 조각이고 `finished=true`는 현재 구간의 완료를
+  뜻합니다(이때 text가 비어 있을 수 있음).
+- binary audio와 동일하게 공개 interaction 식별자를 싣지 않으며, 단일 활성
+  interaction에 순서로 연관됩니다.
+- `assistant.closed`는 서버 텍스트 이벤트의 종단이며, 종료 중 도착한 마지막
+  전사까지 `assistant.closed` 이전에 전달됩니다.
+- 전사 텍스트는 민감정보로 취급합니다. 서버는 전사를 로그·영속 저장하지
+  않고 연결로 전달만 합니다.
+- 계약 반영 상태: 서버 구현 완료. 등록된 1.0.0에 전사 메시지가 병합되어
+  있음을 2026-07-25 레지스트리 조회로 확인했습니다(재등록 완료). 클라이언트
+  팀 공유는 아직 필요합니다. (상태: 공유 대기)
+
+## 응답 프레이밍과 발화 입력 규칙 (T-008 서버 구현)
+
+음성 루프 구현이 보장하는 이벤트 순서와 입력 검증 규칙입니다. 이벤트
+자체는 등록된 1.0.0 정의에 이미 존재하며, 여기서는 순서·상태 의미만
+보완합니다.
+
+서버→클라이언트 응답 프레이밍(하나의 interaction):
+
+1. `response.started` — 새 `interaction_id` 발급. 모델 출력이 시작될 때만
+   전송하며, 출력 없는 빈 턴은 어떤 이벤트도 만들지 않습니다.
+2. `response.audio.started` — 첫 binary audio 직전에 한 번.
+3. binary PCM chunk 반복 — Provider 조각이 프레임 상한보다 크면 서버가
+   나눠 보냅니다. `response.transcript` 조각이 사이에 끼어 도착할 수
+   있습니다.
+4. `response.audio.ended` — 오디오가 전송된 턴에만.
+5. `response.completed` — 정상 완료된 턴에만. 중단(barge-in)된 턴은
+   4·5를 보내지 않습니다(아래 Barge-in 계약).
+
+클라이언트→서버 발화 입력 규칙(클라이언트 VAD):
+
+- 오디오 binary chunk는 `input_audio.started` 이후 `input_audio.ended`
+  이전에만 허용됩니다. 순서 위반(시작 없는 오디오·중복 시작·시작 없는
+  종료)은 close 1008(`PROTOCOL_VIOLATION`)로 종료합니다.
+- 한 발화의 누적 오디오는 서버 설정 `max_utterance_bytes`(기본 1MiB,
+  16kHz 기준 약 32초)를 넘을 수 없으며 초과 시 close 1009
+  (`INPUT_LIMIT_EXCEEDED`)로 종료합니다. 이 제한값도 close code 정책과
+  같이 클라이언트 공유가 필요합니다(open question 참조).
+- `input_audio.started`의 `client_context`는 수신 시점에 검증되어 서버의
+  현재 진행 상태 스냅샷으로 갱신됩니다.
+
+종료와 미완료 턴: `assistant.closed`는 서버 텍스트 이벤트의 종단이며,
+아직 `response.completed`가 나가지 않은 열린 interaction을 암묵적으로
+종료합니다. closed 이후에는 어떤 텍스트 이벤트도 오지 않습니다. 진행 중
+출력의 flush/폐기 UX 정책은 open question으로 유지됩니다.
 
 ## Phase 1 Barge-in 계약
 
@@ -128,7 +185,7 @@ sequenceDiagram
 
     A->>K: [ADK] Session별 LiveRequestQueue 생성<br/>runner.run_live 시작
 
-    Note right of K: RunConfig 설정<br/>streaming_mode=BIDI · response=AUDIO<br/>session_resumption 활성화<br/>context_window_compression 활성화<br/>Gemini 자동 VAD 비활성화 · Client VAD 사용
+    Note right of K: RunConfig 설정<br/>streaming_mode=BIDI · response=AUDIO<br/>입력·출력 오디오 전사 활성화<br/>session_resumption 활성화<br/>context_window_compression 활성화<br/>Gemini 자동 VAD 비활성화 · Client VAD 사용
 
     K->>G: [ADK 내부] Live API WebSocket 연결 및 setup<br/>조리 Prompt · Tool · 음성 설정 전달
 
@@ -155,6 +212,8 @@ sequenceDiagram
     Note over F,A: 최신 Client Context는<br/>최초 session.attach · 각 input_audio.started<br/>그리고 UI 명령 이후 tool.result에서 전달
 
     Note over F,G: AI 음성 출력 중에도 Client VAD는 계속 동작<br/>새 사용자 발화가 감지되면 기존 응답을 중단
+
+    Note over F,A: 사용자 발화와 AI 응답의 실시간 전사를<br/>input_audio.transcript · response.transcript로 전달<br/>binary audio처럼 interaction_id 없이 순서로 연관<br/>화면 표시용이며 미사용 클라이언트는 무시 가능
 
     loop 사용자 음성 Interaction
         F->>A: [event] input_audio.started<br/>사용자 발화 시작 알림<br/>최신 client_context
@@ -191,6 +250,12 @@ sequenceDiagram
             A->>K: [ADK] LiveRequestQueue.send_realtime<br/>PCM Audio Blob 전달
 
             K->>G: [ADK 내부] realtimeInput.audio<br/>Gemini에 음성 전달
+
+            G-->>K: [Gemini] inputTranscription<br/>사용자 발화 실시간 전사
+
+            K-->>A: [ADK Event] input_transcription<br/>text · finished
+
+            A-->>F: [event] input_audio.transcript<br/>사용자 발화 전사 조각<br/>text · finished
         end
 
         F->>A: [event] input_audio.ended<br/>사용자 발화 종료 알림<br/>payload={}
@@ -233,6 +298,12 @@ sequenceDiagram
             K-->>A: [ADK Event] Audio inline_data
 
             A-->>F: [Binary] PCM Audio Chunk<br/>PCM_S16LE · mono · 24kHz
+
+            G-->>K: [Gemini] outputTranscription<br/>AI 음성 실시간 전사
+
+            K-->>A: [ADK Event] output_transcription<br/>text · finished
+
+            A-->>F: [event] response.transcript<br/>AI 응답 전사 조각<br/>text · finished
         end
 
         alt 사용자 끼어들기 없이 AI 응답 완료
@@ -293,6 +364,8 @@ sequenceDiagram
 
     A->>A: SessionRuntime · Audio Queue<br/>Background Task 및 ADK 참조 정리
 
+    Note over F,A: 종료 중 도착한 마지막 전사까지<br/>assistant.closed 이전에 전달 보장
+
     A-->>F: [event] assistant.closed<br/>요리비서 종료 완료<br/>reason
 
     A-->>F: [WSS Close] 정상 종료<br/>code=1000 · reason=normal_closure
@@ -338,12 +411,19 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
   불필요하다면 프로토콜 위반(1008)으로 좁힐 수 있습니다.
   (담당: 클라이언트 팀 확인, 상태: 미합의)
 - 종료 시 진행 중 응답 처리: 사용자가 `assistant.close`를 보낸 시점에 AI 음성
-  출력이 진행 중이면, 현재 서버는 큐에 남은 출력을 flush한 뒤 종료합니다.
-  즉시 중단할지, 이벤트만 전달하고 오디오는 폐기할지 등 UX 정책 결정이
-  필요합니다. 음성 스트리밍 구현 착수 전에 확정해야 합니다.
-  (담당: 제품/클라이언트 팀, 상태: 미합의)
+  출력이 진행 중이면, 현재 서버(T-008)는 큐에 남은 출력을 flush하고 미완료
+  interaction을 `assistant.closed`로 암묵 종료하는 잠정 동작을 구현했습니다
+  ("응답 프레이밍" 섹션 참조). 즉시 중단·오디오 폐기 등 최종 UX 정책 결정은
+  여전히 필요합니다. (담당: 제품/클라이언트 팀, 상태: 잠정 동작 운영 중·미합의)
 - 재연결과 사용자별 연결 한도: Phase 1 계약은 재연결을 다루지 않지만, 순간
   단절 시 죽은 연결이 정리되기 전 새 연결이 한도(사용자별 1개)에 걸릴 수
   있습니다. 재연결 정책 논의 시 "기존 연결 강제 퇴출" 또는 "일시 2개 허용"
   중 하나와 함께 한도의 성격(운영값 vs 불변식)을 결정해야 합니다.
   (담당: 팀 공통, 상태: 미합의)
+- `assistant.ready`와 Gemini setupComplete의 시점: ADK `run_live`는
+  setupComplete를 어댑터 경계에 노출하지 않아, 현재 서버는 live 스트림
+  소비 시작(즉시 실패 검사 포함)까지만 확인하고 `assistant.ready`를
+  보냅니다. 이후 Provider 연결 실패는 close 1011로 전파되므로 READY에
+  갇히지는 않지만, "ready = 업스트림 준비 완료"라는 의미와는 어긋날 수
+  있습니다. 첫 이벤트/활동 기반의 확정 신호로 보강할지는 barge-in 완성과
+  함께 결정합니다. (담당: AI 서버, 상태: 미해결 — T-015)

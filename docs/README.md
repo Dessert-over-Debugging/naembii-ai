@@ -7,4 +7,5 @@
 - [contracts/](contracts/) — WebSocket 프로토콜·backend internal API 계약 문서
   - [Cooking Assistant WebSocket v1 정상 흐름](contracts/cooking-assistant-websocket-v1.md)
   - [Backend Internal API — AI Session Bootstrap](contracts/backend-internal-api.md)
-- runbooks/ — 운영 절차 (첫 절차 확정 시 생성)
+- [runbooks/](runbooks/) — 운영 절차
+  - [Local run](runbooks/local-run.md) — 로컬 실행과 설정 계층(config.yaml + config.local.yaml)

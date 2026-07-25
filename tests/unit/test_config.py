@@ -1,9 +1,18 @@
 """시작 설정의 로딩과 유효성 검사를 확인합니다."""
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
-from naembii_ai.config import AppEnvironment, AuthSettings, LogLevel, Settings
+from naembii_ai.config import (
+    AgentSettings,
+    AppEnvironment,
+    AuthSettings,
+    LogLevel,
+    ServerSettings,
+    Settings,
+)
 
 # 설정 로딩 테스트에 필요한 환경변수입니다.
 REQUIRED_ENVIRONMENT = {
@@ -19,10 +28,12 @@ REQUIRED_ENVIRONMENT = {
     "NAEMBII_AI_REALTIME__SHUTDOWN_GRACE_SECONDS": "15.0",
     "NAEMBII_AI_REALTIME__MAX_TEXT_FRAME_BYTES": "65536",
     "NAEMBII_AI_REALTIME__MAX_BINARY_FRAME_BYTES": "65536",
+    "NAEMBII_AI_REALTIME__MAX_UTTERANCE_BYTES": "1048576",
     "NAEMBII_AI_REALTIME__INBOUND_QUEUE_CAPACITY": "32",
     "NAEMBII_AI_REALTIME__OUTBOUND_QUEUE_CAPACITY": "32",
     "NAEMBII_AI_REALTIME__MAX_CONNECTIONS": "100",
     "NAEMBII_AI_REALTIME__MAX_CONNECTIONS_PER_PRINCIPAL": "1",
+    "NAEMBII_AI_AGENT__MODEL": "gemini-live-test-model",
 }
 
 
@@ -32,7 +43,15 @@ def set_required_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(name, value)
 
 
+@pytest.fixture
+def isolated_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """저장소의 config.yaml·config.local.yaml이 테스트 결과에 섞이지 않게 합니다."""
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
 def test_settings_load_nested_environment_variables(
+    isolated_cwd: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_required_environment(monkeypatch)
@@ -47,12 +66,15 @@ def test_settings_load_nested_environment_variables(
     assert "test-service-credential" not in str(settings.backend.service_credential)
 
 
-def test_settings_fail_when_required_configuration_is_missing() -> None:
+def test_settings_fail_when_required_configuration_is_missing(
+    isolated_cwd: Path,
+) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_prefix="NAEMBII_AI_MISSING_TEST_")
 
 
 def test_settings_reject_unsecured_jwt_algorithm(
+    isolated_cwd: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_required_environment(monkeypatch)
@@ -82,7 +104,88 @@ def test_auth_settings_uses_jwks_fetch_timeout_default() -> None:
     assert settings.jwks_fetch_timeout_seconds == 5.0
 
 
+def test_local_yaml_deep_merges_over_shared_defaults(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "config.yaml").write_text(
+        "\n".join(
+            [
+                "backend:",
+                "  connect_timeout_seconds: 1.5",
+                "  request_timeout_seconds: 3.0",
+                "realtime:",
+                "  attach_timeout_seconds: 5.0",
+                "  shutdown_grace_seconds: 15.0",
+                "  max_text_frame_bytes: 65536",
+                "  max_binary_frame_bytes: 65536",
+                "  max_utterance_bytes: 1048576",
+                "  inbound_queue_capacity: 32",
+                "  outbound_queue_capacity: 32",
+                "  max_connections: 100",
+                "  max_connections_per_principal: 1",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "config.local.yaml").write_text(
+        "\n".join(
+            [
+                "environment: local",
+                "auth:",
+                "  issuer: https://auth.example.test",
+                "  audience: naembii-ai",
+                "  jwks_url: https://auth.example.test/.well-known/jwks.json",
+                "backend:",
+                "  base_url: https://backend.example.test",
+                "  service_credential: local-dev-credential",
+                "agent:",
+                "  model: local-test-model",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    settings = Settings()
+
+    assert settings.environment is AppEnvironment.LOCAL
+    assert settings.agent.model == "local-test-model"
+    # 로컬 파일이 backend 섹션 일부만 채워도 공유 기본값이 유지되어야 합니다.
+    assert settings.backend.connect_timeout_seconds == 1.5
+    assert settings.realtime.max_connections == 100
+
+
+def test_settings_fail_without_local_overrides_when_shared_defaults_incomplete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "config.yaml").write_text(
+        "backend:\n  connect_timeout_seconds: 1.5\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_agent_settings_use_safe_defaults_with_explicit_model() -> None:
+    settings = AgentSettings(model="gemini-live-test-model")
+
+    assert settings.voice_name is None
+    assert settings.language_code == "ko-KR"
+    assert settings.session_resumption_enabled is True
+    assert settings.context_window_compression_enabled is True
+
+
+def test_server_settings_reject_out_of_range_port() -> None:
+    with pytest.raises(ValidationError):
+        ServerSettings(port=0)
+
+
 def test_settings_reject_principal_limit_above_process_limit(
+    isolated_cwd: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_required_environment(monkeypatch)

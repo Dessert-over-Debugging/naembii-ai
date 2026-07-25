@@ -10,7 +10,12 @@ from naembii_ai.modules.cooking_assistant.api.v1.codec import (
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.client_events import (
     SessionAttachEvent,
 )
-from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import ToolCallEvent
+from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import (
+    InputAudioTranscriptEvent,
+    ResponseTranscriptEvent,
+    ToolCallEvent,
+    TranscriptPayload,
+)
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import ClientContext
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.tool_events import (
     CookingStepGoToArguments,
@@ -61,6 +66,34 @@ def test_encode_tool_call_event() -> None:
             "name": "player.seek",
             "arguments": {"position_ms": 90000},
         },
+    }
+
+
+def test_encode_input_audio_transcript_event() -> None:
+    event = InputAudioTranscriptEvent(
+        type="input_audio.transcript",
+        payload=TranscriptPayload(text="다음 단계 알려줘", finished=False),
+    )
+
+    raw_event = json.loads(encode_server_text_event(event))
+
+    assert raw_event == {
+        "type": "input_audio.transcript",
+        "payload": {"text": "다음 단계 알려줘", "finished": False},
+    }
+
+
+def test_encode_response_transcript_event_allows_finished_only_chunk() -> None:
+    event = ResponseTranscriptEvent(
+        type="response.transcript",
+        payload=TranscriptPayload(text="", finished=True),
+    )
+
+    raw_event = json.loads(encode_server_text_event(event))
+
+    assert raw_event == {
+        "type": "response.transcript",
+        "payload": {"text": "", "finished": True},
     }
 
 

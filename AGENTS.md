@@ -180,6 +180,13 @@ product cooking session to completed, cancelled, or expired.
   client command failure.
 - Prefer small vertical slices over broad untested scaffolding. Do not claim a
   dependency, external API, or deployment path works without exercising it.
+- Commit convention: one-line messages in the form
+  `<type>: <english summary> (<한국어 요약>)` with conventional types
+  (feat/fix/docs/test/chore/refactor). Write for readers outside this
+  repository's task board — never reference internal task IDs (T-NNN) in a
+  commit message; task traceability lives in `docs/progress/`. Commits are
+  authored solely under the human contributor's name with no AI co-author
+  trailers.
 - Do not perform AWS deployments, modify production data, or rotate credentials
   without explicit user approval.
 

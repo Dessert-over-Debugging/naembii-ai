@@ -90,6 +90,9 @@ class RealtimeSettings(_ConfigurationModel):
     shutdown_grace_seconds: PositiveFloat
     max_text_frame_bytes: PositiveInt  # 한 번에 받을 텍스트 프레임 최대 크기입니다.
     max_binary_frame_bytes: PositiveInt  # 한 번에 받을 오디오 프레임 최대 크기입니다.
+    # 한 번의 발화(input_audio.started~ended)에 허용하는 누적 오디오 바이트입니다.
+    # 클라이언트 VAD가 종료 신호를 잃어도 무한 발화가 되지 않게 막습니다.
+    max_utterance_bytes: PositiveInt
     inbound_queue_capacity: PositiveInt
     outbound_queue_capacity: PositiveInt
     max_connections: PositiveInt
@@ -103,10 +106,41 @@ class RealtimeSettings(_ConfigurationModel):
         return self
 
 
+class AgentSettings(_ConfigurationModel):
+    """ADK 실시간 에이전트와 Gemini Live 모델 동작을 관리합니다."""
+
+    # Live API를 지원하는 모델만 유효하므로 배포 설정에서 명시적으로 선택합니다.
+    model: NonEmptyString
+    # None이면 Provider 기본 음성을 사용합니다.
+    voice_name: NonEmptyString | None = None
+    language_code: NonEmptyString = "ko-KR"
+    # Provider 연결 갱신 시 대화를 이어가기 위한 세션 재개 기능입니다.
+    session_resumption_enabled: bool = True
+    # 긴 요리 세션에서 컨텍스트 창 초과로 연결이 끊기지 않게 압축합니다.
+    context_window_compression_enabled: bool = True
+    # 에이전트 세션 정리(Provider 연결 종료)를 기다리는 최대 시간입니다.
+    close_timeout_seconds: PositiveFloat = 5.0
+    # 전사 등 에이전트 출력이 소비될 때까지 세션 안에 보관할 최대 개수입니다.
+    live_output_queue_capacity: PositiveInt = 64
+    # Provider로 보내기 전 입력(오디오·활동 신호)을 보관할 최대 개수입니다.
+    # Provider 전송이 멈춘 연결이 프로세스 메모리를 무한정 쓰지 않게 막습니다.
+    live_input_queue_capacity: PositiveInt = 256
+
+
+class ServerSettings(_ConfigurationModel):
+    """프로세스 엔트리포인트가 사용하는 ASGI 서버 바인딩 설정입니다."""
+
+    host: NonEmptyString = "0.0.0.0"
+    port: Annotated[int, Field(ge=1, le=65535)] = 8000
+
+
 class ObservabilitySettings(_ConfigurationModel):
     """로그와 추적처럼 서비스 상태를 확인하는 설정을 관리합니다."""
 
     log_level: LogLevel = LogLevel.INFO
+    # ADK·genai 같은 의존성 로거는 DEBUG/INFO에서 원본 오디오·전사·재개 핸들을
+    # 그대로 출력하므로, 서비스 로그 레벨과 무관하게 별도 상한을 둡니다.
+    dependency_log_level: LogLevel = LogLevel.WARNING
 
 
 class Settings(BaseSettings):
@@ -120,7 +154,9 @@ class Settings(BaseSettings):
         env_prefix="NAEMBII_AI_",
         env_nested_delimiter="__",
         env_ignore_empty=True,
-        yaml_file="config.yaml",
+        # 공유 기본값(config.yaml, 커밋 대상) 위에 로컬 전용 값
+        # (config.local.yaml, gitignore 대상)을 덮어씁니다. 없는 파일은 무시됩니다.
+        yaml_file=("config.yaml", "config.local.yaml"),
         yaml_file_encoding="utf-8",
         extra="forbid",
         frozen=True,
@@ -131,6 +167,8 @@ class Settings(BaseSettings):
     auth: AuthSettings
     backend: BackendSettings
     realtime: RealtimeSettings
+    agent: AgentSettings
+    server: ServerSettings = Field(default_factory=ServerSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
 
     @classmethod
@@ -142,22 +180,34 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """명시적 입력, 환경변수, Secret, YAML 순서로 설정을 병합합니다."""
+        """명시적 입력, 환경변수, Secret, YAML(공유→로컬) 순서로 설정을 병합합니다."""
         del cls, dotenv_settings
         return (
             init_settings,
             env_settings,
             file_secret_settings,
-            YamlConfigSettingsSource(settings_cls),
+            # deep merge라서 로컬 파일이 섹션 일부만 덮어써도 공유 기본값이 유지됩니다.
+            YamlConfigSettingsSource(settings_cls, deep_merge=True),
         )
 
 
+def load_settings() -> Settings:
+    """환경변수·Secret 파일·YAML 소스에서 전체 설정을 읽고 검증합니다.
+
+    필수 필드는 설정 소스가 채우므로 생성자 인자 검사를 여기서만 예외 처리합니다.
+    """
+    return Settings()  # type: ignore[call-arg]
+
+
 __all__ = [
+    "AgentSettings",
     "AppEnvironment",
     "AuthSettings",
     "BackendSettings",
     "LogLevel",
     "ObservabilitySettings",
     "RealtimeSettings",
+    "ServerSettings",
     "Settings",
+    "load_settings",
 ]

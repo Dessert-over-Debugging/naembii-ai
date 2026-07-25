@@ -1,6 +1,9 @@
 """애플리케이션 조합을 통한 요리비서 연결과 상태 엔드포인트를 확인합니다."""
 
+import asyncio
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import NoReturn
 from uuid import UUID
 
 import pytest
@@ -9,6 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from naembii_ai.api.app import CookingAssistantAdapters, create_app
 from naembii_ai.config import (
+    AgentSettings,
     AppEnvironment,
     AuthSettings,
     BackendSettings,
@@ -23,6 +27,7 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
     OVER_CAPACITY_CLOSE_CODE,
 )
 from naembii_ai.modules.cooking_assistant.application.ports import (
+    AgentOutput,
     AgentSessionError,
     SessionBootstrapError,
     TokenVerificationError,
@@ -81,10 +86,31 @@ class StubSessionBootstrap:
 
 
 class StubAgentSession:
-    """에이전트 세션 정리 횟수를 기록합니다."""
+    """에이전트 세션 정리 횟수와 입력 전달을 기록합니다."""
 
     def __init__(self) -> None:
         self.close_calls = 0
+        self.sent_audio: list[bytes] = []
+        self.activity_signals: list[str] = []
+
+    async def outputs(self) -> AsyncIterator[AgentOutput]:
+        # 통합 흐름 테스트에서는 출력을 방출하지 않고 즉시 스트림을 끝냅니다.
+        return
+        yield  # 이 함수가 async generator가 되기 위한 도달 불가 지점입니다.
+
+    def send_audio_chunk(self, data: bytes) -> None:
+        self.sent_audio.append(data)
+
+    def start_user_activity(self) -> None:
+        self.activity_signals.append("start")
+
+    def end_user_activity(self) -> None:
+        self.activity_signals.append("end")
+
+    async def wait_for_failure(self) -> NoReturn:
+        # 통합 흐름 테스트에서는 Provider 실패를 재현하지 않습니다.
+        await asyncio.Event().wait()
+        raise AssertionError("도달할 수 없는 실패 경로입니다.")
 
     async def close(self) -> None:
         self.close_calls += 1
@@ -95,10 +121,17 @@ class StubAgentSessionFactory:
 
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
+        self.principals: list[VerifiedPrincipal] = []
         self.prompt_contexts: list[PromptContext] = []
         self.sessions: list[StubAgentSession] = []
 
-    async def start(self, *, prompt_context: PromptContext) -> StubAgentSession:
+    async def start(
+        self,
+        *,
+        principal: VerifiedPrincipal,
+        prompt_context: PromptContext,
+    ) -> StubAgentSession:
+        self.principals.append(principal)
         self.prompt_contexts.append(prompt_context)
         if self.fail:
             raise AgentSessionError
@@ -110,6 +143,7 @@ class StubAgentSessionFactory:
 def create_settings(
     *,
     attach_timeout_seconds: float = 1.0,
+    shutdown_grace_seconds: float = 1.0,
     max_text_frame_bytes: int = 1024,
     max_binary_frame_bytes: int = 1024,
     max_connections: int = 4,
@@ -131,14 +165,16 @@ def create_settings(
         ),
         realtime=RealtimeSettings(
             attach_timeout_seconds=attach_timeout_seconds,
-            shutdown_grace_seconds=1.0,
+            shutdown_grace_seconds=shutdown_grace_seconds,
             max_text_frame_bytes=max_text_frame_bytes,
             max_binary_frame_bytes=max_binary_frame_bytes,
+            max_utterance_bytes=1024,
             inbound_queue_capacity=2,
             outbound_queue_capacity=2,
             max_connections=max_connections,
             max_connections_per_principal=max_connections_per_principal,
         ),
+        agent=AgentSettings(model="gemini-live-test-model"),
     )
 
 
@@ -343,7 +379,21 @@ def test_binary_frame_exactly_at_limit_is_accepted() -> None:
         assert websocket.receive_json()["type"] == "session.attached"
         assert websocket.receive_json()["type"] == "assistant.ready"
 
+        websocket.send_json(
+            {
+                "type": "input_audio.started",
+                "payload": {
+                    "client_context": {
+                        "current_step_index": 1,
+                        "video_position_ms": 250,
+                        "playback_state": "PAUSED",
+                        "timer": None,
+                    }
+                },
+            }
+        )
         websocket.send_bytes(b"\x00\x01")
+        websocket.send_json({"type": "input_audio.ended", "payload": {}})
         websocket.send_json(assistant_close_event())
         assert websocket.receive_json()["type"] == "assistant.closed"
         with pytest.raises(WebSocketDisconnect) as closed:
@@ -458,7 +508,6 @@ def test_principal_limit_rejects_second_connection_and_releases_slot() -> None:
                 pass
             assert rejected.value.code == OVER_CAPACITY_CLOSE_CODE
 
-            first.send_json({"type": "input_audio.ended", "payload": {}})
             first.send_json(assistant_close_event())
             assert first.receive_json() == {
                 "type": "assistant.closed",
@@ -532,6 +581,54 @@ def test_client_disconnect_releases_slot_and_closes_agent_session() -> None:
     assert isinstance(registry, ConnectionRegistry)
     assert registry.active_count == 0
     assert factory.sessions[0].close_calls == 1
+
+
+def test_shutdown_hooks_run_after_lifespan_and_failures_are_contained() -> None:
+    adapters, _, _, _ = create_adapters()
+    calls: list[str] = []
+
+    async def failing_hook() -> None:
+        calls.append("failing")
+        raise RuntimeError("hook cleanup failed")
+
+    async def closing_hook() -> None:
+        calls.append("closing")
+
+    app = create_app(
+        create_settings(),
+        adapters,
+        shutdown_hooks=(failing_hook, closing_hook),
+    )
+
+    with TestClient(app):
+        assert calls == []
+
+    # 실패한 훅이 뒤따르는 훅 실행을 막지 않아야 합니다.
+    assert calls == ["failing", "closing"]
+
+
+def test_hanging_shutdown_hook_is_cut_off_after_grace_period() -> None:
+    adapters, _, _, _ = create_adapters()
+    calls: list[str] = []
+
+    async def hanging_hook() -> None:
+        calls.append("hanging")
+        await asyncio.Event().wait()
+
+    async def closing_hook() -> None:
+        calls.append("closing")
+
+    app = create_app(
+        create_settings(shutdown_grace_seconds=0.05),
+        adapters,
+        shutdown_hooks=(hanging_hook, closing_hook),
+    )
+
+    with TestClient(app):
+        pass
+
+    # 멈춘 훅이 남은 정리와 프로세스 종료를 막지 않아야 합니다.
+    assert calls == ["hanging", "closing"]
 
 
 def test_health_and_readiness_are_available_with_adapters() -> None:

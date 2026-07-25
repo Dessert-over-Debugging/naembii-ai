@@ -1,0 +1,978 @@
+"""ADK 에이전트 세션 어댑터의 시작·정리·오류 변환을 확인합니다."""
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Literal
+from uuid import UUID
+
+import pytest
+from google.adk.agents import LiveRequestQueue
+from google.adk.agents.run_config import RunConfig
+from google.genai import types
+
+from naembii_ai.config import AgentSettings
+from naembii_ai.modules.cooking_assistant.adapters.adk_agent_session import (
+    AdkAgentSessionFactory,
+    AdkRuntimeBundle,
+)
+from naembii_ai.modules.cooking_assistant.application.ports import (
+    AgentAudioChunk,
+    AgentOutput,
+    AgentSessionCloseError,
+    AgentSessionStartError,
+    AgentSessionStreamError,
+    AgentTranscript,
+    AgentTurnCompleted,
+    AgentTurnInterrupted,
+    AgentTurnStarted,
+)
+from naembii_ai.modules.cooking_assistant.domain import (
+    BootstrapContext,
+    BootstrapSession,
+    ClientCookingContext,
+    IngredientContext,
+    PromptContext,
+    RecipeContext,
+    RecipeStepContext,
+    VerifiedPrincipal,
+)
+
+COOKING_SESSION_ID = "01926abc-1234-7890-abcd-123456789001"
+
+_RunnerBehavior = Literal[
+    "normal",
+    "ignore_close",
+    "fail_on_first_event",
+    "fail_on_trigger",
+    "end_without_close",
+    "end_after_events",
+]
+
+# events_to_emit 안에서 이 지점부터 emit_trigger를 기다리게 하는 표식입니다.
+WAIT_FOR_EMIT_TRIGGER = object()
+
+
+class FakeSessionService:
+    """ADK 세션 생성 인자를 기록하고 필요 시 실패·지연을 재현합니다."""
+
+    def __init__(self, *, fail: bool = False, hang: bool = False) -> None:
+        self.fail = fail
+        self.hang = hang
+        self.entered = asyncio.Event()
+        self.calls: list[dict[str, str]] = []
+
+    async def create_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        session_id: str,
+    ) -> object:
+        self.calls.append({"app_name": app_name, "user_id": user_id, "session_id": session_id})
+        self.entered.set()
+        if self.hang:
+            await asyncio.Event().wait()
+        if self.fail:
+            raise RuntimeError("session storage unavailable")
+        return object()
+
+
+class FakeTranscription:
+    """ADK Transcription과 같은 속성 모양의 전사 조각입니다."""
+
+    def __init__(self, text: str | None, finished: bool | None) -> None:
+        self.text = text
+        self.finished = finished
+
+
+class FakeInlineData:
+    """genai Blob과 같은 속성 모양의 오디오 조각입니다."""
+
+    def __init__(self, mime_type: str | None, data: bytes | None) -> None:
+        self.mime_type = mime_type
+        self.data = data
+
+
+class FakePart:
+    """content.parts 항목과 같은 속성 모양입니다."""
+
+    def __init__(self, inline_data: FakeInlineData | None) -> None:
+        self.inline_data = inline_data
+
+
+class FakeContent:
+    """event.content와 같은 속성 모양입니다."""
+
+    def __init__(self, role: str | None, parts: list[FakePart] | None) -> None:
+        self.role = role
+        self.parts = parts
+
+
+class FakeAdkEvent:
+    """전사·오디오·턴 속성만 있는 최소 run_live 이벤트 모양입니다."""
+
+    def __init__(
+        self,
+        *,
+        input_transcription: FakeTranscription | None = None,
+        output_transcription: FakeTranscription | None = None,
+        content: FakeContent | None = None,
+        turn_complete: bool | None = None,
+        interrupted: bool | None = None,
+    ) -> None:
+        self.input_transcription = input_transcription
+        self.output_transcription = output_transcription
+        self.content = content
+        self.turn_complete = turn_complete
+        self.interrupted = interrupted
+
+
+def audio_event(
+    data: bytes = b"\x01\x02",
+    mime_type: str | None = "audio/pcm;rate=24000",
+) -> FakeAdkEvent:
+    """계약 형식(24kHz PCM)의 모델 오디오 이벤트를 만듭니다."""
+    return FakeAdkEvent(
+        content=FakeContent(role="model", parts=[FakePart(FakeInlineData(mime_type, data))])
+    )
+
+
+class FakeLiveRunner:
+    """live 큐 close 신호에 반응하는 최소 run_live 동작을 재현합니다."""
+
+    def __init__(
+        self,
+        *,
+        behavior: _RunnerBehavior = "normal",
+        close_failure: Exception | None = None,
+        close_hangs: bool = False,
+        events_to_emit: list[object] | None = None,
+        emit_on_trigger: bool = False,
+    ) -> None:
+        self.behavior = behavior
+        self.close_failure = close_failure
+        self.close_hangs = close_hangs
+        self.events_to_emit = events_to_emit or []
+        self.emit_on_trigger = emit_on_trigger
+        self.emit_trigger = asyncio.Event()
+        self.fail_trigger = asyncio.Event()
+        self.run_live_calls: list[dict[str, object]] = []
+        self.close_calls = 0
+
+    def run_live(
+        self,
+        *,
+        user_id: str,
+        session_id: str,
+        live_request_queue: LiveRequestQueue,
+        run_config: RunConfig,
+    ):
+        self.run_live_calls.append(
+            {
+                "user_id": user_id,
+                "session_id": session_id,
+                "run_config": run_config,
+            }
+        )
+        return self._stream(live_request_queue)
+
+    async def _stream(self, live_request_queue: LiveRequestQueue):
+        if self.behavior == "fail_on_first_event":
+            raise RuntimeError("provider connection failed")
+        if self.behavior == "fail_on_trigger":
+            await self.fail_trigger.wait()
+            raise RuntimeError("provider stream dropped")
+        if self.behavior == "end_without_close":
+            return
+        if self.events_to_emit:
+            # 시작 확인(probe) 이후의 전사 도착을 재현할 때는 트리거를 기다립니다.
+            if self.emit_on_trigger:
+                await self.emit_trigger.wait()
+            for prepared_event in self.events_to_emit:
+                if prepared_event is WAIT_FOR_EMIT_TRIGGER:
+                    await self.emit_trigger.wait()
+                    continue
+                yield prepared_event
+        if self.behavior == "end_after_events":
+            return
+        while True:
+            request = await live_request_queue.get()
+            if request.close:
+                if self.behavior == "ignore_close":
+                    await asyncio.Event().wait()
+                return
+            yield object()
+
+    async def close(self) -> None:
+        self.close_calls += 1
+        if self.close_hangs:
+            await asyncio.Event().wait()
+        if self.close_failure is not None:
+            raise self.close_failure
+
+
+class FakeRuntimeBuilder:
+    """조립 인자를 기록하고 고정된 fake 런타임 묶음을 반환합니다."""
+
+    def __init__(
+        self,
+        *,
+        runner: FakeLiveRunner | None = None,
+        session_service: FakeSessionService | None = None,
+        fail: bool = False,
+    ) -> None:
+        self.fail = fail
+        self.runner = runner or FakeLiveRunner()
+        self.session_service = session_service or FakeSessionService()
+        self.instructions: list[str] = []
+        self.settings: list[AgentSettings] = []
+
+    def __call__(self, *, instruction: str, settings: AgentSettings) -> AdkRuntimeBundle:
+        self.instructions.append(instruction)
+        self.settings.append(settings)
+        if self.fail:
+            raise RuntimeError("agent construction failed")
+        return AdkRuntimeBundle(
+            runner=self.runner,
+            session_service=self.session_service,
+        )
+
+
+def create_agent_settings(
+    *,
+    voice_name: str | None = "Aoede",
+    session_resumption_enabled: bool = True,
+    context_window_compression_enabled: bool = True,
+    close_timeout_seconds: float = 1.0,
+    live_output_queue_capacity: int = 8,
+    live_input_queue_capacity: int = 8,
+) -> AgentSettings:
+    return AgentSettings(
+        model="gemini-live-test-model",
+        voice_name=voice_name,
+        session_resumption_enabled=session_resumption_enabled,
+        context_window_compression_enabled=context_window_compression_enabled,
+        close_timeout_seconds=close_timeout_seconds,
+        live_output_queue_capacity=live_output_queue_capacity,
+        live_input_queue_capacity=live_input_queue_capacity,
+    )
+
+
+def create_factory(
+    settings: AgentSettings | None = None,
+    *,
+    runtime_builder: FakeRuntimeBuilder,
+) -> AdkAgentSessionFactory:
+    """공개 오디오 계약 값이 주입된 팩토리를 만듭니다."""
+    return AdkAgentSessionFactory(
+        settings or create_agent_settings(),
+        input_audio_mime_type="audio/pcm;rate=16000",
+        output_audio_sample_rate_hz=24_000,
+        runtime_builder=runtime_builder,
+    )
+
+
+async def collect_outputs(session: object, count: int) -> list[AgentOutput]:
+    """세션 출력 스트림에서 정해진 개수만큼 순서대로 수집합니다."""
+    collected: list[AgentOutput] = []
+    async for output in session.outputs():  # type: ignore[attr-defined]
+        collected.append(output)
+        if len(collected) == count:
+            break
+    return collected
+
+
+def create_prompt_context() -> PromptContext:
+    return PromptContext(
+        bootstrap_context=BootstrapContext(
+            session=BootstrapSession(
+                cooking_session_id=UUID(COOKING_SESSION_ID),
+                recipe_id="recipe-a",
+                status="ACTIVE",
+                started_at=datetime(2026, 7, 24, tzinfo=UTC),
+            ),
+            recipe=RecipeContext(recipe_id="recipe-a", name="김치찌개", summary=None),
+            steps=(RecipeStepContext(step_index=0, instruction="김치를 썹니다."),),
+            ingredients=(IngredientContext(name="김치"),),
+        ),
+        initial_client_context=ClientCookingContext(
+            current_step_index=0,
+            video_position_ms=0,
+            playback_state="PLAYING",
+            timer=None,
+        ),
+    )
+
+
+def create_principal() -> VerifiedPrincipal:
+    return VerifiedPrincipal(user_id="verified-user")
+
+
+async def test_start_creates_isolated_session_with_trusted_identity() -> None:
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+    await session.close()
+
+    assert builder.session_service.calls == [
+        {
+            "app_name": "cooking_assistant",
+            "user_id": "verified-user",
+            "session_id": COOKING_SESSION_ID,
+        }
+    ]
+    run_live_call = builder.runner.run_live_calls[0]
+    assert run_live_call["user_id"] == "verified-user"
+    assert run_live_call["session_id"] == COOKING_SESSION_ID
+
+
+async def test_start_assembles_instruction_from_prompt_context() -> None:
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+    await session.close()
+
+    assert "김치찌개" in builder.instructions[0]
+    assert "1단계: 김치를 썹니다." in builder.instructions[0]
+
+
+async def test_run_config_enforces_contracted_realtime_behavior() -> None:
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+    await session.close()
+
+    run_config = builder.runner.run_live_calls[0]["run_config"]
+    assert isinstance(run_config, RunConfig)
+    assert run_config.response_modalities == [types.Modality.AUDIO]
+    assert run_config.speech_config is not None
+    assert run_config.speech_config.language_code == "ko-KR"
+    voice_config = run_config.speech_config.voice_config
+    assert voice_config is not None
+    assert voice_config.prebuilt_voice_config is not None
+    assert voice_config.prebuilt_voice_config.voice_name == "Aoede"
+    # 계약상 클라이언트 VAD를 사용하므로 Provider 자동 감지는 꺼져야 합니다.
+    assert run_config.realtime_input_config is not None
+    detection = run_config.realtime_input_config.automatic_activity_detection
+    assert detection is not None
+    assert detection.disabled is True
+    assert run_config.session_resumption is not None
+    assert run_config.context_window_compression is not None
+
+
+async def test_run_config_honors_disabled_optional_features() -> None:
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(
+        create_agent_settings(
+            voice_name=None,
+            session_resumption_enabled=False,
+            context_window_compression_enabled=False,
+        ),
+        runtime_builder=builder,
+    )
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+    await session.close()
+
+    run_config = builder.runner.run_live_calls[0]["run_config"]
+    assert isinstance(run_config, RunConfig)
+    assert run_config.speech_config is not None
+    assert run_config.speech_config.voice_config is None
+    assert run_config.session_resumption is None
+    assert run_config.context_window_compression is None
+
+
+async def test_builder_failure_raises_typed_start_error() -> None:
+    builder = FakeRuntimeBuilder(fail=True)
+    factory = create_factory(runtime_builder=builder)
+
+    with pytest.raises(AgentSessionStartError):
+        await factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+
+
+async def test_session_creation_failure_raises_typed_start_error() -> None:
+    builder = FakeRuntimeBuilder(session_service=FakeSessionService(fail=True))
+    factory = create_factory(runtime_builder=builder)
+
+    with pytest.raises(AgentSessionStartError):
+        await factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+
+    assert builder.runner.run_live_calls == []
+    # 시작에 실패한 연결의 Runner 자원은 즉시 정리되어야 합니다.
+    assert builder.runner.close_calls == 1
+
+
+async def test_cancelled_start_during_session_creation_cleans_runner() -> None:
+    service = FakeSessionService(hang=True)
+    builder = FakeRuntimeBuilder(session_service=service)
+    factory = create_factory(runtime_builder=builder)
+
+    start_task = asyncio.create_task(
+        factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+    )
+    await asyncio.wait_for(service.entered.wait(), timeout=1.0)
+    start_task.cancel()
+    await asyncio.gather(start_task, return_exceptions=True)
+
+    # 취소로 중단된 시작 경로도 이미 만든 Runner를 정리해야 합니다.
+    assert builder.runner.close_calls == 1
+
+
+async def test_immediate_stream_failure_is_promoted_to_start_error() -> None:
+    builder = FakeRuntimeBuilder(runner=FakeLiveRunner(behavior="fail_on_first_event"))
+    factory = create_factory(runtime_builder=builder)
+
+    with pytest.raises(AgentSessionStartError):
+        await factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+
+    assert builder.runner.close_calls == 1
+
+
+async def test_close_finishes_stream_and_closes_runner_once() -> None:
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    await session.close()
+    await session.close()
+
+    assert builder.runner.close_calls == 1
+
+
+async def test_close_cancels_stream_that_ignores_close_signal() -> None:
+    builder = FakeRuntimeBuilder(runner=FakeLiveRunner(behavior="ignore_close"))
+    factory = create_factory(
+        create_agent_settings(close_timeout_seconds=0.05),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    await session.close()
+
+    assert builder.runner.close_calls == 1
+
+
+async def test_stream_failure_after_start_raises_from_wait_for_failure() -> None:
+    runner = FakeLiveRunner(behavior="fail_on_trigger")
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    runner.fail_trigger.set()
+    with pytest.raises(AgentSessionStreamError):
+        await asyncio.wait_for(session.wait_for_failure(), timeout=1.0)
+
+    await session.close()
+    assert runner.close_calls == 1
+
+
+async def test_unexpected_stream_end_is_reported_as_failure() -> None:
+    runner = FakeLiveRunner(behavior="end_without_close")
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        # 시작 승격 확인 구간을 지나 정상 시작된 뒤 끝나는 경우를 재현하기 어렵기
+        # 때문에, 즉시 끝나는 스트림은 시작 실패로 승격되는 것을 확인합니다.
+        create_agent_settings(),
+        runtime_builder=builder,
+    )
+
+    with pytest.raises(AgentSessionStartError):
+        await factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+
+    assert runner.close_calls == 1
+
+
+async def test_cancelled_close_caller_still_completes_cleanup() -> None:
+    runner = FakeLiveRunner(behavior="ignore_close")
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        create_agent_settings(close_timeout_seconds=0.05),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    close_caller = asyncio.create_task(session.close())
+    await asyncio.sleep(0)
+    close_caller.cancel()
+    await asyncio.gather(close_caller, return_exceptions=True)
+
+    # 호출자가 취소돼도 독립 정리 작업은 끝까지 진행되어야 합니다.
+    await asyncio.wait_for(session.close(), timeout=1.0)
+    assert runner.close_calls == 1
+
+
+async def test_input_and_output_transcriptions_stream_in_arrival_order() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(input_transcription=FakeTranscription("다음 단계", False)),
+            FakeAdkEvent(),  # 전사 없는 이벤트는 무시됩니다.
+            FakeAdkEvent(output_transcription=FakeTranscription("다음은 두부입니다.", True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    collected = await collect_outputs(session, 2)
+
+    assert collected[0] == AgentTranscript(source="user", text="다음 단계", finished=False)
+    assert collected[1] == AgentTranscript(
+        source="assistant", text="다음은 두부입니다.", finished=True
+    )
+    await session.close()
+
+
+async def test_finished_only_transcription_is_forwarded_with_empty_text() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(output_transcription=FakeTranscription(None, True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    collected = await collect_outputs(session, 1)
+
+    assert collected == [AgentTranscript(source="assistant", text="", finished=True)]
+    await session.close()
+
+
+async def test_transcript_overflow_without_consumer_fails_session() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(input_transcription=FakeTranscription(f"조각 {index}", False))
+            for index in range(3)
+        ],
+        emit_on_trigger=True,
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        create_agent_settings(live_output_queue_capacity=1),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    # 시작이 끝난 뒤 전사가 몰려오는데 소비자가 없으면
+    # 무한 버퍼링 대신 실패로 종료해야 합니다.
+    runner.emit_trigger.set()
+    with pytest.raises(AgentSessionStreamError):
+        await asyncio.wait_for(session.wait_for_failure(), timeout=1.0)
+
+    await session.close()
+
+
+async def test_hanging_runner_close_raises_typed_close_error() -> None:
+    runner = FakeLiveRunner(close_hangs=True)
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        create_agent_settings(close_timeout_seconds=0.05),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    # 멈춘 Runner 정리가 연결 정리 경로를 무한정 붙잡으면 안 됩니다.
+    with pytest.raises(AgentSessionCloseError):
+        await asyncio.wait_for(session.close(), timeout=1.0)
+
+
+class _CancelDuringProbeFactory(AdkAgentSessionFactory):
+    """소유권 이전 직전(시작 승격 확인 중)의 취소를 결정적으로 재현합니다."""
+
+    async def _probe_startup_failure(self, session: object) -> None:
+        del session
+        raise asyncio.CancelledError
+
+
+async def test_cancelled_probe_before_ownership_transfer_cleans_up() -> None:
+    runner = FakeLiveRunner()
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = _CancelDuringProbeFactory(
+        create_agent_settings(),
+        input_audio_mime_type="audio/pcm;rate=16000",
+        output_audio_sample_rate_hz=24_000,
+        runtime_builder=builder,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+
+    # 수명주기에 세션이 넘어가기 전의 취소는 팩토리가 자원을 회수해야 합니다.
+    assert runner.close_calls == 1
+
+
+async def test_runner_close_failure_raises_typed_close_error() -> None:
+    builder = FakeRuntimeBuilder(
+        runner=FakeLiveRunner(close_failure=RuntimeError("runner cleanup failed"))
+    )
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    with pytest.raises(AgentSessionCloseError):
+        await session.close()
+
+
+async def test_audio_turn_emits_started_chunks_and_completed_in_order() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            audio_event(data=b"\x01\x01"),
+            FakeAdkEvent(output_transcription=FakeTranscription("네,", False)),
+            audio_event(data=b"\x02\x02"),
+            FakeAdkEvent(turn_complete=True),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    collected = await collect_outputs(session, 5)
+
+    assert collected == [
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x01\x01"),
+        AgentTranscript(source="assistant", text="네,", finished=False),
+        AgentAudioChunk(data=b"\x02\x02"),
+        AgentTurnCompleted(),
+    ]
+    await session.close()
+
+
+async def test_turn_complete_without_any_output_is_ignored() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(turn_complete=True),  # 출력 없는 빈 턴
+            FakeAdkEvent(input_transcription=FakeTranscription("안녕", False)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    collected = await collect_outputs(session, 1)
+
+    # 빈 턴 완료는 공개 신호를 만들지 않고 다음 출력만 전달됩니다.
+    assert collected == [AgentTranscript(source="user", text="안녕", finished=False)]
+    await session.close()
+
+
+async def test_interrupted_turn_suppresses_stale_flush_until_new_audio() -> None:
+    # ADK 2.5.0 실제 순서: 중단 이벤트 → 취소된 턴의 전사 flush → 반복 중단
+    # 신호 → 잔여 완료 신호. 클라이언트 발화 신호 타이밍과 무관하게 스트림
+    # 순서만으로 새 턴의 첫 오디오가 억제를 풀어야 합니다.
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            audio_event(data=b"\x01\x01"),
+            FakeAdkEvent(interrupted=True),
+            FakeAdkEvent(output_transcription=FakeTranscription("취소된 응답", True)),
+            FakeAdkEvent(interrupted=True),  # flush 뒤 반복 중단 신호
+            FakeAdkEvent(turn_complete=True),
+            FakeAdkEvent(input_transcription=FakeTranscription("새 질문", False)),
+            audio_event(data=b"\x03\x03"),
+            FakeAdkEvent(output_transcription=FakeTranscription("새 응답", False)),
+            FakeAdkEvent(turn_complete=True),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    # end_user_activity 호출 없이도(늦게 도착한 중단 레이스 재현) 새 턴이 열립니다.
+    collected = await collect_outputs(session, 8)
+    assert collected == [
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x01\x01"),
+        AgentTurnInterrupted(),
+        AgentTranscript(source="user", text="새 질문", finished=False),
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x03\x03"),
+        AgentTranscript(source="assistant", text="새 응답", finished=False),
+        AgentTurnCompleted(),
+    ]
+    await session.close()
+
+
+async def test_interrupted_event_discards_audio_carried_with_it() -> None:
+    interrupted_with_audio = audio_event(data=b"\x09\x09")
+    interrupted_with_audio.interrupted = True
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            audio_event(data=b"\x01\x01"),
+            interrupted_with_audio,
+            audio_event(data=b"\x02\x02"),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    # 중단 이벤트에 실려 온 취소된 오디오(\x09)는 전달되지 않고,
+    # 다음 이벤트의 새 오디오는 새 턴으로 즉시 전달됩니다.
+    collected = await collect_outputs(session, 5)
+    assert collected == [
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x01\x01"),
+        AgentTurnInterrupted(),
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x02\x02"),
+    ]
+    await session.close()
+
+
+async def test_close_stays_bounded_with_full_queue_and_dead_consumer() -> None:
+    # 큐가 가득 찬 채 소비자가 없고 스트림이 close 신호까지 무시하는 최악
+    # 경로에서도, close()는 시간제한 안에 끝나야 합니다.
+    runner = FakeLiveRunner(
+        behavior="ignore_close",
+        events_to_emit=[
+            FakeAdkEvent(input_transcription=FakeTranscription("가", False)),
+        ],
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        create_agent_settings(close_timeout_seconds=0.05, live_output_queue_capacity=1),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    await asyncio.wait_for(session.close(), timeout=1.0)
+    assert builder.runner.close_calls == 1
+
+
+async def test_stream_end_signal_survives_exactly_full_output_queue() -> None:
+    runner = FakeLiveRunner(
+        behavior="end_after_events",
+        events_to_emit=[
+            FakeAdkEvent(input_transcription=FakeTranscription("마지막 조각", False)),
+        ],
+        emit_on_trigger=True,
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        create_agent_settings(live_output_queue_capacity=1),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    # 출력 1개가 용량 1짜리 큐를 가득 채운 채 스트림이 끝나도,
+    # 종료 신호가 유실되지 않고 outputs()가 정상 종료되어야 합니다.
+    runner.emit_trigger.set()
+    collected: list[AgentOutput] = []
+
+    async def consume_until_end() -> None:
+        async for output in session.outputs():
+            collected.append(output)
+
+    await asyncio.wait_for(consume_until_end(), timeout=1.0)
+
+    assert collected == [AgentTranscript(source="user", text="마지막 조각", finished=False)]
+    await session.close()
+
+
+async def test_incompatible_provider_audio_format_fails_session() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[audio_event(mime_type="audio/pcm;rate=16000")],
+        emit_on_trigger=True,
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    # 계약(24kHz PCM) 밖 형식은 그대로 전달하지 않고 세션 실패로 끝냅니다.
+    runner.emit_trigger.set()
+    with pytest.raises(AgentSessionStreamError):
+        await asyncio.wait_for(session.wait_for_failure(), timeout=1.0)
+
+    await session.close()
+
+
+async def test_accumulated_final_transcript_after_deltas_is_emptied() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(output_transcription=FakeTranscription("다음은", False)),
+            FakeAdkEvent(output_transcription=FakeTranscription(" 두부입니다.", False)),
+            # ADK가 finished에 누적 전문을 다시 실어 보내는 패턴
+            FakeAdkEvent(output_transcription=FakeTranscription("다음은 두부입니다.", True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    collected = await collect_outputs(session, 3)
+
+    # 델타를 이미 보낸 뒤의 최종 전문은 빈 완료 신호로 바뀌어 중복을 막습니다.
+    assert collected == [
+        AgentTranscript(source="assistant", text="다음은", finished=False),
+        AgentTranscript(source="assistant", text=" 두부입니다.", finished=False),
+        AgentTranscript(source="assistant", text="", finished=True),
+    ]
+    await session.close()
+
+
+async def test_single_shot_final_transcript_keeps_its_text() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            # Gemini 3.x live처럼 델타 없이 최종본 한 번만 오는 패턴
+            FakeAdkEvent(input_transcription=FakeTranscription("다음 단계 알려줘", True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    collected = await collect_outputs(session, 1)
+
+    assert collected == [AgentTranscript(source="user", text="다음 단계 알려줘", finished=True)]
+    await session.close()
+
+
+async def test_send_audio_chunk_forwards_contracted_blob_to_live_queue() -> None:
+    runner = FakeLiveRunner(behavior="fail_on_trigger")  # 입력을 소비하지 않고 대기
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    session.start_user_activity()
+    session.send_audio_chunk(b"\x0a\x0b")
+    session.end_user_activity()
+
+    queue = session._live_request_queue
+    start_request = queue._queue.get_nowait()
+    audio_request = queue._queue.get_nowait()
+    end_request = queue._queue.get_nowait()
+    assert start_request.activity_start is not None
+    assert audio_request.blob is not None
+    assert audio_request.blob.data == b"\x0a\x0b"
+    assert audio_request.blob.mime_type == "audio/pcm;rate=16000"
+    assert end_request.activity_end is not None
+
+    await session.close()
+
+
+async def test_input_queue_overflow_fails_session_instead_of_growing() -> None:
+    runner = FakeLiveRunner(behavior="fail_on_trigger")  # 입력을 소비하지 않고 대기
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        create_agent_settings(live_input_queue_capacity=2),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+
+    for _ in range(3):
+        session.send_audio_chunk(b"\x00\x01")
+
+    # Provider가 입력을 소비하지 못하면 무한 버퍼링 대신 실패로 끝나야 합니다.
+    with pytest.raises(AgentSessionStreamError):
+        await asyncio.wait_for(session.wait_for_failure(), timeout=1.0)
+
+    await session.close()
+
+
+async def test_input_sends_after_close_are_ignored() -> None:
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+    )
+    await session.close()
+
+    # 종료 후 도착한 입력은 조용히 무시되고 실패로 기록되지 않습니다.
+    session.send_audio_chunk(b"\x00\x01")
+    session.start_user_activity()
+    session.end_user_activity()
+
+    assert session.startup_failure() is None
