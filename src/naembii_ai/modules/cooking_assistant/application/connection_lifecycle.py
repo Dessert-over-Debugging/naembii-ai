@@ -213,6 +213,9 @@ class _ConnectionFlow:
     slot: ConnectionSlot | None = None
     agent_session: AgentSession | None = None
     output_pump: "asyncio.Task[None] | None" = None
+    # 업스트림 준비를 기다리는 동안 시작한 소켓 수신입니다. 준비가 먼저 끝나면
+    # 이미 읽은 프레임을 잃지 않도록 READY 루프의 첫 수신으로 넘깁니다.
+    pending_receive: "asyncio.Task[ClientTextEvent | ClientAudioChunk] | None" = None
     runtime: SessionRuntime | None = None
     accepted: bool = False
     should_close_connection: bool = True
@@ -224,6 +227,14 @@ class _ConnectionFlow:
     # 클라이언트 VAD 발화 경계(started~ended) 상태와 누적 오디오 크기입니다.
     user_speaking: bool = False
     utterance_bytes: int = 0
+
+    # 아직 close 이벤트를 보내지 않은 응답 interaction입니다. 출력 펌프가 갱신하고
+    # 발화 시작 처리가 읽어, 어떤 대기 출력을 무효화할지 판단합니다.
+    open_interaction_id: UUID | None = None
+    # 대기 출력을 무효화한 interaction입니다. 무효화 이후 Provider 완료 신호가
+    # 뒤늦게 소비되어도 close 이벤트만 따로 나가지 않게 막습니다(시작 이벤트를
+    # 이미 버렸으므로 계약 순서가 깨집니다).
+    invalidated_interaction_id: UUID | None = None
 
     async def execute(self) -> None:
         """단계 실행에서 발생한 종료 결정을 매핑한 뒤 항상 정리합니다."""
@@ -464,8 +475,13 @@ class _ConnectionFlow:
         principal: VerifiedPrincipal,
         prompt_context: PromptContext,
     ) -> None:
-        """외부 세션 시작 전에 연결 상태를 관측 가능하게 전이합니다."""
-        self.state = ConnectionState.UPSTREAM_CONNECTING
+        """업스트림 준비를 기다리는 동안에도 클라이언트 종료 요청을 관측합니다.
+
+        업스트림 연결은 몇 초가 걸릴 수 있고, 계약상 `assistant.close`는 어느
+        상태에서든 받아들여야 하므로 시작 작업과 소켓 수신을 함께 기다립니다.
+        준비 완료 전에는 종료 요청 외의 이벤트를 허용하지 않습니다.
+        """
+        self.state = ConnectionState.UPSTREAM_CONNECTING  # 음성 비서 전송 가능 !
         self._log(
             logging.INFO,
             state=self.state,
@@ -473,19 +489,87 @@ class _ConnectionFlow:
             user_id_hash=self.user_id_hash,
             error_code=_NO_ERROR,
         )
-        try:
-            # 어댑터가 AgentSessionError 계층으로 변환한 예상 실패만 여기서 처리합니다.
-            # 그 외 예외는 execute의 _UNEXPECTED_LIFECYCLE_FAILURE 경로로 전파됩니다.
-            self.agent_session = await self.agent_session_factory.start(
+        runtime = self.runtime
+        assert runtime is not None
+        start_task = asyncio.create_task(
+            self.agent_session_factory.start(
                 principal=principal,
                 prompt_context=prompt_context,
+            ),
+            name="cooking-assistant-agent-start",
+        )
+        # 소켓 수신은 취소하지 않고 넘겨줍니다. 이미 읽은 프레임을 잃지 않도록,
+        # 시작이 먼저 끝나면 이 작업 그대로 READY 루프의 첫 수신이 됩니다.
+        receive_task = asyncio.create_task(
+            self.connection.receive(),
+            name="cooking-assistant-socket-receive",
+        )
+        failure_task = asyncio.create_task(
+            runtime.wait_for_failure(),
+            name="cooking-assistant-runtime-failure",
+        )
+        try:
+            await asyncio.wait(
+                {start_task, receive_task, failure_task},
+                return_when=asyncio.FIRST_COMPLETED,
             )
-        except AgentSessionError:
+        finally:
+            # 팩토리는 취소되어도 이미 만든 Provider 자원을 스스로 정리합니다.
+            if not start_task.done():
+                start_task.cancel()
+            failure_task.cancel()
+            await asyncio.gather(start_task, failure_task, return_exceptions=True)
+            if receive_task.done() or start_task.cancelled():
+                # 결과를 쓰지 못하는 수신은 남겨두지 않고 여기서 정리합니다.
+                receive_task.cancel()
+                await asyncio.gather(receive_task, return_exceptions=True)
+            else:
+                # close 전송 -> 수신을 기다리지만, 취소로 close 이벤트 버림
+                # <-> _receive() 다시 호출 -> 서로 서로를 기다리는 상황
+                # pending_receive를 남겨, _serve_ready_events()에서 받을 수 있도록
+                self.pending_receive = receive_task
+
+        # 시작이 끝났다면 정리 경로가 반드시 닫도록 소유권을 먼저 넘깁니다.
+        if not start_task.cancelled() and start_task.exception() is None:
+            self.agent_session = start_task.result()
+
+        if receive_task.done() and not receive_task.cancelled():
+            # 정상종료 한 경우
+            receive_error = receive_task.exception()
+            if receive_error is not None:
+                # 대기 중 발생한 연결 해제는 그대로 전파합니다.
+                raise receive_error
+            pending_event = receive_task.result()
+            if isinstance(pending_event, AssistantCloseEvent):
+                raise _CloseConnection(
+                    close_code=NORMAL_CLOSE_CODE,
+                    error_code=None,
+                    log_level=logging.INFO,
+                    closed_reason=pending_event.payload.reason,
+                )
+            # 준비 완료를 알리기 전에는 오디오·발화 신호를 받지 않습니다.
+            raise _CloseConnection(
+                close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
+                error_code=_PROTOCOL_VIOLATION,
+                log_level=logging.WARNING,
+            )
+
+        if not failure_task.cancelled():
+            runtime_failure = failure_task.exception()
+            if runtime_failure is not None:
+                raise runtime_failure
+
+        if self.agent_session is None:
+            # 어댑터가 AgentSessionError 계층으로 변환한 예상 실패만 여기서 처리합니다.
+            # 그 외 예외는 execute의 _UNEXPECTED_LIFECYCLE_FAILURE 경로로 전파됩니다.
+            start_error = None if start_task.cancelled() else start_task.exception()
+            if start_error is not None and not isinstance(start_error, AgentSessionError):
+                raise start_error
             raise _CloseConnection(
                 close_code=INTERNAL_ERROR_CLOSE_CODE,
                 error_code=_AGENT_SESSION_START_FAILED,
                 log_level=logging.ERROR,
-            ) from None
+            )
 
     async def _send_assistant_ready(self) -> None:
         """준비 상태 로그가 클라이언트 이벤트보다 먼저 남도록 순서를 유지합니다."""
@@ -536,7 +620,7 @@ class _ConnectionFlow:
                     log_level=logging.WARNING,
                 )
             if isinstance(event, InputAudioStartedEvent):
-                self._begin_utterance(agent_session, event)
+                self._begin_utterance(runtime, agent_session, event)
             elif isinstance(event, InputAudioEndedEvent):
                 self._end_utterance(agent_session)
             elif isinstance(event, ClientAudioChunk):
@@ -553,6 +637,7 @@ class _ConnectionFlow:
 
     def _begin_utterance(
         self,
+        runtime: SessionRuntime,
         agent_session: AgentSession,
         event: InputAudioStartedEvent,
     ) -> None:
@@ -565,7 +650,38 @@ class _ConnectionFlow:
                 error_code=_PROTOCOL_VIOLATION,
                 log_level=logging.WARNING,
             )
-        # 계약: 발화 시작마다 클라이언트 소유 진행 상태를 검증·갱신합니다.
+        # 명세: 발화 시작은 기존 응답 중단을 함께 뜻하므로, 아직 나가지 않은
+        # 그 응답의 출력을 무효화합니다.
+        #
+        # 아직 start_user_activity를 호출하지
+        # 않았으니 이번 발화가 만들 새 응답의 출력이 큐에 있을 수는 없습니다.
+        #
+        # 오디오는 항상 버립니다(클라이언트도 이 신호를 보내기 전에 재생과
+        # 버퍼를 정리하므로 재생되지 않습니다).
+        #
+        # 응답 이벤트는 아직 끝나지 않은
+        # interaction의 것만 버려, 이미 정상 완료된 턴의 종단 이벤트는 지킵니다.
+        # (이벤트가 섞이지 않도록)
+
+        # 전체 꺼냈다가 삭제해야하는 것만 삭제하고 넣기
+        runtime.discard_pending_output(invalidated_interaction_id=self.open_interaction_id)
+        if self.open_interaction_id is not None:
+            """
+            응답 A 시작
+            → response.started(A), audio(A)가 송신 큐에 쌓임
+
+            사용자 끼어들기
+            → 송신 큐에서 A 출력 삭제
+            → invalidated_interaction_id = A
+
+            (통신 네트워크 지연)
+
+            조금 뒤 Provider의 AgentTurnCompleted(A) 도착
+            → A는 이미 무효화된 응답인지 확인
+            → audio.ended(A), completed(A) 전송하지 않음
+            """
+            self.invalidated_interaction_id = self.open_interaction_id
+        # 명세: 발화 시작마다 클라이언트 소유 진행 상태를 검증·갱신합니다.
         self.current_client_context = self._translate_client_context(event.payload.client_context)
         self.user_speaking = True
         self.utterance_bytes = 0
@@ -626,22 +742,24 @@ class _ConnectionFlow:
         async for output in agent_session.outputs():
             if isinstance(output, AgentTurnStarted):
                 if interaction_id is None:
-                    interaction_id = uuid4()  # 아이디 없으면 발급
+                    interaction_id = self._open_interaction()  # 아이디 없으면 발급
                     await runtime.send_event(
                         ResponseStartedEvent(
                             type="response.started",
                             payload=InteractionPayload(interaction_id=interaction_id),
-                        )
+                        ),
+                        interaction_id=interaction_id,
                     )
             elif isinstance(output, AgentAudioChunk):
                 # 방어: 시작 신호 없이 온 오디오도 공개 순서를 지켜 턴을 엽니다.
                 if interaction_id is None:
-                    interaction_id = uuid4()
+                    interaction_id = self._open_interaction()
                     await runtime.send_event(
                         ResponseStartedEvent(
                             type="response.started",
                             payload=InteractionPayload(interaction_id=interaction_id),
-                        )
+                        ),
+                        interaction_id=interaction_id,
                     )
                 if not audio_started:
                     audio_started = True
@@ -649,7 +767,8 @@ class _ConnectionFlow:
                         ResponseAudioStartedEvent(
                             type="response.audio.started",
                             payload=InteractionPayload(interaction_id=interaction_id),
-                        )
+                        ),
+                        interaction_id=interaction_id,
                     )
                 # Provider 조각이 공개 프레임 상한보다 크면 나눠서 보냅니다.
                 frame_limit = self.settings.max_binary_frame_bytes  # 세팅에서 바꿀 수 있음
@@ -659,29 +778,63 @@ class _ConnectionFlow:
                         AssistantAudioChunk(data=data[offset : offset + frame_limit])
                     )
             elif isinstance(output, AgentTranscript):
-                await runtime.send_event(self._translate_transcript(output))
+                # 어시스턴트 전사는 진행 중인 응답에 속하므로 같은 태그를 답니다.
+                # 사용자 발화 전사는 응답과 무관하므로 태그하지 않습니다.
+                await runtime.send_event(
+                    self._translate_transcript(output),
+                    interaction_id=interaction_id if output.source == "assistant" else None,
+                )
             elif isinstance(output, AgentTurnInterrupted):
-                # 중단된 interaction에는 audio.ended·completed를 보내지 않습니다.
-                # 사용자가 에이전트 말 끊는 상황임
+                # 중단된 interaction에는 audio.ended·completed를 보내지 않고,
+                # 아직 나가지 않은 이 턴의 출력(오디오와 응답 이벤트)도
+                # 무효화합니다(계약 Barge-in). 펌프가 유일한 생산자이고 도착
+                # 순서대로 처리하므로, 이 시점의 대기 출력은 모두 중단된 턴의
+                # 것입니다. 이미 나간 response.started는 되돌릴 수 없습니다.
+                runtime.discard_pending_output(invalidated_interaction_id=interaction_id)
+                self.open_interaction_id = None
+                self.invalidated_interaction_id = None
                 interaction_id = None
                 audio_started = False
             elif isinstance(output, AgentTurnCompleted):
+                # Provider가 완료한 턴은 더 이상 중단 대상이 아니므로, 종단
+                # 이벤트를 큐에 넣기 전에 "진행 중" 표시를 내립니다. 이 사이에
+                # 발화가 시작돼도 완료된 턴의 종단 이벤트는 지켜집니다.
+                self.open_interaction_id = None
+                if interaction_id is not None and interaction_id == self.invalidated_interaction_id:
+                    # 이전 대화 삭제 -> gemini 응답 종료 이벤트 -> 이 종료 이벤트를 보내지 않음
+
+                    # 완료 신호가 무효화보다 늦게 소비된 경우입니다. 시작 이벤트를
+                    # 이미 버렸으므로 이 턴은 중단된 것으로 마감합니다.
+                    interaction_id = None
+                self.invalidated_interaction_id = None
                 if interaction_id is not None:
                     if audio_started:
                         await runtime.send_event(
                             ResponseAudioEndedEvent(
                                 type="response.audio.ended",
                                 payload=InteractionPayload(interaction_id=interaction_id),
-                            )
+                            ),
+                            interaction_id=interaction_id,
                         )
                     await runtime.send_event(
                         ResponseCompletedEvent(
                             type="response.completed",
                             payload=InteractionPayload(interaction_id=interaction_id),
-                        )
+                        ),
+                        interaction_id=interaction_id,
                     )
                 interaction_id = None
                 audio_started = False
+
+    def _open_interaction(self) -> UUID:
+        """새 응답 interaction을 발급하고 진행 중 표시를 남깁니다.
+
+        표시는 이벤트를 큐에 넣기 전에 세워야, 그 사이에 도착한 발화 시작이
+        이 응답의 대기 출력을 무효화할 수 있습니다.
+        """
+        interaction_id = uuid4()
+        self.open_interaction_id = interaction_id
+        return interaction_id
 
     @staticmethod
     def _translate_transcript(transcript: AgentTranscript) -> ServerTextEvent:
@@ -725,6 +878,12 @@ class _ConnectionFlow:
         )
 
         try:
+            if self.pending_receive is not None:
+                # READY 루프까지 가지 못한 수신 작업도 반드시 회수합니다.
+                self.pending_receive.cancel()
+                await asyncio.gather(self.pending_receive, return_exceptions=True)
+                self.pending_receive = None
+
             if self.agent_session is not None:
                 try:
                     await self.agent_session.close()
@@ -813,10 +972,12 @@ class _ConnectionFlow:
 
         # 클라이언트의 다음 이벤트, writer 실패, Provider 스트림 중단 중
         # 먼저 도착하는 것을 수명주기에 전달합니다.
-        receive_task = asyncio.create_task(
+        # 준비 대기 중 시작한 수신이 남아 있으면 그것부터 이어받습니다.
+        receive_task = self.pending_receive or asyncio.create_task(
             self.connection.receive(),
             name="cooking-assistant-socket-receive",
         )
+        self.pending_receive = None
         # runtime 실패  , agent_session 실패
         failure_tasks: list[asyncio.Task[NoReturn]] = [
             asyncio.create_task(

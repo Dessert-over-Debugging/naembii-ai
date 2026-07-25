@@ -55,9 +55,6 @@ class _OutputStreamEnd:
 
 _OUTPUT_STREAM_END = _OutputStreamEnd()
 
-# 시작 직후 발생하는 ADK/Provider 오류를 발견하려고 이벤트 루프에서 실행권을 세 번 양보
-_STARTUP_FAILURE_PROBE_ITERATIONS = 3
-
 
 def _parse_pcm_sample_rate(mime_type: str) -> int | None:
     """`audio/pcm;rate=24000` 형태에서 샘플레이트를 읽고, PCM이 아니면 None입니다."""
@@ -79,11 +76,23 @@ class _BoundedLiveRequestQueue(LiveRequestQueue):
     호출부(세션)가 이를 세션 실패로 변환합니다.
 
     입력 큐가 가득 찬 상태에도 종료 신호를 넣을 수 있도록 처리
+
+    첫 읽기 시점도 함께 알립니다. ADK는 live 연결이 열린 뒤에야 이 큐를
+    읽는 송신 루프를 시작하므로, 첫 `get()`은 업스트림이 입력을 받을 준비가
+    되었다는 어댑터 안에서 관측 가능한 유일한 신호입니다.
     """
 
     def __init__(self, *, maxsize: int) -> None:
         super().__init__()
         self._queue: asyncio.Queue[LiveRequest] = asyncio.Queue(maxsize=maxsize)
+        self.consumer_started = asyncio.Event()
+
+    async def get(self) -> LiveRequest:
+        # 값을 기다리기 전에 신호를 세워, 입력이 아직 없어도 준비를 알립니다.
+        self.consumer_started.set()
+        # ADK는 gemini 연결 성공을 반환하지 않음
+        # -> 따라서 get이 성공한 경우 : 받을 준비가 되었다 -> Ready 이벤트 반환
+        return await super().get()
 
     def close(self) -> None:
         # 종료 신호가 가득 찬 큐에 막히지 않도록 남은 입력을 버리고 닫습니다.
@@ -204,6 +213,7 @@ class AdkAgentSession:
         runner: AdkLiveRunner,
         live_request_queue: LiveRequestQueue,
         event_stream: AsyncIterator[object],
+        upstream_ready: asyncio.Event,
         close_timeout_seconds: float,
         live_output_queue_capacity: int,
         input_audio_mime_type: str,
@@ -211,6 +221,8 @@ class AdkAgentSession:
     ) -> None:
         self._runner = runner
         self._live_request_queue = live_request_queue
+        # 런타임이 입력 큐를 읽기 시작했음을 알리는 신호입니다(업스트림 준비).
+        self._upstream_ready = upstream_ready
         self._close_timeout_seconds = close_timeout_seconds
         self._input_audio_mime_type = input_audio_mime_type
         self._output_audio_sample_rate_hz = output_audio_sample_rate_hz
@@ -249,6 +261,43 @@ class AdkAgentSession:
         if self._failure.done():
             return self._failure.result()
         return None
+
+    async def wait_until_upstream_ready(self, timeout_seconds: float) -> None:
+        """런타임이 입력을 읽기 시작할 때까지 기다리고 실패는 시작 실패로 올립니다.
+
+        ADK는 live 연결을 연 뒤에야 입력 큐를 읽는 송신 루프에 들어가므로,
+        이 대기는 "업스트림이 입력을 받을 준비가 됐다"는 뜻입니다. Provider의
+        setupComplete 수신 자체는 ADK가 노출하지 않아 관측할 수 없습니다.
+        시간제한을 두어, 응답 없는 업스트림이 연결을 매달아두지 못하게 합니다.
+        """
+        ready_task = asyncio.create_task(
+            self._upstream_ready.wait(),
+            # 오디오를 큐에 넣어도 ADK가 읽을 수 있다 !
+            name="cooking-assistant-agent-upstream-ready",
+        )
+        # 대기 중 기록된 스트림 실패도 함께 관측합니다(shield는 wait_for_failure가 담당).
+        failure_task = asyncio.create_task(
+            self.wait_for_failure(),
+            name="cooking-assistant-agent-start-failure",
+        )
+
+        # 둘 중에 먼저 성공하는 조건, 그게 아니라면 10초 이후 세션 실패로 반환
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                done, _ = await asyncio.wait(
+                    {ready_task, failure_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+        except TimeoutError:
+            raise AgentSessionStartError("agent session upstream did not become ready") from None
+        finally:
+            for task in (ready_task, failure_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(ready_task, failure_task, return_exceptions=True)
+
+        if failure_task in done:
+            raise AgentSessionStartError("agent session start failed") from failure_task.exception()
 
     async def outputs(self) -> AsyncIterator[AgentOutput]:
         """스트림이 끝날 때까지 출력 조각을 도착 순서대로 내보냅니다."""
@@ -579,14 +628,16 @@ class AdkAgentSessionFactory:
             runner=bundle.runner,
             live_request_queue=live_request_queue,
             event_stream=event_stream,
+            upstream_ready=live_request_queue.consumer_started,
             close_timeout_seconds=self._settings.close_timeout_seconds,
             live_output_queue_capacity=self._settings.live_output_queue_capacity,
             input_audio_mime_type=self._input_audio_mime_type,
             output_audio_sample_rate_hz=self._output_audio_sample_rate_hz,
         )
         try:
-            # 시작하기 전에, 잘못된 모델명이나 설정 오류 발견하면 즉시 실패 처리하기 위함
-            await self._probe_startup_failure(session)
+            # 업스트림이 입력을 받을 준비를 마칠 때까지 기다립니다. 잘못된 모델명이나
+            # 설정 오류처럼 연결 단계에서 드러나는 실패도 여기서 시작 실패가 됩니다.
+            await self._await_upstream_ready(session)
         except (asyncio.CancelledError, AgentSessionStartError):
             # start가 반환되기 전에는 수명주기가 세션을 모르는 상태이므로,
             # 소유권 이전 전의 취소·승격 실패 정리는 팩토리가 책임집니다.
@@ -595,33 +646,14 @@ class AdkAgentSessionFactory:
             raise
         return session
 
-    async def _probe_startup_failure(self, session: AdkAgentSession) -> None:
-        """잘못된 실행 설정처럼 즉시 드러나는 스트림 실패를 시작 실패로 승격합니다.
+    async def _await_upstream_ready(self, session: AdkAgentSession) -> None:
+        """assistant.ready를 보내기 전에 업스트림 준비와 초기 실패를 확인합니다.
 
-        이후의 실패는 wait_for_failure가 수명주기에 전달합니다.
-        목표 : assistant.ready를 보내기 직전에 초기 실패를 처리하기 위함
+        ADK는 live 연결이 열린 뒤에 입력 큐를 읽기 시작하므로, 첫 읽기 신호가
+        오면 업스트림이 사용자 오디오를 받을 수 있는 상태입니다. 이후의 실패는
+        wait_for_failure가 수명주기에 전달합니다.
         """
-        for _ in range(_STARTUP_FAILURE_PROBE_ITERATIONS):  # 설정에서 3번의 기회
-            await asyncio.sleep(0)
-
-        """
-        Factory Task
-        └─ sleep(0)로 실행권 양보
-
-        _event_task
-        ├─ async for 시작
-        ├─ run_live 초기 코드 실행
-        ├─ 모델 설정 확인
-        └─ 잘못된 모델명으로 즉시 실패
-        └─ _failure에 오류 저장
-
-        Factory Task 재개
-        └─ startup_failure 확인
-        └─ AgentSessionStartError 발생
-        """
-        startup_failure = session.startup_failure()  # event_task에서 발생한 실패를 가져옴
-        if startup_failure is not None:
-            raise AgentSessionStartError("agent session start failed") from startup_failure
+        await session.wait_until_upstream_ready(self._settings.upstream_ready_timeout_seconds)
 
     async def _close_runner_after_start_failure(self, runner: AdkLiveRunner) -> None:
         try:

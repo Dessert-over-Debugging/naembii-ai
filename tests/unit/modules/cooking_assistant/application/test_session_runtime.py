@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable
 from typing import NoReturn
+from uuid import uuid4
 
 import pytest
 
@@ -83,6 +84,22 @@ def create_runtime(
         outbound_queue_capacity=outbound_capacity,
         shutdown_grace_seconds=1.0,
     )
+
+
+def signal_on_blocking_put(runtime: SessionRuntime) -> asyncio.Event:
+    """출력 큐에 대기 삽입(writer 종료 신호)이 일어나면 알리는 event를 답니다.
+
+    폴링 대신 관찰하려는 삽입 자체에 신호를 걸어 순서를 확정합니다.
+    """
+    queued = asyncio.Event()
+    original_put = runtime._outbound.put
+
+    async def instrumented_put(item: object) -> None:
+        await original_put(item)  # type: ignore[arg-type]
+        queued.set()
+
+    runtime._outbound.put = instrumented_put  # type: ignore[assignment, method-assign]
+    return queued
 
 
 def attached_event() -> SessionAttachedEvent:
@@ -231,6 +248,100 @@ async def test_writer_failure_surfaces_through_awaitable() -> None:
 
     assert isinstance(raised.value.cause, RuntimeError)
     await runtime.close(flush=False)
+
+
+async def test_discard_pending_output_drops_audio_and_keeps_event_order() -> None:
+    send_gate = asyncio.Event()
+    connection = StubConnection(send_gate=send_gate)
+    runtime = create_runtime(connection, outbound_capacity=8)
+    first = attached_event()
+    second = ready_event()
+
+    # writer가 첫 항목을 붙잡고 있는 동안 오디오와 이벤트가 큐에 쌓입니다.
+    await runtime.send_event(first)
+    await connection.send_started.wait()
+    await runtime.send_audio(AssistantAudioChunk(data=b"\x01"))
+    await runtime.send_event(second)
+    await runtime.send_audio(AssistantAudioChunk(data=b"\x02"))
+
+    assert runtime.discard_pending_output() == 2
+
+    send_gate.set()
+    await runtime.close(flush=True)
+
+    # 오디오만 사라지고 텍스트 이벤트는 원래 순서를 유지해야 합니다.
+    assert connection.sent == [first, second]
+
+
+async def test_discard_pending_output_drops_only_the_tagged_interaction() -> None:
+    send_gate = asyncio.Event()
+    connection = StubConnection(send_gate=send_gate)
+    runtime = create_runtime(connection, outbound_capacity=8)
+    invalidated = uuid4()
+    other = uuid4()
+    first = attached_event()
+    dropped = ready_event()
+    kept_other_interaction = attached_event()
+    kept_untagged = ready_event()
+
+    await runtime.send_event(first)
+    await connection.send_started.wait()
+    await runtime.send_event(dropped, interaction_id=invalidated)
+    await runtime.send_event(kept_other_interaction, interaction_id=other)
+    await runtime.send_event(kept_untagged)
+
+    discarded = runtime.discard_pending_output(invalidated_interaction_id=invalidated)
+
+    send_gate.set()
+    await runtime.close(flush=True)
+
+    # 태그가 일치하는 이벤트만 사라지고, 다른 응답·태그 없는 이벤트는 남습니다.
+    assert discarded == 1
+    assert connection.sent == [first, kept_other_interaction, kept_untagged]
+
+
+async def test_discard_pending_output_keeps_queued_writer_stop_signal() -> None:
+    send_gate = asyncio.Event()
+    connection = StubConnection(send_gate=send_gate)
+    runtime = create_runtime(connection, outbound_capacity=8)
+    first = attached_event()
+
+    await runtime.send_event(first)
+    await connection.send_started.wait()
+    await runtime.send_audio(AssistantAudioChunk(data=b"\x01"))
+    # 종료 신호가 실제로 큐에 들어간 뒤에만 폐기를 실행해야 이 회귀를 잡습니다.
+    stop_queued = signal_on_blocking_put(runtime)
+    close_task = asyncio.create_task(runtime.close(flush=True))
+    await asyncio.wait_for(stop_queued.wait(), timeout=1.0)
+
+    assert runtime.discard_pending_output() == 1
+
+    send_gate.set()
+    # 종료 신호가 폐기에 휩쓸렸다면 flush 종료가 제한 시간을 넘겨 실패합니다.
+    await asyncio.wait_for(close_task, timeout=1.0)
+
+    assert connection.sent == [first]
+
+
+async def test_discard_pending_output_is_safe_after_recorded_failure() -> None:
+    connection = StubConnection(fail_send=True)
+    runtime = create_runtime(connection, outbound_capacity=8)
+
+    await runtime.send_event(attached_event())
+    with pytest.raises(RuntimeWriterError):
+        await runtime.wait_for_failure()
+
+    # 실패가 기록된 뒤의 폐기도 예외 없이 남은 항목만 비웁니다.
+    assert runtime.discard_pending_output() == 0
+    await runtime.close(flush=False)
+
+
+async def test_discard_pending_output_returns_zero_without_queued_items() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+
+    assert runtime.discard_pending_output() == 0
+    await runtime.close(flush=True)
 
 
 async def test_inbound_put_waits_for_capacity_and_preserves_items() -> None:

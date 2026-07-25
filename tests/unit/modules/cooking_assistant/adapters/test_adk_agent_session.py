@@ -44,6 +44,9 @@ _RunnerBehavior = Literal[
     "ignore_close",
     "fail_on_first_event",
     "fail_on_trigger",
+    "fail_before_reading_input",
+    "read_input_on_trigger",
+    "never_read_input",
     "end_without_close",
     "end_after_events",
 ]
@@ -138,7 +141,11 @@ def audio_event(
 
 
 class FakeLiveRunner:
-    """live 큐 close 신호에 반응하는 최소 run_live 동작을 재현합니다."""
+    """live 큐 close 신호에 반응하는 최소 run_live 동작을 재현합니다.
+
+    실제 ADK는 Provider live 연결이 열린 뒤에 입력 큐를 읽는 송신 루프를
+    시작하므로, 이 fake도 이벤트를 내보내기 전에 입력 소비를 시작합니다.
+    """
 
     def __init__(
         self,
@@ -156,6 +163,10 @@ class FakeLiveRunner:
         self.emit_on_trigger = emit_on_trigger
         self.emit_trigger = asyncio.Event()
         self.fail_trigger = asyncio.Event()
+        self.read_trigger = asyncio.Event()
+        # run_live 스트림 소비가 시작됐다는 신호입니다(테스트 동기화용).
+        self.stream_entered = asyncio.Event()
+        self.received_requests: list[object] = []
         self.run_live_calls: list[dict[str, object]] = []
         self.close_calls = 0
 
@@ -177,31 +188,71 @@ class FakeLiveRunner:
         return self._stream(live_request_queue)
 
     async def _stream(self, live_request_queue: LiveRequestQueue):
+        self.stream_entered.set()
+        # 연결 성립 전에 끝나는 실패들은 입력 큐를 아예 읽지 않습니다.
         if self.behavior == "fail_on_first_event":
             raise RuntimeError("provider connection failed")
-        if self.behavior == "fail_on_trigger":
-            await self.fail_trigger.wait()
-            raise RuntimeError("provider stream dropped")
         if self.behavior == "end_without_close":
             return
-        if self.events_to_emit:
-            # 시작 확인(probe) 이후의 전사 도착을 재현할 때는 트리거를 기다립니다.
-            if self.emit_on_trigger:
-                await self.emit_trigger.wait()
-            for prepared_event in self.events_to_emit:
-                if prepared_event is WAIT_FOR_EMIT_TRIGGER:
+        if self.behavior == "fail_before_reading_input":
+            await self.fail_trigger.wait()
+            raise RuntimeError("provider connection failed")
+        if self.behavior == "never_read_input":
+            await asyncio.Event().wait()
+        if self.behavior == "read_input_on_trigger":
+            await self.read_trigger.wait()
+
+        if self.behavior == "fail_on_trigger":
+            # 연결 직후 입력을 읽기 시작했다가 그대로 멈춘 런타임을 재현합니다.
+            await self._begin_reading_then_stall(live_request_queue)
+            await self.fail_trigger.wait()
+            raise RuntimeError("provider stream dropped")
+
+        close_requested = asyncio.Event()
+        input_task = asyncio.create_task(
+            self._consume_input(live_request_queue, close_requested),
+            name="fake-runner-input",
+        )
+        try:
+            if self.events_to_emit:
+                # 시작 확인 이후의 전사 도착을 재현할 때는 트리거를 기다립니다.
+                if self.emit_on_trigger:
                     await self.emit_trigger.wait()
-                    continue
-                yield prepared_event
-        if self.behavior == "end_after_events":
-            return
+                for prepared_event in self.events_to_emit:
+                    if prepared_event is WAIT_FOR_EMIT_TRIGGER:
+                        await self.emit_trigger.wait()
+                        continue
+                    yield prepared_event
+            if self.behavior == "end_after_events":
+                return
+            await close_requested.wait()
+            if self.behavior == "ignore_close":
+                await asyncio.Event().wait()
+        finally:
+            input_task.cancel()
+            await asyncio.gather(input_task, return_exceptions=True)
+
+    async def _consume_input(
+        self,
+        live_request_queue: LiveRequestQueue,
+        close_requested: asyncio.Event,
+    ) -> None:
+        """ADK 송신 루프처럼 입력을 읽고 close 신호를 표시합니다."""
         while True:
             request = await live_request_queue.get()
+            self.received_requests.append(request)
             if request.close:
-                if self.behavior == "ignore_close":
-                    await asyncio.Event().wait()
+                close_requested.set()
                 return
-            yield object()
+
+    async def _begin_reading_then_stall(self, live_request_queue: LiveRequestQueue) -> None:
+        """읽기를 시작해 준비 신호만 남기고, 이후 입력은 소비하지 않습니다."""
+        reader = asyncio.create_task(live_request_queue.get(), name="fake-runner-stalled-read")
+        ready: asyncio.Event = live_request_queue.consumer_started  # type: ignore[attr-defined]
+        await asyncio.wait_for(ready.wait(), timeout=1.0)
+        # 빈 큐에서 대기 중인 읽기를 취소해도 항목은 소비되지 않습니다.
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
 
     async def close(self) -> None:
         self.close_calls += 1
@@ -246,6 +297,7 @@ def create_agent_settings(
     close_timeout_seconds: float = 1.0,
     live_output_queue_capacity: int = 8,
     live_input_queue_capacity: int = 8,
+    upstream_ready_timeout_seconds: float = 1.0,
 ) -> AgentSettings:
     return AgentSettings(
         model="gemini-live-test-model",
@@ -255,6 +307,7 @@ def create_agent_settings(
         close_timeout_seconds=close_timeout_seconds,
         live_output_queue_capacity=live_output_queue_capacity,
         live_input_queue_capacity=live_input_queue_capacity,
+        upstream_ready_timeout_seconds=upstream_ready_timeout_seconds,
     )
 
 
@@ -455,6 +508,72 @@ async def test_immediate_stream_failure_is_promoted_to_start_error() -> None:
     assert builder.runner.close_calls == 1
 
 
+async def test_start_waits_until_runtime_begins_reading_input() -> None:
+    # assistant.ready는 업스트림이 사용자 오디오를 받을 수 있게 된 뒤에 나가야
+    # 하므로, 런타임이 입력 큐를 읽기 시작할 때까지 start가 끝나지 않습니다.
+    runner = FakeLiveRunner(behavior="read_input_on_trigger")
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+
+    start_task = asyncio.create_task(
+        factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+    )
+    # 스트림 소비까지 진행됐지만 아직 입력을 읽지 않은 지점에서 확인합니다.
+    await asyncio.wait_for(runner.stream_entered.wait(), timeout=1.0)
+    assert start_task.done() is False
+
+    runner.read_trigger.set()
+    session = await asyncio.wait_for(start_task, timeout=1.0)
+
+    await session.close()
+
+
+async def test_start_times_out_when_runtime_never_reads_input() -> None:
+    runner = FakeLiveRunner(behavior="never_read_input")
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        # 멈춘 스트림은 취소로 회수되므로 정리 제한도 함께 짧게 둡니다.
+        create_agent_settings(close_timeout_seconds=0.05, upstream_ready_timeout_seconds=0.05),
+        runtime_builder=builder,
+    )
+
+    with pytest.raises(AgentSessionStartError):
+        await asyncio.wait_for(
+            factory.start(
+                principal=create_principal(),
+                prompt_context=create_prompt_context(),
+            ),
+            timeout=1.0,
+        )
+
+    # 준비되지 않은 업스트림의 자원도 시작 실패 경로에서 정리되어야 합니다.
+    assert runner.close_calls == 1
+
+
+async def test_failure_while_waiting_for_readiness_is_promoted_to_start_error() -> None:
+    runner = FakeLiveRunner(behavior="fail_before_reading_input")
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+
+    start_task = asyncio.create_task(
+        factory.start(
+            principal=create_principal(),
+            prompt_context=create_prompt_context(),
+        )
+    )
+    # 준비 대기에 들어간 뒤에 실패가 도착하는 순서를 명시적으로 만듭니다.
+    await asyncio.wait_for(runner.stream_entered.wait(), timeout=1.0)
+    runner.fail_trigger.set()
+
+    with pytest.raises(AgentSessionStartError):
+        await asyncio.wait_for(start_task, timeout=1.0)
+
+    assert runner.close_calls == 1
+
+
 async def test_close_finishes_stream_and_closes_runner_once() -> None:
     builder = FakeRuntimeBuilder()
     factory = create_factory(runtime_builder=builder)
@@ -631,9 +750,9 @@ async def test_hanging_runner_close_raises_typed_close_error() -> None:
 
 
 class _CancelDuringProbeFactory(AdkAgentSessionFactory):
-    """소유권 이전 직전(시작 승격 확인 중)의 취소를 결정적으로 재현합니다."""
+    """소유권 이전 직전(업스트림 준비 확인 중)의 취소를 결정적으로 재현합니다."""
 
-    async def _probe_startup_failure(self, session: object) -> None:
+    async def _await_upstream_ready(self, session: object) -> None:
         del session
         raise asyncio.CancelledError
 

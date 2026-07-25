@@ -7,6 +7,7 @@ from typing import NoReturn
 from uuid import UUID
 
 import pytest
+from starlette.websockets import WebSocketDisconnect
 
 from naembii_ai.config import RealtimeSettings
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
@@ -52,6 +53,9 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
 from naembii_ai.modules.cooking_assistant.application.registry import (
     ConnectionRegistry,
 )
+from naembii_ai.modules.cooking_assistant.application.session_runtime import (
+    SessionRuntime,
+)
 from naembii_ai.modules.cooking_assistant.domain import (
     BootstrapContext,
     BootstrapSession,
@@ -71,10 +75,20 @@ class StubConnection:
         events: list[ClientTextEvent | ClientAudioChunk],
         *,
         blocked_event_type: str | None = None,
+        fail_send_event_type: str | None = None,
     ) -> None:
         self._events = events
         self._events_available = asyncio.Event()
         self._blocked_event_type = blocked_event_type
+        self._fail_send_event_type = fail_send_event_type
+        # 설정하면 다음 수신에서 이 예외를 던져 소켓 실패를 재현합니다.
+        self.fail_receive_with: Exception | None = None
+        self.receive_failed = asyncio.Event()
+        # 설정하면 프레임을 꺼낸 뒤 반환 직전에 멈춰, 취소 시 프레임이
+        # 사라지는 조건(수신 작업 인계가 필요한 이유)을 재현합니다.
+        self.hold_after_pop: asyncio.Event | None = None
+        self.frame_popped = asyncio.Event()
+        self.receive_calls = 0
         self.release_send = asyncio.Event()
         self.send_started = asyncio.Event()
         self.ready = asyncio.Event()
@@ -99,12 +113,22 @@ class StubConnection:
         self._events_available.set()
 
     async def receive(self) -> ClientTextEvent | ClientAudioChunk:
+        self.receive_calls += 1
         while not self._events:
             await self._events_available.wait()
             self._events_available.clear()
-        return self._events.pop(0)
+        if self.fail_receive_with is not None:
+            self.receive_failed.set()
+            raise self.fail_receive_with
+        event = self._events.pop(0)
+        if self.hold_after_pop is not None:
+            self.frame_popped.set()
+            await self.hold_after_pop.wait()
+        return event
 
     async def send_event(self, event: ServerTextEvent) -> None:
+        if event.type == self._fail_send_event_type:
+            raise RuntimeError("stub send failure")
         if event.type == self._blocked_event_type:
             self.send_started.set()
             await self.release_send.wait()
@@ -177,19 +201,29 @@ class StubAgentSession:
         # 수명주기가 전달한 사용자 오디오와 발화 경계 신호의 기록입니다.
         self.sent_audio: list[bytes] = []
         self.activity_signals: list[str] = []
+        self.activity_started = asyncio.Event()
+        # 출력 펌프가 시작됐다는 신호입니다(수명주기가 READY 루프에 들어간 시점).
+        self.outputs_started = asyncio.Event()
 
     async def outputs(self) -> AsyncIterator[AgentOutput]:
+        self.outputs_started.set()
         while True:
             item = await self.output_feed.get()
-            if item is None:
-                return
-            yield item
+            try:
+                if item is None:
+                    return
+                yield item
+            finally:
+                # 소비가 끝난 뒤에 완료 처리해, 테스트가 join()으로 펌프 처리
+                # 완료 시점을 sleep 없이 기다릴 수 있게 합니다.
+                self.output_feed.task_done()
 
     def send_audio_chunk(self, data: bytes) -> None:
         self.sent_audio.append(data)
 
     def start_user_activity(self) -> None:
         self.activity_signals.append("start")
+        self.activity_started.set()
 
     def end_user_activity(self) -> None:
         self.activity_signals.append("end")
@@ -234,6 +268,7 @@ class StubAgentSessionFactory:
         self.principals: list[VerifiedPrincipal] = []
         self.prompt_contexts: list[PromptContext] = []
         self.sessions: list[StubAgentSession] = []
+        self.session_created = asyncio.Event()
 
     async def start(
         self,
@@ -252,6 +287,48 @@ class StubAgentSessionFactory:
             final_audio_on_close=self.final_audio_on_close,
         )
         self.sessions.append(session)
+        self.session_created.set()
+        return session
+
+
+class BlockingAgentSessionFactory(StubAgentSessionFactory):
+    """업스트림 준비가 늦어 시작이 몇 초 걸리는 상황을 재현합니다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.start_entered = asyncio.Event()
+        self.release_start = asyncio.Event()
+
+    async def start(
+        self,
+        *,
+        principal: VerifiedPrincipal,
+        prompt_context: PromptContext,
+    ) -> StubAgentSession:
+        self.start_entered.set()
+        await self.release_start.wait()
+        return await super().start(principal=principal, prompt_context=prompt_context)
+
+
+class DisconnectDuringStartFactory(StubAgentSessionFactory):
+    """시작이 성공하는 순간 소켓이 끊긴 경계를 결정적으로 재현합니다."""
+
+    def __init__(self, connection: "StubConnection") -> None:
+        super().__init__()
+        self._connection = connection
+
+    async def start(
+        self,
+        *,
+        principal: VerifiedPrincipal,
+        prompt_context: PromptContext,
+    ) -> StubAgentSession:
+        session = await super().start(principal=principal, prompt_context=prompt_context)
+        # 시작을 반환하기 전에 소켓 실패를 확정시켜, 두 작업이 같은 대기에서
+        # 함께 완료된 상태로 수명주기가 재개되게 합니다.
+        self._connection.fail_receive_with = WebSocketDisconnect(code=1001)
+        self._connection.push_event(create_utterance_ended_event())
+        await asyncio.wait_for(self._connection.receive_failed.wait(), timeout=1.0)
         return session
 
 
@@ -517,7 +594,7 @@ async def test_outbound_overflow_aborts_connection_with_internal_error() -> None
         payload=AssistantClosePayload(reason="user_closed"),
     )
     connection = StubConnection(
-        [create_attach_event(), close_event],
+        [create_attach_event()],
         blocked_event_type="session.attached",
     )
     handler = create_handler(
@@ -527,7 +604,13 @@ async def test_outbound_overflow_aborts_connection_with_internal_error() -> None
         outbound_queue_capacity=1,
     )
 
-    await handler(connection)
+    handler_task = asyncio.create_task(handler(connection))
+    # assistant.ready가 하나뿐인 자리를 차지한 뒤(=출력 펌프 시작) 종료를 요청해,
+    # 정리 경로의 assistant.closed가 큐 한도를 넘게 만듭니다.
+    await asyncio.wait_for(factory.session_created.wait(), timeout=1.0)
+    await asyncio.wait_for(factory.sessions[0].outputs_started.wait(), timeout=1.0)
+    connection.push_event(close_event)
+    await asyncio.wait_for(handler_task, timeout=1.0)
 
     assert connection.send_started.is_set() is True
     assert connection.sent_events == []
@@ -561,6 +644,131 @@ async def test_cancellation_propagates_after_agent_and_slot_cleanup() -> None:
     assert registry.active_count == 0
 
 
+async def start_connection_waiting_for_upstream() -> tuple[
+    StubConnection,
+    BlockingAgentSessionFactory,
+    ConnectionRegistry,
+    asyncio.Task[None],
+]:
+    """업스트림 준비를 기다리는 중(UPSTREAM_CONNECTING) 상태를 만듭니다."""
+    registry = ConnectionRegistry(max_connections=2, max_connections_per_principal=1)
+    factory = BlockingAgentSessionFactory()
+    connection = StubConnection([create_attach_event()])
+    handler = create_handler(
+        bootstrap=StubBootstrap(),
+        factory=factory,
+        registry=registry,
+        outbound_queue_capacity=8,
+    )
+    handler_task = asyncio.create_task(handler(connection))
+    await asyncio.wait_for(factory.start_entered.wait(), timeout=1.0)
+    return connection, factory, registry, handler_task
+
+
+async def test_close_while_waiting_for_upstream_uses_normal_close_path() -> None:
+    # 계약: assistant.close는 어느 상태에서든 받아들여 같은 정리 경로를 씁니다.
+    connection, factory, registry, handler_task = await start_connection_waiting_for_upstream()
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert [event.type for event in connection.sent_events][-1] == "assistant.closed"
+    assert connection.close_codes == [1000]
+    # 준비 중이던 시작 작업은 취소되어 세션 소유권이 남지 않아야 합니다.
+    assert factory.sessions == []
+    assert registry.active_count == 0
+
+
+async def test_client_audio_before_ready_is_protocol_violation() -> None:
+    # ready 이전에는 오디오 프레임을 받지 않습니다.
+    connection, factory, registry, handler_task = await start_connection_waiting_for_upstream()
+
+    connection.push_event(ClientAudioChunk(data=b"\x01\x02"))
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert connection.close_codes == [AUTH_OR_PROTOCOL_CLOSE_CODE]
+    assert factory.sessions == []
+    assert registry.active_count == 0
+
+
+async def test_frame_read_during_upstream_wait_is_handed_to_the_ready_loop() -> None:
+    # 준비 대기 중 시작된 수신이 이미 프레임을 꺼낸 상태에서 준비가 끝나면,
+    # 그 수신을 취소하면 프레임이 사라집니다. 같은 수신을 READY 루프가
+    # 이어받아야 한다는 회귀 방지 테스트입니다.
+    connection, factory, registry, handler_task = await start_connection_waiting_for_upstream()
+    hold = asyncio.Event()
+    connection.hold_after_pop = hold
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    # 수신이 프레임을 꺼내고 반환 직전에 멈춘 상태를 만듭니다.
+    await asyncio.wait_for(connection.frame_popped.wait(), timeout=1.0)
+    factory.release_start.set()
+    # ready까지 갔다는 것은 시작이 race를 이겼고 수신이 인계되었다는 뜻입니다.
+    await asyncio.wait_for(connection.ready.wait(), timeout=1.0)
+
+    hold.set()
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    # 꺼내둔 종료 요청이 유실되지 않고 정상 종료 경로로 처리되어야 합니다.
+    assert [event.type for event in connection.sent_events][-1] == "assistant.closed"
+    assert connection.close_codes == [1000]
+    # 소켓 수신은 attach용과 준비 대기용 두 번만 시작됩니다. 인계 대신 취소 후
+    # 재수신을 하면 세 번이 되고, 꺼내둔 프레임도 잃습니다.
+    assert connection.receive_calls == 2
+    assert registry.active_count == 0
+
+
+async def test_runtime_failure_while_waiting_for_upstream_closes_with_internal_error() -> None:
+    # 준비 대기 중 writer가 죽으면(느린/끊긴 소켓) 그 실패도 즉시 관측해야 합니다.
+    registry = ConnectionRegistry(max_connections=2, max_connections_per_principal=1)
+    factory = BlockingAgentSessionFactory()
+    connection = StubConnection(
+        [create_attach_event()],
+        fail_send_event_type="session.attached",
+    )
+    handler = create_handler(
+        bootstrap=StubBootstrap(),
+        factory=factory,
+        registry=registry,
+        outbound_queue_capacity=8,
+    )
+
+    await asyncio.wait_for(handler(connection), timeout=1.0)
+
+    assert connection.close_codes == [INTERNAL_ERROR_CLOSE_CODE]
+    assert factory.sessions == []
+    assert registry.active_count == 0
+
+
+async def test_disconnect_during_successful_start_still_closes_the_session() -> None:
+    # 시작 성공과 소켓 실패가 같은 대기에서 함께 확정되는 경계입니다. 세션
+    # 소유권을 먼저 넘긴 뒤 실패를 전파해야 Provider 자원이 새지 않습니다.
+    registry = ConnectionRegistry(max_connections=2, max_connections_per_principal=1)
+    connection = StubConnection([create_attach_event()])
+    factory = DisconnectDuringStartFactory(connection)
+    handler = create_handler(
+        bootstrap=StubBootstrap(),
+        factory=factory,
+        registry=registry,
+        outbound_queue_capacity=8,
+    )
+
+    await asyncio.wait_for(handler(connection), timeout=1.0)
+
+    assert factory.sessions[0].close_calls == 1
+    assert registry.active_count == 0
+
+
 def create_utterance_started_event(step_index: int = 2) -> InputAudioStartedEvent:
     """발화 시작 이벤트를 최신 client_context와 함께 만듭니다."""
     return InputAudioStartedEvent(
@@ -586,12 +794,13 @@ async def start_ready_connection(
     max_binary_frame_bytes: int = 1024,
     max_utterance_bytes: int = 1024,
     factory: StubAgentSessionFactory | None = None,
+    blocked_event_type: str | None = None,
 ) -> tuple[StubConnection, StubAgentSessionFactory, ConnectionRegistry, asyncio.Task[None]]:
     """READY 상태까지 진입한 연결과 관련 객체를 준비합니다."""
     registry = ConnectionRegistry(max_connections=2, max_connections_per_principal=1)
     bootstrap = StubBootstrap()
     factory = factory or StubAgentSessionFactory()
-    connection = StubConnection([create_attach_event()])
+    connection = StubConnection([create_attach_event()], blocked_event_type=blocked_event_type)
     handler = create_handler(
         bootstrap=bootstrap,
         factory=factory,
@@ -698,9 +907,15 @@ async def test_utterance_start_updates_current_client_context() -> None:
         connection=StubConnection([]),
     )
     session = StubAgentSession()
+    runtime = SessionRuntime(
+        connection=StubConnection([]),
+        inbound_queue_capacity=2,
+        outbound_queue_capacity=2,
+        shutdown_grace_seconds=1.0,
+    )
     flow.utterance_bytes = 17  # 직전 발화의 누적치가 초기화되는지 확인용
 
-    flow._begin_utterance(session, create_utterance_started_event(step_index=3))
+    flow._begin_utterance(runtime, session, create_utterance_started_event(step_index=3))
 
     assert flow.current_client_context is not None
     assert flow.current_client_context.current_step_index == 3
@@ -709,6 +924,7 @@ async def test_utterance_start_updates_current_client_context() -> None:
     assert flow.user_speaking is True
     assert flow.utterance_bytes == 0
     assert session.activity_signals == ["start"]
+    await runtime.close(flush=False)
 
 
 async def test_final_close_audio_precedes_assistant_closed() -> None:
@@ -822,6 +1038,288 @@ async def test_interrupted_turn_omits_terminal_events_and_new_turn_gets_new_id()
     assert len(ended_events) == 1
     assert completed_events[0].payload.interaction_id == started_events[1].payload.interaction_id
     assert started_events[0].payload.interaction_id != started_events[1].payload.interaction_id
+
+
+def audio_frames_of(connection: StubConnection) -> list[bytes]:
+    """전송 기록에서 실제로 클라이언트에 나간 오디오만 추립니다."""
+    return [item.data for item in connection.sent_stream if isinstance(item, AssistantAudioChunk)]
+
+
+async def fill_outbound_with_open_turn_audio(
+    connection: StubConnection,
+    session: StubAgentSession,
+    *,
+    chunks: tuple[bytes, ...],
+) -> None:
+    """writer를 audio.started에서 멈춰 세운 뒤 응답 오디오를 큐에 쌓습니다."""
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentAudioChunk(data=chunks[0]))
+    await asyncio.wait_for(connection.send_started.wait(), timeout=1.0)
+    for chunk in chunks[1:]:
+        await session.output_feed.put(AgentAudioChunk(data=chunk))
+
+
+async def test_interrupted_turn_discards_its_queued_audio() -> None:
+    # 계약: 중단된 interaction의 대기 중인 오디오는 폐기합니다. 느린 writer를
+    # 재현해 폐기가 실제로 일어나는지(전송된 프레임으로) 확인합니다.
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.audio.started",
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await fill_outbound_with_open_turn_audio(
+        connection,
+        session,
+        chunks=(b"\x01", b"\x02"),
+    )
+    await session.output_feed.put(AgentTurnInterrupted())
+    # 중단 처리(폐기)까지 끝난 뒤에 writer를 풀어줍니다.
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+    connection.release_send.set()
+
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentAudioChunk(data=b"\x03"))
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    # 중단된 턴의 오디오는 한 프레임도 나가지 않고, 새 턴만 전달됩니다.
+    assert audio_frames_of(connection) == [b"\x03"]
+    event_types = [event.type for event in connection.sent_events]
+    assert event_types.count("response.audio.started") == 2
+    assert event_types.count("response.audio.ended") == 1
+    assert event_types.count("response.completed") == 1
+
+
+async def test_utterance_start_discards_queued_audio_of_open_turn() -> None:
+    # 계약 시퀀스: input_audio.started 시점에 대기 중인 응답 오디오를 폐기합니다.
+    # 클라이언트도 이 신호 전에 재생과 버퍼를 정리하므로 재생될 수 없는 오디오입니다.
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.audio.started",
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await fill_outbound_with_open_turn_audio(
+        connection,
+        session,
+        chunks=(b"\x01", b"\x02"),
+    )
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+
+    connection.push_event(create_utterance_started_event())
+    # 발화 시작 처리(폐기 포함)가 끝난 뒤에 writer를 풀어줍니다.
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+    connection.release_send.set()
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert audio_frames_of(connection) == []
+    assert session.activity_signals == ["start"]
+
+
+async def test_interrupted_turn_discards_its_queued_response_events() -> None:
+    # 계약: 중단은 그 interaction의 "대기 중인 출력"을 무효화합니다. 아직 나가지
+    # 않은 response.audio.started가 뒤늦게 도착하면 클라이언트가 끊었던 음성을
+    # 다시 재생하게 되므로, 오디오와 함께 버려야 합니다.
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.started",
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await session.output_feed.put(AgentTurnStarted())
+    await asyncio.wait_for(connection.send_started.wait(), timeout=1.0)
+    await session.output_feed.put(AgentAudioChunk(data=b"\x01"))
+    await session.output_feed.put(AgentTurnInterrupted())
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+    connection.release_send.set()
+
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentAudioChunk(data=b"\x02"))
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    started_events = [event for event in connection.sent_events if event.type == "response.started"]
+    audio_started_events = [
+        event for event in connection.sent_events if event.type == "response.audio.started"
+    ]
+    # 중단된 턴은 이미 나간 response.started만 남고, 대기 중이던 audio.started와
+    # 오디오는 사라집니다. 새 턴의 audio.started만 클라이언트에 도착합니다.
+    assert len(started_events) == 2
+    assert len(audio_started_events) == 1
+    assert (
+        audio_started_events[0].payload.interaction_id == started_events[1].payload.interaction_id
+    )
+    assert audio_frames_of(connection) == [b"\x02"]
+
+
+async def test_utterance_start_discards_queued_response_events_of_open_turn() -> None:
+    # 발화 시작 시점에도 같은 무효화가 필요합니다. Provider 중단 신호는 왕복
+    # 지연만큼 늦게 오므로, 그 사이에 대기 중이던 응답 이벤트가 먼저 나가면
+    # 클라이언트가 옛 음성 재생을 재개하게 됩니다.
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.started",
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await session.output_feed.put(AgentTurnStarted())
+    await asyncio.wait_for(connection.send_started.wait(), timeout=1.0)
+    await session.output_feed.put(AgentAudioChunk(data=b"\x01"))
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+
+    connection.push_event(create_utterance_started_event())
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+    connection.release_send.set()
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    event_types = [event.type for event in connection.sent_events]
+    assert "response.audio.started" not in event_types
+    assert audio_frames_of(connection) == []
+
+
+async def test_invalidation_drops_that_response_transcript_but_keeps_user_transcript() -> None:
+    # 응답 전사에는 공개 식별자가 없지만, 내부 태그로 무효화 대상 응답의 것만
+    # 정확히 버려야 합니다. 사용자 발화 전사는 응답과 무관하므로 남습니다.
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.started",
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await session.output_feed.put(AgentTurnStarted())
+    await asyncio.wait_for(connection.send_started.wait(), timeout=1.0)
+    await session.output_feed.put(
+        AgentTranscript(source="assistant", text="설명을 이어서", finished=False)
+    )
+    await session.output_feed.put(AgentTranscript(source="user", text="잠깐만요", finished=False))
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+
+    connection.push_event(create_utterance_started_event())
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+    connection.release_send.set()
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    event_types = [event.type for event in connection.sent_events]
+    assert "response.transcript" not in event_types
+    assert "input_audio.transcript" in event_types
+
+
+async def test_completion_consumed_after_invalidation_sends_no_terminal_events() -> None:
+    # 무효화 시점에는 진행 중이었지만, Provider 완료 신호가 그 뒤에 소비되는
+    # 순서입니다. 시작 이벤트를 이미 버렸으므로 종단 이벤트만 따로 나가면
+    # started 없는 completed가 되어 계약 순서가 깨집니다.
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.started",
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await session.output_feed.put(AgentTurnStarted())
+    await asyncio.wait_for(connection.send_started.wait(), timeout=1.0)
+    await session.output_feed.put(AgentAudioChunk(data=b"\x01"))
+    # 펌프가 여기까지만 처리하고 다음 출력을 기다리는 상태를 만듭니다.
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+
+    connection.push_event(create_utterance_started_event())
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+
+    # 무효화 이후에 완료 신호가 소비됩니다.
+    await session.output_feed.put(AgentTurnCompleted())
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+    connection.release_send.set()
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    event_types = [event.type for event in connection.sent_events]
+    assert "response.audio.started" not in event_types
+    assert "response.audio.ended" not in event_types
+    assert "response.completed" not in event_types
+    assert audio_frames_of(connection) == []
+
+
+async def test_utterance_start_keeps_terminal_events_of_completed_turn() -> None:
+    # Provider가 이미 완료한 턴은 클라이언트 발화 신호로 "중단"으로 바뀌지
+    # 않습니다(중단 판단의 근거는 Provider 스트림). 재생되지 않을 대기 오디오만
+    # 사라지고 종단 이벤트는 그대로 전달됩니다.
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.audio.started",
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await fill_outbound_with_open_turn_audio(connection, session, chunks=(b"\x01",))
+    await session.output_feed.put(AgentTurnCompleted())
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+
+    connection.push_event(create_utterance_started_event())
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+    connection.release_send.set()
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert audio_frames_of(connection) == []
+    event_types = [event.type for event in connection.sent_events]
+    assert "response.audio.ended" in event_types
+    assert "response.completed" in event_types
 
 
 async def test_oversized_agent_audio_is_split_into_frame_limit_chunks() -> None:
