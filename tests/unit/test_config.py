@@ -196,6 +196,17 @@ def test_server_settings_reject_out_of_range_port() -> None:
         ServerSettings(port=0)
 
 
+def test_server_settings_use_bounded_graceful_shutdown_by_default() -> None:
+    # 종료 대기에 상한이 없으면 배포 플랫폼이 컨테이너를 강제로 죽이는 시점까지
+    # 프로세스가 남을 수 있어, 기본값을 두고 배포에서 조정하게 합니다.
+    assert ServerSettings().graceful_shutdown_timeout_seconds == 30
+
+
+def test_server_settings_reject_non_positive_graceful_shutdown() -> None:
+    with pytest.raises(ValidationError):
+        ServerSettings(graceful_shutdown_timeout_seconds=0)
+
+
 def test_settings_reject_principal_limit_above_process_limit(
     isolated_cwd: Path,
     monkeypatch: pytest.MonkeyPatch,

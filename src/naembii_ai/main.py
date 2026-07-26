@@ -84,6 +84,16 @@ def main() -> None:
         _create_app_with(settings),
         host=settings.server.host,
         port=settings.server.port,
+        # 공개 프레임 상한을 전송 계층에도 겁니다. uvicorn 기본값(16MiB)에
+        # 맡기면 한도를 넘는 프레임을 메모리에 다 조립한 뒤에야 애플리케이션이
+        # 거부하므로, 공개된 주소에서는 그 자체가 메모리 남용 통로가 됩니다.
+        ws_max_size=max(
+            settings.realtime.max_text_frame_bytes,
+            settings.realtime.max_binary_frame_bytes,
+        ),
+        # SIGTERM 이후 정리에 쓰는 상한입니다. 이 시간을 넘기면 uvicorn이
+        # 남은 작업을 취소하고 프로세스를 끝냅니다.
+        timeout_graceful_shutdown=settings.server.graceful_shutdown_timeout_seconds,
     )
 
 
