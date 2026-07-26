@@ -307,10 +307,13 @@ export IMAGE_TAG="$(git rev-parse --short HEAD)"
 aws ecr get-login-password --region "$AWS_REGION" \
   | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
+# Run from the repository root: the Dockerfile lives under deploy/, but the
+# build context is the root (that is where COPY paths and .dockerignore apply).
 # The task definition asks for ARM64; build for it explicitly rather than
 # relying on the build host. --provenance=false keeps the push a plain image
 # manifest instead of an index, which ECS resolves without surprises.
 docker buildx build \
+  --file deploy/Dockerfile \
   --platform linux/arm64 \
   --provenance=false \
   --tag "${ECR_URI}:${IMAGE_TAG}" \

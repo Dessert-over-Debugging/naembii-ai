@@ -186,6 +186,16 @@ follow-up. `docker build` does not honour `.gitignore`, and a working tree
 routinely holds an untracked `.env` (model credentials) and `config.local.yaml`
 (local endpoints) that would otherwise be copied into a published layer.
 
+Deployment inputs live together under `deploy/` — `deploy/Dockerfile` and
+`deploy/ecs/task-definition.json` — and every build runs from the repository
+root with `-f deploy/Dockerfile`, because the context is the root. The
+`.dockerignore` stays at the root and does not move with the Dockerfile: the
+exclusion list belongs to the build context, not to the Dockerfile, and the
+`<name>.dockerignore` file that would let it sit beside the Dockerfile is read
+only by BuildKit. Measured on Docker 28.5.1: with `DOCKER_BUILDKIT=0` that file
+is ignored and a context-root `.env` lands in the image, with no warning. A
+silent secret leak is not an acceptable price for tidier file placement.
+
 ## Consequences
 
 - The harness stops being purely a local aid. `tests/README.md` and

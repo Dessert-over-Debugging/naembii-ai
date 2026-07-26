@@ -5,6 +5,12 @@
 #   ai-server : /app/.venv/bin/naembii-ai
 #   harness   : /app/.venv/bin/python -u /app/tests/manual/harness_server.py
 # 프로덕션 이미지가 필요해지면 tests/를 넣지 않는 별도 stage로 나눕니다.
+#
+# 빌드 컨텍스트는 항상 저장소 루트입니다(COPY 경로가 루트 기준).
+#   docker buildx build -f deploy/Dockerfile .
+# 제외 목록은 컨텍스트 루트의 .dockerignore가 소유합니다. 이 파일 옆에
+# Dockerfile.dockerignore를 두는 방식은 BuildKit에서만 동작해서, 레거시
+# 빌더로 빌드하면 조용히 무시되고 로컬 비밀값이 이미지에 들어갑니다.
 
 ARG PYTHON_VERSION=3.12
 # uv 버전을 고정해야 같은 커밋이 항상 같은 방식으로 빌드됩니다.

@@ -1,4 +1,8 @@
 # 이미지에 들어갈 파일만 허용하는 allowlist입니다.
+# Dockerfile은 deploy/에 있지만 이 파일은 저장소 루트에 있어야 합니다 — 제외
+# 목록은 Dockerfile이 아니라 빌드 컨텍스트(=루트)의 속성이고, Dockerfile 옆에
+# 두는 <이름>.dockerignore는 BuildKit에서만 읽힙니다. 레거시 빌더로 빌드하면
+# 그 파일은 무시되고 아래 규칙 없이 컨텍스트 전체가 들어갑니다(실측 확인).
 # docker build는 .gitignore를 보지 않습니다. 작업 트리에 있는 .env와
 # config.local.yaml처럼 커밋하지 않는 로컬 비밀값이 빌드 컨텍스트로 실려
 # 이미지 레이어에 남는 것을 막으려고 기본을 "전부 제외"로 둡니다.

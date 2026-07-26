@@ -39,3 +39,19 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Blocked: 이 배포만으로는 iOS 테스트가 불가능합니다. 토큰 발급 엔드포인트가 없어
   클라이언트가 토큰을 얻을 수 없습니다(T-022).
 - Next: PR 생성 후 T-022(하네스 승격) 착수. 첫 배포 전 T-023 fixture 대조.
+
+## 2026-07-26T16:53:02+0900 배포 입력 파일을 deploy/ 아래로 모음
+
+- Done: `Dockerfile`을 `deploy/Dockerfile`로 옮겨 배포 입력을 `deploy/` 한 곳에
+  모았습니다(`deploy/ecs/task-definition.json`과 나란히). 빌드는 저장소 루트에서
+  `-f deploy/Dockerfile`로 실행하며, 런북 빌드 명령과 ADR "Build inputs"를 함께
+  갱신했습니다. 새 위치로 재빌드해 이미지 내용이 이전과 동일함을 확인했습니다 —
+  `.env`·`config.local.yaml` 없음, uid 10001, `/app/tests/manual` 3개 파일.
+- Decided: **`.dockerignore`는 저장소 루트에 남깁니다.** 제외 목록은 Dockerfile이
+  아니라 빌드 컨텍스트의 속성이고, Dockerfile 옆에 두는 `<이름>.dockerignore`는
+  BuildKit 전용입니다. Docker 28.5.1에서 실측: `DOCKER_BUILDKIT=0`으로 빌드하면
+  그 파일이 **무시되고 컨텍스트 루트의 `.env`가 경고 없이 이미지에 들어갔습니다**.
+  파일 배치를 위해 조용한 비밀값 유출 경로를 만들 수는 없습니다. 근거를
+  `.dockerignore`와 `deploy/Dockerfile` 주석, adr:
+  docs/adr/0002-internal-test-deployment-on-ecs.md에 남겼습니다.
+- Next: 변동 없음 — T-022(하네스 승격)가 여전히 iOS 테스트의 선행 조건입니다.
