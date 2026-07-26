@@ -133,9 +133,12 @@ class AgentSettings(_ConfigurationModel):
     upstream_ready_timeout_seconds: PositiveFloat = 10.0
     # 전사 등 에이전트 출력이 소비될 때까지 세션 안에 보관할 최대 개수입니다.
     live_output_queue_capacity: PositiveInt = 64
-    # Provider로 보내기 전 입력(오디오·활동 신호)을 보관할 최대 개수입니다.
-    # Provider 전송이 멈춘 연결이 프로세스 메모리를 무한정 쓰지 않게 막습니다.
-    live_input_queue_capacity: PositiveInt = 256
+    # Provider로 보내기 전 입력(오디오·활동 신호·진행 상태)을 보관할 최대
+    # 개수입니다. Provider 전송이 멈춘 연결이 프로세스 메모리를 무한정 쓰지
+    # 않게 막습니다. 하한이 있는 이유: 발화 하나가 시작될 때 활동 신호·진행
+    # 상태·첫 오디오가 연달아 들어가고 그 사이에 소비자가 돌지 않을 수 있어,
+    # 그보다 작은 값은 정상 발화를 무조건 실패시킵니다.
+    live_input_queue_capacity: Annotated[int, Field(ge=4)] = 256
 
 
 class ServerSettings(_ConfigurationModel):

@@ -1186,7 +1186,7 @@ async def test_input_queue_overflow_fails_session_instead_of_growing() -> None:
     runner = FakeLiveRunner(behavior="fail_on_trigger")  # 입력을 소비하지 않고 대기
     builder = FakeRuntimeBuilder(runner=runner)
     factory = create_factory(
-        create_agent_settings(live_input_queue_capacity=2),
+        create_agent_settings(live_input_queue_capacity=4),
         runtime_builder=builder,
     )
     session = await factory.start(
@@ -1195,7 +1195,7 @@ async def test_input_queue_overflow_fails_session_instead_of_growing() -> None:
         client_commands=RecordingClientCommands(),
     )
 
-    for _ in range(3):
+    for _ in range(5):
         session.send_audio_chunk(b"\x00\x01")
 
     # Provider가 입력을 소비하지 못하면 무한 버퍼링 대신 실패로 끝나야 합니다.
@@ -1260,7 +1260,7 @@ async def test_context_update_overflow_fails_session_instead_of_growing() -> Non
     runner = FakeLiveRunner(behavior="fail_on_trigger")  # 입력을 소비하지 않고 대기
     builder = FakeRuntimeBuilder(runner=runner)
     factory = create_factory(
-        create_agent_settings(live_input_queue_capacity=2),
+        create_agent_settings(live_input_queue_capacity=4),
         runtime_builder=builder,
     )
     session = await factory.start(
@@ -1269,7 +1269,7 @@ async def test_context_update_overflow_fails_session_instead_of_growing() -> Non
         client_commands=RecordingClientCommands(),
     )
 
-    for _ in range(3):
+    for _ in range(5):
         session.update_client_context(create_client_context())
 
     # 오디오와 같은 경로로 상한을 지켜야 문맥 갱신이 메모리 우회로가 되지 않습니다.
