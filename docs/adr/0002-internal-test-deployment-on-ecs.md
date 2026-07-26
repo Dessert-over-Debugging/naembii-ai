@@ -255,7 +255,12 @@ Confirmed by the user on 2026-07-26:
 | Public endpoint | Load balancer DNS name, plaintext — no domain or certificate |
 | Model credential | AI Studio API key, injected from Secrets Manager into `ai-server` only |
 | Recipe fixture | Harness copy is canonical; iOS already shares the same source data |
-| Scale | Up to 5 testers, sessions up to ~30 minutes, one connection per tester |
+| Scale | Sessions up to ~30 minutes, one connection per tester; process limit 30 (raised from 5 on 2026-07-27) |
 
 The scale figure sets the process connection limit and the task memory alarm;
-it is a sizing input, not an invariant.
+it is a sizing input, not an invariant. The limit was raised to 30 to stop the
+tester count from being the thing that blocks a test. It is now well above the
+expected load rather than matched to it, so the task memory alarm — not the
+connection limit — is what will surface an overload first, and the alarm
+threshold assumes far fewer than 30 concurrent sessions on a 2 GiB task while
+T-016 is open.
