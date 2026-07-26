@@ -85,9 +85,16 @@
         { "name": "HARNESS_PORT", "value": "8800" },
         { "name": "HARNESS_ISSUER", "value": "${PUBLIC_BASE_URL}" },
         { "name": "HARNESS_AUDIENCE", "value": "naembii-ai" },
+        { "name": "HARNESS_TOKEN_TTL_SECONDS", "value": "900" },
         {
           "name": "HARNESS_AI_SERVER_WS_URL",
           "value": "ws://127.0.0.1:8000/v1/ai/realtime"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "HARNESS_TEST_ACCESS_KEY",
+          "valueFrom": "${HARNESS_TEST_ACCESS_KEY_SECRET_ARN}"
         }
       ],
       "stopTimeout": 30,
