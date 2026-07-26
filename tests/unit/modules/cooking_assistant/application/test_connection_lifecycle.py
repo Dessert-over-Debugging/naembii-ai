@@ -68,6 +68,7 @@ from naembii_ai.modules.cooking_assistant.application.session_runtime import (
 from naembii_ai.modules.cooking_assistant.domain import (
     BootstrapContext,
     BootstrapSession,
+    ClientCookingContext,
     IngredientContext,
     PromptContext,
     RecipeContext,
@@ -210,6 +211,11 @@ class StubAgentSession:
         # 수명주기가 전달한 사용자 오디오와 발화 경계 신호의 기록입니다.
         self.sent_audio: list[bytes] = []
         self.activity_signals: list[str] = []
+        # 모델 대화에 반영된 클라이언트 진행 상태의 기록입니다.
+        self.context_updates: list[ClientCookingContext] = []
+        # 업스트림으로 나간 모든 입력의 순서입니다. 문맥이 발화 경계 안에서
+        # 첫 오디오보다 앞서 나갔는지 확인하는 근거입니다.
+        self.input_order: list[str] = []
         self.activity_started = asyncio.Event()
         # 출력 펌프가 시작됐다는 신호입니다(수명주기가 READY 루프에 들어간 시점).
         self.outputs_started = asyncio.Event()
@@ -229,13 +235,20 @@ class StubAgentSession:
 
     def send_audio_chunk(self, data: bytes) -> None:
         self.sent_audio.append(data)
+        self.input_order.append("audio")
+
+    def update_client_context(self, context: ClientCookingContext) -> None:
+        self.context_updates.append(context)
+        self.input_order.append("context")
 
     def start_user_activity(self) -> None:
         self.activity_signals.append("start")
+        self.input_order.append("start")
         self.activity_started.set()
 
     def end_user_activity(self) -> None:
         self.activity_signals.append("end")
+        self.input_order.append("end")
 
     def trigger_failure(self, failure: AgentSessionError | None = None) -> None:
         """READY 이후 Provider 스트림 중단을 재현합니다."""
@@ -859,6 +872,156 @@ async def test_utterance_audio_is_forwarded_between_activity_signals() -> None:
     assert session.activity_signals == ["start", "end"]
     assert session.sent_audio == [b"\x01\x02", b"\x03\x04"]
     assert connection.close_codes == [1000]
+    assert registry.active_count == 0
+
+
+async def test_utterance_context_update_precedes_first_audio_inside_activity() -> None:
+    # 계약: 각 발화는 최신 진행 상태를 기준으로 합니다. 문맥은 발화 경계 안이면서
+    # 첫 오디오보다 앞서 나가야 이 발화의 턴에 포함됩니다.
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    connection.push_event(create_utterance_started_event(step_index=3))
+    connection.push_event(ClientAudioChunk(data=b"\x01\x02"))
+    connection.push_event(ClientAudioChunk(data=b"\x03\x04"))
+    connection.push_event(create_utterance_ended_event())
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert session.input_order == ["start", "context", "audio", "audio", "end"]
+    assert len(session.context_updates) == 1
+    assert session.context_updates[0].current_step_index == 3
+    assert registry.active_count == 0
+
+
+async def test_utterance_without_audio_sends_no_context_update() -> None:
+    # 오디오 없는 발화에서 문맥만 보내면 모델이 진행 상태 자체에 답할 수 있습니다.
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    connection.push_event(create_utterance_started_event())
+    connection.push_event(create_utterance_ended_event())
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert session.context_updates == []
+    assert session.input_order == ["start", "end"]
+    assert registry.active_count == 0
+
+
+async def test_empty_audio_frame_does_not_consume_the_pending_context() -> None:
+    # 빈 프레임을 첫 오디오로 세면 문맥만 담긴 턴이 만들어져, 사용자가 말하지
+    # 않았는데 모델이 진행 상태에 답합니다. 프레임은 무시하고 문맥은 남깁니다.
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    connection.push_event(create_utterance_started_event())
+    connection.push_event(ClientAudioChunk(data=b""))
+    connection.push_event(ClientAudioChunk(data=b"\x01\x02"))
+    connection.push_event(create_utterance_ended_event())
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    # 빈 프레임은 업스트림으로도 나가지 않고, 문맥은 실제 음성 앞에 한 번만 갑니다.
+    assert session.input_order == ["start", "context", "audio", "end"]
+    assert session.sent_audio == [b"\x01\x02"]
+    assert registry.active_count == 0
+
+
+async def test_utterance_with_only_empty_audio_frames_sends_no_context() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    connection.push_event(create_utterance_started_event())
+    connection.push_event(ClientAudioChunk(data=b""))
+    connection.push_event(create_utterance_ended_event())
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert session.context_updates == []
+    assert session.input_order == ["start", "end"]
+    assert registry.active_count == 0
+
+
+async def test_empty_audio_frames_still_consume_the_utterance_budget() -> None:
+    # 빈 프레임을 예산에서 공짜로 두면 어떤 상한에도 걸리지 않는 프레임을 끝없이
+    # 보낼 수 있습니다(1바이트 프레임은 이미 이 예산으로 막힙니다).
+    connection, factory, registry, handler_task = await start_ready_connection(
+        max_utterance_bytes=2,
+    )
+
+    connection.push_event(create_utterance_started_event())
+    for _ in range(3):
+        connection.push_event(ClientAudioChunk(data=b""))
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert connection.close_codes == [MESSAGE_TOO_BIG_CLOSE_CODE]
+    assert factory.sessions[0].context_updates == []
+    assert registry.active_count == 0
+
+
+async def test_empty_only_utterance_does_not_leak_its_snapshot_into_the_next() -> None:
+    # 소비되지 않은 스냅샷이 남아 다음 발화에서 옛 상태로 주입되면 안 됩니다.
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    connection.push_event(create_utterance_started_event(step_index=1))
+    connection.push_event(ClientAudioChunk(data=b""))
+    connection.push_event(create_utterance_ended_event())
+    connection.push_event(create_utterance_started_event(step_index=4))
+    connection.push_event(ClientAudioChunk(data=b"\x01\x02"))
+    connection.push_event(create_utterance_ended_event())
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert [context.current_step_index for context in session.context_updates] == [4]
+    assert registry.active_count == 0
+
+
+async def test_each_utterance_sends_its_own_context_update() -> None:
+    # 중복 억제를 두지 않습니다. 모델이 실제로 무엇을 받았는지 확인할 방법이 없어
+    # 기준선을 들고 있으면 갱신 실패가 영구적인 stale 상태로 굳습니다.
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    for step_index in (1, 2):
+        connection.push_event(create_utterance_started_event(step_index=step_index))
+        connection.push_event(ClientAudioChunk(data=b"\x01\x02"))
+        connection.push_event(create_utterance_ended_event())
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert [context.current_step_index for context in session.context_updates] == [1, 2]
     assert registry.active_count == 0
 
 

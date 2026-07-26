@@ -39,6 +39,7 @@ from naembii_ai.modules.cooking_assistant.application.registry import (
 from naembii_ai.modules.cooking_assistant.domain import (
     BootstrapContext,
     BootstrapSession,
+    ClientCookingContext,
     IngredientContext,
     PromptContext,
     RecipeContext,
@@ -93,6 +94,7 @@ class StubAgentSession:
         self.close_calls = 0
         self.sent_audio: list[bytes] = []
         self.activity_signals: list[str] = []
+        self.context_updates: list[ClientCookingContext] = []
 
     async def outputs(self) -> AsyncIterator[AgentOutput]:
         # 통합 흐름 테스트에서는 출력을 방출하지 않고 즉시 스트림을 끝냅니다.
@@ -101,6 +103,9 @@ class StubAgentSession:
 
     def send_audio_chunk(self, data: bytes) -> None:
         self.sent_audio.append(data)
+
+    def update_client_context(self, context: ClientCookingContext) -> None:
+        self.context_updates.append(context)
 
     def start_user_activity(self) -> None:
         self.activity_signals.append("start")
@@ -178,7 +183,7 @@ def create_settings(
             client_command_timeout_seconds=1.0,
             max_pending_client_commands=4,
         ),
-        agent=AgentSettings(model="gemini-live-test-model"),
+        agent=AgentSettings(model="gemini-3.1-flash-live-test"),
     )
 
 
