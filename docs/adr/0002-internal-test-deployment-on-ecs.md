@@ -101,19 +101,34 @@ Changes the promotion requires:
   it is a floor that stops opportunistic scanning, and it is paired with a
   source-IP allowlist on the load balancer where the testers' egress IP is
   stable.
-- **Signing key from deployment secret.** The in-memory key is replaced by a
-  PEM injected from the deployment secret store, with `kid` derived from the
-  key's fingerprint rather than a constant. Two independent failures force
-  this: (a) a rolling deployment briefly overlaps two tasks, and a token
-  minted by one task's harness cannot be verified by the other task's service;
-  (b) `PyJWKClient(cache_keys=True)` memoizes the resolved key per `kid` in an
-  `lru_cache` with no expiry, so a restarted harness that regenerates a key
-  under the same constant `kid` leaves the service permanently unable to
-  verify new tokens until the service process itself restarts.
-- **Fixture invariants at startup.** The harness validates its own fixture —
-  session id is a well-formed UUID, the session's recipe id matches the
-  recipe, step indices are unique and zero-based, at least one step exists —
-  and fails to start otherwise.
+- **`kid` is derived from the public key's fingerprint, not a constant.**
+  `PyJWKClient(cache_keys=True)` memoizes the resolved key per `kid` in an
+  `lru_cache` with no expiry, so a regenerated key under a reused `kid` would
+  leave the service verifying new tokens against a dead one — silently, and
+  until the service process itself restarts. A fingerprint `kid` turns that into
+  a cache miss, which makes the client refetch the JWKS and recover on its own.
+- **The signing key itself stays in task memory.** That is safe only because one
+  task exists at a time: stop-before-start replacement keeps two tasks from
+  overlapping, and marking both containers `essential` means ECS replaces the
+  whole task rather than restarting the harness beside a running service. Task
+  replacement invalidates outstanding tokens, and clients recover by requesting
+  a new one. Running more than one task requires injecting a shared key first.
+- **The token subject is self-asserted and is not a trust boundary.** The
+  harness derives `sub` from a caller-supplied installation identifier, so
+  anyone holding the shared key can present themselves as a different principal.
+  The per-principal connection limit is therefore a courtesy between testers,
+  not a control; the real bound on concurrent model sessions is the process-wide
+  `max_connections`. Issuance is rate-limited so a looping client cannot stall
+  the harness's other routes; it does not bound model spend, because an issued
+  token stays usable — `max_connections` is what caps concurrent sessions.
+- **Fixture invariants at startup.** The harness validates the raw catalog
+  before deriving any lookup table from it — at least one recipe, unique recipe
+  ids, at least one step per recipe, at least one ingredient — and fails to
+  start otherwise. Validating the derived table instead would be too late: it is
+  keyed by recipe id, so duplicates would already have silently overwritten each
+  other. Invariants the code produces rather than reads (step indices come from
+  `enumerate`, session ids from `uuid5`) are not re-checked; the one hand-written
+  session id is.
 
 ### 3. Recipe fixture agreement
 

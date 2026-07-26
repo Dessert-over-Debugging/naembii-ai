@@ -94,12 +94,31 @@ aws secretsmanager create-secret \
   --name "${PROJECT}/backend-service-credential" \
   --secret-string "file:///tmp/backend_cred" --region "$AWS_REGION"
 
-rm -f /tmp/google_api_key /tmp/backend_cred
+# The shared key the app sends to obtain a test token. Without it the harness
+# keeps the token endpoint closed, so nobody can connect.
+python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > /tmp/test_key
+aws secretsmanager create-secret \
+  --name "${PROJECT}/test-access-key" \
+  --secret-string "file:///tmp/test_key" --region "$AWS_REGION"
+
+rm -f /tmp/google_api_key /tmp/backend_cred /tmp/test_key
 
 export GOOGLE_API_KEY_SECRET_ARN="$(aws secretsmanager describe-secret \
   --secret-id "${PROJECT}/google-api-key" --region "$AWS_REGION" --query ARN --output text)"
 export BACKEND_SERVICE_CREDENTIAL_SECRET_ARN="$(aws secretsmanager describe-secret \
   --secret-id "${PROJECT}/backend-service-credential" --region "$AWS_REGION" --query ARN --output text)"
+export HARNESS_TEST_ACCESS_KEY_SECRET_ARN="$(aws secretsmanager describe-secret \
+  --secret-id "${PROJECT}/test-access-key" --region "$AWS_REGION" --query ARN --output text)"
+```
+
+Read the key back only when you actually need to hand it over, and pass it to
+the client developers through a private channel — not a ticket, a commit, or a
+group chat that outlives the test. Keeping it out of terminal scrollback matters
+because it is the one credential that gates model spend:
+
+```bash
+aws secretsmanager get-secret-value --secret-id "${PROJECT}/test-access-key" \
+  --query SecretString --output text | pbcopy   # clipboard, not stdout
 ```
 
 ### 4. Execution role
@@ -136,7 +155,8 @@ cat > /tmp/secrets-policy.json <<JSON
     "Action": "secretsmanager:GetSecretValue",
     "Resource": [
       "${GOOGLE_API_KEY_SECRET_ARN}",
-      "${BACKEND_SERVICE_CREDENTIAL_SECRET_ARN}"
+      "${BACKEND_SERVICE_CREDENTIAL_SECRET_ARN}",
+      "${HARNESS_TEST_ACCESS_KEY_SECRET_ARN}"
     ]
   }]
 }
@@ -290,7 +310,7 @@ running it now would force a second, pointless deployment.
 stop-before-start: the old task is fully gone before the new one starts. That
 costs a downtime window on every deploy and is required here, because the
 harness generates its signing key in memory — two overlapping tasks would mint
-tokens the other task cannot verify. It stops being necessary once T-022 moves
+tokens the other task cannot verify. It stops being necessary once T-024 moves
 the key into Secrets Manager.
 
 `assignPublicIp=ENABLED` is what lets the task reach the model provider without
@@ -370,18 +390,33 @@ aws elbv2 describe-target-health --target-group-arn "$TG_HARNESS" \
 # 2. Unrouted paths are refused by the listener, not by the app (expect 404).
 curl -sS -o /dev/null -w '%{http_code}\n' "${PUBLIC_BASE_URL}/jwks.json"
 
-# 3. Startup logs, both containers.
+# 3. Token issuing works end to end (expect 200 and a token). The key goes
+#    through the environment, not the command line — arguments are visible to
+#    every process on the host.
+TEST_KEY="$(aws secretsmanager get-secret-value --secret-id "${PROJECT}/test-access-key" \
+  --query SecretString --output text)" \
+PUBLIC_BASE_URL="$PUBLIC_BASE_URL" python3 - <<'PY'
+import json, os, urllib.request
+req = urllib.request.Request(
+    f"{os.environ['PUBLIC_BASE_URL']}/internal-test/v1/access-tokens",
+    data=json.dumps({"installation_id": "operator-smoke-check"}).encode(),
+    headers={"X-Naembii-Test-Key": os.environ["TEST_KEY"], "Content-Type": "application/json"},
+    method="POST",
+)
+print("token issued, expires_in =", json.load(urllib.request.urlopen(req, timeout=10))["expires_in"])
+PY
+
+# 4. Startup logs, both containers.
 aws logs tail "/ecs/${PROJECT}" --since 10m --follow
 ```
 
 Both containers healthy means the processes started and their configuration
 validated — nothing more. The real acceptance check is end to end and needs the
-client: request a token, open `ws://${PUBLIC_BASE_URL#http://}/v1/ai/realtime`
-with it in an `Authorization: Bearer` header, send `session.attach`, wait for
+client: request a token as above, open
+`ws://${PUBLIC_BASE_URL#http://}/v1/ai/realtime` with it in an
+`Authorization: Bearer` header, send `session.attach`, wait for
 `session.attached` then `assistant.ready`, speak one utterance, confirm audio
-comes back, and send `assistant.close`. Until T-022 adds the token endpoint
-there is no way to obtain a token, so this check cannot run yet — which means
-this deployment is not usable by iOS until T-022 lands.
+comes back, and send `assistant.close`.
 
 ## Rollback
 
@@ -437,9 +472,9 @@ aws sns delete-topic --topic-arn "$ALERT_TOPIC_ARN"
   current formatter drops, and handshake-time rejections never reach the client
   as a close code. Expect to read logs alongside the tester rather than from
   them alone.
-- **The harness signing key lives in task memory until T-022.** Restarting only
-  the harness container invalidates every token the service has already cached
-  by key id, and the service will keep rejecting new tokens until it also
-  restarts. Restart the whole task, not one container.
+- **The harness signing key lives in task memory** and is regenerated whenever
+  the task is replaced, so tokens minted before a replacement stop working.
+  Clients recover by requesting a new one; no operator action is needed. Running
+  more than one task would break token verification outright — see T-024.
 - **Long sessions grow task memory** (T-016). Watch the memory metric on the
   first full-length session rather than assuming the limit holds.

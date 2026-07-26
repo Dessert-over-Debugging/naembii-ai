@@ -55,3 +55,29 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   `.dockerignore`와 `deploy/Dockerfile` 주석, adr:
   docs/adr/0002-internal-test-deployment-on-ecs.md에 남겼습니다.
 - Next: 변동 없음 — T-022(하네스 승격)가 여전히 iOS 테스트의 선행 조건입니다.
+
+## 2026-07-26T18:48:54+0900 하네스 토큰 발급 API 구현·코덱스 2라운드
+
+- Decided: 사용자 지적대로 T-022를 통째로 선행 과제로 두지 않고, **iOS 테스트를
+  막는 유일한 조각인 토큰 발급 API만** 이번 변경에 포함했습니다. 나머지(배포 주입
+  서명키)는 아래 근거로 이번 배포 모양에서는 불필요하다고 판단해 T-024로 좁혔습니다.
+- Done: `POST /internal-test/v1/access-tokens` 구현 — 공유 키 게이트(상수 시간 비교,
+  키 미설정 시 503 fail-closed), 설치 식별자 해시로 만든 가명 `sub`, `no-store`,
+  발급 속도 상한(기본 30회/분, 초과 429), 토큰·키 비로그. 변경:
+  `tests/manual/harness_server.py`, `deploy/ecs/task-definition.json`,
+  `docs/runbooks/internal-test-deploy.md`, `tests/README.md`.
+- Done: fixture 검증을 **파생 표를 만들기 전 원본 카탈로그**로 옮겼습니다. 파생
+  표는 recipe id로 키를 잡아 중복을 조용히 덮어쓰기 때문입니다. 실측: 중복 ID·단계
+  없음·재료 없음·레시피 0개 모두 기동 거부.
+- Decided: `kid`를 공개 키 지문 전체로 바꿨습니다. 고정 kid는 하네스만 재시작하면
+  AI 서버의 만료 없는 키 캐시가 죽은 키를 들고 있어 조용히 깨집니다. PyJWT 소스에서
+  미지의 kid는 JWKS 재조회를 유발함을 확인하고 실측했습니다 — 하네스만 재시작 후
+  새 토큰이 검증 통과(AI 서버 재시작 불필요). 이로써 ECS 제약도 사라져 T-024는
+  "Task 2개 이상으로 늘릴 때만 필요"로 좁아졌습니다.
+- Done: 이미지에서 실경로 검증 — 토큰 발급 → WS 핸드셰이크 101, 토큰 없으면 403,
+  하네스 로그에 토큰·키 0건. `pytest` 213 passed, ruff·mypy·pre-commit 통과.
+- Done: codex-review 2라운드. 1라운드 6건(medium 3·low 3) 전건 accepted —
+  자기신고 sub 명시, 발급 속도 상한, fixture 검증 시점, kid 지문화, 런북 키 노출,
+  T-022 참조. 2라운드에서 전건 확인, 추가 4건(medium 1·low 3) 반영 — README 갱신
+  규칙 자기모순, rate limit 범위 검증, ADR 서술 정정, kid 지문 길이. reject 없음.
+- Next: 커밋·푸시 후 PR 본문 갱신. 첫 배포 전 T-023 fixture 대조.
