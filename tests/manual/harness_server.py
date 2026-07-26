@@ -149,6 +149,16 @@ def _mint_access_token(user_id: str) -> str:
     )
 
 
+@app.get("/healthz")
+async def healthz() -> JSONResponse:
+    """하네스가 요청을 받을 수 있는지만 알립니다.
+
+    로드밸런서와 컨테이너 상태 확인이 서명 키 배포 경로(/jwks.json)를 대신
+    두드리지 않도록 따로 둡니다.
+    """
+    return JSONResponse({"status": "ok"})
+
+
 @app.get("/jwks.json")
 async def jwks() -> JSONResponse:
     """AI 서버의 JwksSigningKeyResolver가 조회하는 공개 키 목록입니다."""
