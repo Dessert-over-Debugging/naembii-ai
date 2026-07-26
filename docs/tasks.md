@@ -5,9 +5,11 @@
 
 ## Now
 
-- (없음)
+- [ ] T-021 내부 테스트용 컨테이너 이미지와 ECS 배포 정의 — owner: claude, branch: feat/internal-test-deployment, adr: docs/adr/0002-internal-test-deployment-on-ecs.md
 
 ## Next
+- [ ] T-022 하네스를 내부 테스트 인증·백엔드 대역으로 승격 — 토큰 발급 엔드포인트(공유 테스트 키 게이트·설치 단위 pseudonymous sub·no-store·토큰 비로그), 배포 주입 서명키(kid는 키 지문 기반), fixture 불변식 기동 검증. 이것 없이는 iOS가 토큰을 구할 수 없어 실제 테스트가 불가능, adr: docs/adr/0002-internal-test-deployment-on-ecs.md, blocked-by: T-021
+- [ ] T-023 iOS mock 레시피와 하네스 fixture 대조 — 두 fixture가 같은 원본에서 왔음은 확인됨(2026-07-26). 첫 테스트 전에 recipeId·cookingSessionId·단계 수·0기반 stepIndex·지시문만 실제로 대조 (담당: 클라이언트 팀 확인)
 - [ ] T-011 구조화 로깅 인프라 — core structlog 셋업(JSON stdout·레벨 설정 연동·redaction 프로세서), 연결 스코프 문맥 바인딩(bind/contextvars)으로 수명주기 `_log` 반복 제거, `_CloseConnection`의 진단 메시지를 redaction 후 로그에 포함. FastAPI+structlog 표준 구성 관례 준수
 - [ ] T-012 에이전트 프롬프트 평가 시나리오 구축(정상·모호·위험 요청, 레시피 텍스트 주입 시도, 도구 실패·클라이언트 명령 실패) — 사용자 결정(2026-07-25)으로 T-008 선행 조건 해제, 사용자가 별도 평가 파이프라인 구축 예정
 

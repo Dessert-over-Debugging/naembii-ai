@@ -4,8 +4,10 @@
 - [progress/](progress/) — 태스크별 append-only 실행 기록 (`T-NNN-<slug>.md`)
 - [adr/](adr/) — 결정 기록 (재작성 금지, supersede로만 변경)
   - [0001 — Agent workflow skills and worklog](adr/0001-agent-workflow-skills-and-worklog.md)
+  - [0002 — Internal iOS test deployment on ECS](adr/0002-internal-test-deployment-on-ecs.md)
 - [contracts/](contracts/) — WebSocket 프로토콜·backend internal API 계약 문서
   - [Cooking Assistant WebSocket v1 정상 흐름](contracts/cooking-assistant-websocket-v1.md)
   - [Backend Internal API — AI Session Bootstrap](contracts/backend-internal-api.md)
 - [runbooks/](runbooks/) — 운영 절차
   - [Local run](runbooks/local-run.md) — 로컬 실행과 설정 계층(config.yaml + config.local.yaml)
+  - [Internal test deploy](runbooks/internal-test-deploy.md) — 내부 테스트용 ECS Fargate 배포 절차

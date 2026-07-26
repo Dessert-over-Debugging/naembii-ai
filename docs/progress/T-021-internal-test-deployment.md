@@ -1,0 +1,41 @@
+# T-021 내부 테스트용 컨테이너 이미지와 ECS 배포 정의
+
+Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하지 않는다.
+정정은 `(corrects <timestamp>)`로 시작하는 새 엔트리로 남긴다.
+
+## 2026-07-26T15:40:59+0900 배포 스펙 확정·이미지 구현·실행 검증·코덱스 2라운드
+
+- Decided: 토폴로지와 제약을 adr: docs/adr/0002-internal-test-deployment-on-ecs.md에
+  확정했습니다. 사용자 확정값 — 도메인 없이 ALB DNS 평문(보안그룹 IP 허용목록이
+  유일한 보상 통제), AI Studio API key + Secrets Manager, 하네스 fixture가 레시피
+  정본(iOS와 같은 원본 확인됨), 테스터 5명·세션 30분 이내.
+- Decided: 사용자 인식 정정 — "레시피는 iOS mock이라 상관없다"는 성립하지 않습니다.
+  모델이 보는 레시피는 bootstrap 응답이 유일한 출처이고(`agent/prompt.py`),
+  `cooking.step.go_to`의 유효 단계 집합도 여기서 옵니다. 하네스 bootstrap 스텁은
+  선택이 아니라 필수이며 iOS fixture와 대조가 필요합니다(T-023).
+- Done: 이미지와 배포 정의를 구현했습니다. 변경: `Dockerfile`, `.dockerignore`,
+  `deploy/ecs/task-definition.json`, `docs/runbooks/internal-test-deploy.md`,
+  `src/naembii_ai/config.py`(`ServerSettings.graceful_shutdown_timeout_seconds`),
+  `src/naembii_ai/main.py`(uvicorn `ws_max_size`·`timeout_graceful_shutdown`),
+  `tests/manual/harness_server.py`(`GET /healthz`).
+- Done: 실행으로 검증했습니다. `docker buildx build --platform linux/arm64` 성공;
+  이미지에 `.env`·`config.local.yaml` 없음, uid 10001, `/app/tests/manual`에 3개
+  파일만. 두 컨테이너를 하나의 netns로 동시 실행(`--network container:`)해 ECS
+  awsvpc 모양 재현 — ai-server가 `http://127.0.0.1:8800/jwks.json`을 읽고
+  `/healthz`·`/readyz` 200, 인증 없는 WS 핸드셰이크는 101 전에 403, SIGTERM 종료
+  코드 0. `uv run pytest` → 213 passed, ruff·mypy 통과.
+- Done: 설정 소스 동작을 확인했습니다. `NAEMBII_AI_REALTIME__MAX_CONNECTIONS`
+  하나만 주입해도 나머지 realtime 값이 config.yaml에서 유지됩니다(deep merge).
+  `config.yaml`은 상대경로로 읽히므로 이미지 WORKDIR에 복사해야 합니다.
+- Decided: uvicorn `timeout_graceful_shutdown`은 연결 태스크 대기만 감싸고
+  lifespan shutdown은 그 뒤에 별도로 실행됩니다(`uvicorn/server.py`의
+  `Server.shutdown`). 최악 30+15+15≈60초라 ECS `stopTimeout`을 120으로 두고
+  산술 근거를 런북에 남겼습니다.
+- Done: codex-review 2라운드. 1라운드 7건(medium 5·low 2) 전건 accepted —
+  `.dockerignore` 중첩 비밀값 재제외, stopTimeout 60→120, 런북 최초 배포 순서
+  분리, scale-to-zero 복귀 명령 부재, 메모리 알람 미프로비저닝, max_connections
+  10→5, 리스너 규칙 prefix→정확 경로. 2라운드에서 7건 확인, 잔여 3건(권한 목록·
+  teardown 누락·최초 배포 종결 안내) 반영. rejected/deferred 없음.
+- Blocked: 이 배포만으로는 iOS 테스트가 불가능합니다. 토큰 발급 엔드포인트가 없어
+  클라이언트가 토큰을 얻을 수 없습니다(T-022).
+- Next: PR 생성 후 T-022(하네스 승격) 착수. 첫 배포 전 T-023 fixture 대조.

@@ -1,0 +1,442 @@
+# Internal test deploy — ECS Fargate
+
+Build the internal-test image and run it on ECS so the iOS client can reach the
+cooking assistant. The topology, its constraints, and why each one exists are in
+[ADR 0002](../adr/0002-internal-test-deployment-on-ecs.md); this runbook is the
+procedure only.
+
+**This is not a production deployment.** The image contains a test harness that
+mints access tokens and stands in for the backend, the public path is
+unencrypted, and the service is expected to be scaled to zero when nobody is
+testing.
+
+## Shape of a deploy
+
+Every deploy, by hand or from CI, is the same five steps. Nothing here is
+specific to this service:
+
+1. **Build** an image for the target CPU architecture.
+2. **Push** it under an immutable tag — the git commit, never `latest`, so that
+   "which code is running" has one answer.
+3. **Register** a new task definition revision pointing at that tag. Revisions
+   are append-only; the previous one stays registered and is the rollback
+   target.
+4. **Update** the service to the new revision and wait for it to stabilise.
+5. **Verify** against the real path a client uses, not only the health check.
+
+## Prerequisites
+
+- `docker` (with buildx), `aws` CLI v2, `git`, `python3`.
+- AWS credentials with permission to use ECR, ECS, ELBv2, IAM, Secrets Manager,
+  CloudWatch Logs, CloudWatch alarms (`cloudwatch:PutMetricAlarm`), and SNS
+  (topic creation and subscription).
+- An AI Studio API key for the model.
+- A VPC with at least two public subnets in different availability zones (the
+  load balancer requires two; Fargate tasks get public IPs so that outbound
+  calls to the model provider need no NAT gateway).
+- The testers' public egress IP address. Everything below restricts inbound
+  access to it, and that restriction is what stands in for TLS and real
+  authentication.
+
+Set the shell variables the commands below reuse:
+
+```bash
+export AWS_REGION=ap-northeast-2
+export AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+export PROJECT=naembii-ai-internal-test
+export ECR_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${PROJECT}"
+export AGENT_MODEL=gemini-3.1-flash-live-preview
+export TESTER_CIDR=203.0.113.10/32   # replace with the testers' egress IP
+```
+
+## One-time setup
+
+### 1. Image registry
+
+```bash
+aws ecr create-repository \
+  --repository-name "$PROJECT" \
+  --image-tag-mutability IMMUTABLE \
+  --image-scanning-configuration scanOnPush=true \
+  --region "$AWS_REGION"
+```
+
+Immutable tags mean a pushed tag can never be repointed at different bits, so a
+task definition revision always describes exactly one build.
+
+### 2. Log group
+
+```bash
+aws logs create-log-group --log-group-name "/ecs/${PROJECT}" --region "$AWS_REGION"
+aws logs put-retention-policy \
+  --log-group-name "/ecs/${PROJECT}" --retention-in-days 7 --region "$AWS_REGION"
+```
+
+Retention is deliberately short. Logs must never contain raw audio,
+transcripts, or tokens; a short window limits the damage if something slips
+through.
+
+### 3. Secrets
+
+Write each secret to a file first rather than passing it as an argument — a
+command-line secret lands in shell history and in the process list.
+
+```bash
+umask 077
+printf '%s' 'AI-STUDIO-KEY-HERE' > /tmp/google_api_key
+aws secretsmanager create-secret \
+  --name "${PROJECT}/google-api-key" \
+  --secret-string "file:///tmp/google_api_key" --region "$AWS_REGION"
+
+# The harness ignores this value, but the service requires it to start.
+python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > /tmp/backend_cred
+aws secretsmanager create-secret \
+  --name "${PROJECT}/backend-service-credential" \
+  --secret-string "file:///tmp/backend_cred" --region "$AWS_REGION"
+
+rm -f /tmp/google_api_key /tmp/backend_cred
+
+export GOOGLE_API_KEY_SECRET_ARN="$(aws secretsmanager describe-secret \
+  --secret-id "${PROJECT}/google-api-key" --region "$AWS_REGION" --query ARN --output text)"
+export BACKEND_SERVICE_CREDENTIAL_SECRET_ARN="$(aws secretsmanager describe-secret \
+  --secret-id "${PROJECT}/backend-service-credential" --region "$AWS_REGION" --query ARN --output text)"
+```
+
+### 4. Execution role
+
+The *execution* role is what ECS itself uses to pull the image, write logs, and
+read secrets before the container starts. The container's own code needs no AWS
+access here, so no task role is created.
+
+```bash
+cat > /tmp/trust.json <<'JSON'
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Service": "ecs-tasks.amazonaws.com" },
+    "Action": "sts:AssumeRole"
+  }]
+}
+JSON
+
+aws iam create-role \
+  --role-name "${PROJECT}-execution" \
+  --assume-role-policy-document file:///tmp/trust.json
+
+aws iam attach-role-policy \
+  --role-name "${PROJECT}-execution" \
+  --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+cat > /tmp/secrets-policy.json <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "secretsmanager:GetSecretValue",
+    "Resource": [
+      "${GOOGLE_API_KEY_SECRET_ARN}",
+      "${BACKEND_SERVICE_CREDENTIAL_SECRET_ARN}"
+    ]
+  }]
+}
+JSON
+
+aws iam put-role-policy \
+  --role-name "${PROJECT}-execution" \
+  --policy-name read-internal-test-secrets \
+  --policy-document file:///tmp/secrets-policy.json
+
+rm -f /tmp/trust.json /tmp/secrets-policy.json
+```
+
+### 5. Network
+
+```bash
+export VPC_ID=vpc-xxxxxxxx
+export SUBNET_IDS=subnet-aaaa,subnet-bbbb   # two public subnets, different AZs
+
+export ALB_SG="$(aws ec2 create-security-group --group-name "${PROJECT}-alb" \
+  --description "internal test ALB" --vpc-id "$VPC_ID" --query GroupId --output text)"
+export TASK_SG="$(aws ec2 create-security-group --group-name "${PROJECT}-task" \
+  --description "internal test task" --vpc-id "$VPC_ID" --query GroupId --output text)"
+
+# Only the testers reach the load balancer. With no TLS on the public path,
+# this rule is the primary access control — do not widen it to 0.0.0.0/0.
+aws ec2 authorize-security-group-ingress --group-id "$ALB_SG" \
+  --protocol tcp --port 80 --cidr "$TESTER_CIDR"
+
+# Only the load balancer reaches the containers.
+aws ec2 authorize-security-group-ingress --group-id "$TASK_SG" \
+  --protocol tcp --port 8000 --source-group "$ALB_SG"
+aws ec2 authorize-security-group-ingress --group-id "$TASK_SG" \
+  --protocol tcp --port 8800 --source-group "$ALB_SG"
+```
+
+### 6. Load balancer, target groups, listener rules
+
+An Application Load Balancer proxies WebSockets over an HTTP listener with no
+extra configuration — it forwards the `Upgrade` handshake as-is.
+
+```bash
+export ALB_ARN="$(aws elbv2 create-load-balancer --name "${PROJECT}" \
+  --type application --scheme internet-facing \
+  --subnets ${SUBNET_IDS//,/ } --security-groups "$ALB_SG" \
+  --query 'LoadBalancers[0].LoadBalancerArn' --output text)"
+
+# A voice session is silent for long stretches. uvicorn pings every 20s, which
+# refreshes the idle timer, but the deploy does not rely on that default alone.
+aws elbv2 modify-load-balancer-attributes --load-balancer-arn "$ALB_ARN" \
+  --attributes Key=idle_timeout.timeout_seconds,Value=300
+
+export TG_AI="$(aws elbv2 create-target-group --name "${PROJECT}-ai" \
+  --protocol HTTP --port 8000 --vpc-id "$VPC_ID" --target-type ip \
+  --health-check-path /readyz --health-check-interval-seconds 15 \
+  --query 'TargetGroups[0].TargetGroupArn' --output text)"
+
+export TG_HARNESS="$(aws elbv2 create-target-group --name "${PROJECT}-harness" \
+  --protocol HTTP --port 8800 --vpc-id "$VPC_ID" --target-type ip \
+  --health-check-path /healthz --health-check-interval-seconds 15 \
+  --query 'TargetGroups[0].TargetGroupArn' --output text)"
+
+for tg in "$TG_AI" "$TG_HARNESS"; do
+  aws elbv2 modify-target-group-attributes --target-group-arn "$tg" \
+    --attributes Key=deregistration_delay.timeout_seconds,Value=30
+done
+
+# Everything unrouted is refused, so the mock REST endpoints, the browser
+# proxy, and the JWKS path stay reachable only from inside the task.
+export LISTENER_ARN="$(aws elbv2 create-listener --load-balancer-arn "$ALB_ARN" \
+  --protocol HTTP --port 80 \
+  --default-actions 'Type=fixed-response,FixedResponseConfig={StatusCode=404,ContentType=text/plain,MessageBody=not found}' \
+  --query 'Listeners[0].ListenerArn' --output text)"
+
+aws elbv2 create-rule --listener-arn "$LISTENER_ARN" --priority 10 \
+  --conditions 'Field=path-pattern,Values=/v1/ai/realtime' \
+  --actions "Type=forward,TargetGroupArn=${TG_AI}"
+
+# Exactly the token path, not a prefix: the harness also serves JWKS, the
+# bootstrap stub, mock REST, and a browser proxy, and none of those may be
+# reachable from outside the task.
+aws elbv2 create-rule --listener-arn "$LISTENER_ARN" --priority 20 \
+  --conditions 'Field=path-pattern,Values=/internal-test/v1/access-tokens' \
+  --actions "Type=forward,TargetGroupArn=${TG_HARNESS}"
+
+export PUBLIC_BASE_URL="http://$(aws elbv2 describe-load-balancers \
+  --load-balancer-arns "$ALB_ARN" --query 'LoadBalancers[0].DNSName' --output text)"
+echo "$PUBLIC_BASE_URL"
+```
+
+`PUBLIC_BASE_URL` is both the address the client uses and the `iss` claim the
+harness stamps into tokens, so it must not change between the two containers.
+
+### 7. Memory alarm
+
+ADK holds a session's streamed audio in memory for the life of that session
+(T-016), so task memory grows with use rather than settling. This alarm is what
+carries that risk while T-016 is open.
+
+```bash
+aws sns create-topic --name "${PROJECT}-alerts"
+export ALERT_TOPIC_ARN="$(aws sns list-topics \
+  --query "Topics[?ends_with(TopicArn, ':${PROJECT}-alerts')].TopicArn" --output text)"
+aws sns subscribe --topic-arn "$ALERT_TOPIC_ARN" \
+  --protocol email --notification-endpoint you@example.com   # confirm from the mail
+
+aws cloudwatch put-metric-alarm \
+  --alarm-name "${PROJECT}-memory" \
+  --namespace AWS/ECS --metric-name MemoryUtilization \
+  --dimensions "Name=ClusterName,Value=${PROJECT}" "Name=ServiceName,Value=${PROJECT}" \
+  --statistic Average --period 300 --evaluation-periods 2 --threshold 80 \
+  --comparison-operator GreaterThanThreshold --treat-missing-data notBreaching \
+  --alarm-actions "$ALERT_TOPIC_ARN"
+```
+
+80% of the task's 2048 MiB across two five-minute periods is a "stop and look"
+signal, not a hard limit — if it fires during a long session, end that session
+and record how long it ran before deciding whether T-016 blocks longer tests.
+
+### 8. Cluster and service
+
+`create-service` needs a task definition that already exists, so the very first
+build happens between these two commands.
+
+```bash
+aws ecs create-cluster --cluster-name "$PROJECT"
+```
+
+Now run **Build and register a revision** below once, then come back and create
+the service:
+
+```bash
+aws ecs create-service \
+  --cluster "$PROJECT" --service-name "$PROJECT" \
+  --task-definition "$PROJECT" --desired-count 1 --launch-type FARGATE \
+  --deployment-configuration 'minimumHealthyPercent=0,maximumPercent=100' \
+  --health-check-grace-period-seconds 60 \
+  --network-configuration "awsvpcConfiguration={subnets=[${SUBNET_IDS}],securityGroups=[${TASK_SG}],assignPublicIp=ENABLED}" \
+  --load-balancers \
+    "targetGroupArn=${TG_AI},containerName=ai-server,containerPort=8000" \
+    "targetGroupArn=${TG_HARNESS},containerName=harness,containerPort=8800"
+
+aws ecs wait services-stable --cluster "$PROJECT" --services "$PROJECT"
+```
+
+`create-service` already launches the task, so a first-time operator goes
+straight from here to **Verify**. **Roll out** is for later revisions only —
+running it now would force a second, pointless deployment.
+
+`minimumHealthyPercent=0` with `maximumPercent=100` makes replacement
+stop-before-start: the old task is fully gone before the new one starts. That
+costs a downtime window on every deploy and is required here, because the
+harness generates its signing key in memory — two overlapping tasks would mint
+tokens the other task cannot verify. It stops being necessary once T-022 moves
+the key into Secrets Manager.
+
+`assignPublicIp=ENABLED` is what lets the task reach the model provider without
+a NAT gateway. The task is still not directly reachable: its security group
+only accepts traffic from the load balancer.
+
+## Build and register a revision
+
+Run this on the first deploy (from step 8 above) and on every later one.
+
+```bash
+export IMAGE_TAG="$(git rev-parse --short HEAD)"
+
+aws ecr get-login-password --region "$AWS_REGION" \
+  | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+# The task definition asks for ARM64; build for it explicitly rather than
+# relying on the build host. --provenance=false keeps the push a plain image
+# manifest instead of an index, which ECS resolves without surprises.
+docker buildx build \
+  --platform linux/arm64 \
+  --provenance=false \
+  --tag "${ECR_URI}:${IMAGE_TAG}" \
+  --push .
+
+# Render the committed template. Missing variables fail here rather than
+# producing a task definition with a literal "${...}" in it.
+python3 -c 'import os,string,sys; sys.stdout.write(string.Template(sys.stdin.read()).substitute(os.environ))' \
+  < deploy/ecs/task-definition.json > /tmp/task-definition.rendered.json
+
+aws ecs register-task-definition --cli-input-json file:///tmp/task-definition.rendered.json
+```
+
+On the first deploy, stop here and go back to step 8 to create the service.
+
+## Roll out
+
+```bash
+# --desired-count 1 also restarts a service that was scaled to zero after the
+# last test; without it "services-stable" succeeds against an empty service.
+aws ecs update-service --cluster "$PROJECT" --service "$PROJECT" \
+  --task-definition "$PROJECT" --desired-count 1 --force-new-deployment
+
+aws ecs wait services-stable --cluster "$PROJECT" --services "$PROJECT"
+```
+
+A rollout ends every live session: uvicorn closes open WebSockets with code 1012
+before the application's own drain runs. Tell testers before rolling out.
+
+The container is given 120 seconds to stop (`stopTimeout`) because the shutdown
+path composes three bounds that do not overlap: uvicorn waits up to
+`server.graceful_shutdown_timeout_seconds` (30) for connection tasks, and only
+*then* runs the application's lifespan shutdown, which spends up to
+`realtime.shutdown_grace_seconds` (15) draining live runtimes and up to another
+15 closing adapter resources. Worst case is about 60 seconds, so 120 leaves real
+margin instead of racing `SIGKILL`. Changing any of those three settings means
+rechecking this arithmetic.
+
+## Verify
+
+A green health check is not evidence the assistant works. `/readyz` reports that
+adapters are wired, not that the model is reachable — a task with a bad API key
+still reports ready and fails every session at `assistant.ready`.
+
+```bash
+# 1. Both target groups healthy. Health checks go straight to the container and
+#    bypass listener rules, which is why /readyz and /healthz work here while
+#    staying unreachable from the internet.
+aws elbv2 describe-target-health --target-group-arn "$TG_AI" \
+  --query 'TargetHealthDescriptions[].TargetHealth.State'
+aws elbv2 describe-target-health --target-group-arn "$TG_HARNESS" \
+  --query 'TargetHealthDescriptions[].TargetHealth.State'
+
+# 2. Unrouted paths are refused by the listener, not by the app (expect 404).
+curl -sS -o /dev/null -w '%{http_code}\n' "${PUBLIC_BASE_URL}/jwks.json"
+
+# 3. Startup logs, both containers.
+aws logs tail "/ecs/${PROJECT}" --since 10m --follow
+```
+
+Both containers healthy means the processes started and their configuration
+validated — nothing more. The real acceptance check is end to end and needs the
+client: request a token, open `ws://${PUBLIC_BASE_URL#http://}/v1/ai/realtime`
+with it in an `Authorization: Bearer` header, send `session.attach`, wait for
+`session.attached` then `assistant.ready`, speak one utterance, confirm audio
+comes back, and send `assistant.close`. Until T-022 adds the token endpoint
+there is no way to obtain a token, so this check cannot run yet — which means
+this deployment is not usable by iOS until T-022 lands.
+
+## Rollback
+
+Task definition revisions are immutable and never deleted, so rollback is
+pointing the service at the previous number.
+
+```bash
+aws ecs describe-services --cluster "$PROJECT" --services "$PROJECT" \
+  --query 'services[0].taskDefinition'
+
+aws ecs update-service --cluster "$PROJECT" --service "$PROJECT" \
+  --task-definition "${PROJECT}:<previous-revision>"
+aws ecs wait services-stable --cluster "$PROJECT" --services "$PROJECT"
+```
+
+## Start and stop testing
+
+Scale to zero whenever a test session ends. The service holds a live model
+connection per user and bills for it; an idle deployment left running is the
+main cost risk here.
+
+```bash
+# Stop
+aws ecs update-service --cluster "$PROJECT" --service "$PROJECT" --desired-count 0
+
+# Start again on the currently registered revision
+aws ecs update-service --cluster "$PROJECT" --service "$PROJECT" --desired-count 1
+aws ecs wait services-stable --cluster "$PROJECT" --services "$PROJECT"
+```
+
+Starting again gives the task a new public IP and a new harness signing key, so
+every client must request a fresh token — tokens minted before the stop are
+worthless.
+
+To remove everything: delete the memory alarm and the SNS topic, then the
+service and cluster, the listener and load balancer, both target groups, the two
+security groups, the log group, the secrets, the execution role, and the ECR
+repository — in that order.
+
+```bash
+aws cloudwatch delete-alarms --alarm-names "${PROJECT}-memory"
+aws sns delete-topic --topic-arn "$ALERT_TOPIC_ARN"
+```
+
+## Known limits
+
+- **The public path is unencrypted.** Tokens, audio, and transcripts cross the
+  internet in the clear. The security group restriction is what keeps this
+  bounded; widening it removes the only control. This reverses to TLS when the
+  planned domain is available.
+- **Remote diagnosis is thin until T-011.** Application logs carry
+  `error_code` and `correlation_id` through the logging `extra` field, which the
+  current formatter drops, and handshake-time rejections never reach the client
+  as a close code. Expect to read logs alongside the tester rather than from
+  them alone.
+- **The harness signing key lives in task memory until T-022.** Restarting only
+  the harness container invalidates every token the service has already cached
+  by key id, and the service will keep rejecting new tokens until it also
+  restarts. Restart the whole task, not one container.
+- **Long sessions grow task memory** (T-016). Watch the memory metric on the
+  first full-length session rather than assuming the limit holds.
