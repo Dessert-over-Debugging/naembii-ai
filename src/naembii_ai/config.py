@@ -135,9 +135,9 @@ class AgentSettings(_ConfigurationModel):
     live_output_queue_capacity: PositiveInt = 64
     # Provider로 보내기 전 입력(오디오·활동 신호·진행 상태)을 보관할 최대
     # 개수입니다. Provider 전송이 멈춘 연결이 프로세스 메모리를 무한정 쓰지
-    # 않게 막습니다. 하한이 있는 이유: 발화 하나가 시작될 때 활동 신호·진행
-    # 상태·첫 오디오가 연달아 들어가고 그 사이에 소비자가 돌지 않을 수 있어,
-    # 그보다 작은 값은 정상 발화를 무조건 실패시킵니다.
+    # 않게 막습니다. 하한 4는 발화 하나를 이루는 최소 입력 개수입니다 — 활동
+    # 시작·진행 상태·첫 오디오·활동 종료. 소비자가 그 사이에 돌지 않을 수 있어,
+    # 이보다 작은 값은 정상 발화 하나도 담지 못해 무조건 실패시킵니다.
     live_input_queue_capacity: Annotated[int, Field(ge=4)] = 256
 
 
