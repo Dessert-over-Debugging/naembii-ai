@@ -27,15 +27,12 @@
         { "name": "NAEMBII_AI_ENVIRONMENT", "value": "development" },
         { "name": "NAEMBII_AI_SERVER__HOST", "value": "0.0.0.0" },
         { "name": "NAEMBII_AI_SERVER__PORT", "value": "8000" },
-        { "name": "NAEMBII_AI_SERVER__GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS", "value": "30" },
         { "name": "NAEMBII_AI_AUTH__ISSUER", "value": "${PUBLIC_BASE_URL}" },
         { "name": "NAEMBII_AI_AUTH__AUDIENCE", "value": "naembii-ai" },
         { "name": "NAEMBII_AI_AUTH__JWKS_URL", "value": "http://127.0.0.1:8800/jwks.json" },
         { "name": "NAEMBII_AI_BACKEND__BASE_URL", "value": "http://127.0.0.1:8800" },
         { "name": "NAEMBII_AI_AGENT__MODEL", "value": "${AGENT_MODEL}" },
-        { "name": "NAEMBII_AI_REALTIME__MAX_CONNECTIONS", "value": "5" },
-        { "name": "NAEMBII_AI_OBSERVABILITY__LOG_LEVEL", "value": "INFO" },
-        { "name": "NAEMBII_AI_OBSERVABILITY__DEPENDENCY_LOG_LEVEL", "value": "WARNING" }
+        { "name": "NAEMBII_AI_REALTIME__MAX_CONNECTIONS", "value": "5" }
       ],
       "secrets": [
         {

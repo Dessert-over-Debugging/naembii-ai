@@ -365,11 +365,13 @@ before the application's own drain runs. Tell testers before rolling out.
 
 The container is given 120 seconds to stop (`stopTimeout`) because the shutdown
 path composes three bounds that do not overlap: uvicorn waits up to
-`server.graceful_shutdown_timeout_seconds` (30) for connection tasks, and only
-*then* runs the application's lifespan shutdown, which spends up to
-`realtime.shutdown_grace_seconds` (15) draining live runtimes and up to another
-15 closing adapter resources. Worst case is about 60 seconds, so 120 leaves real
-margin instead of racing `SIGKILL`. Changing any of those three settings means
+`server.graceful_shutdown_timeout_seconds` (30, a code default in `config.py`)
+for connection tasks, and only *then* runs the application's lifespan shutdown,
+which spends up to `realtime.shutdown_grace_seconds` (15, from `config.yaml`)
+draining live runtimes and up to another 15 closing adapter resources. Worst
+case is about 60 seconds, so 120 leaves real margin instead of racing
+`SIGKILL`. The deployment does not restate those two values — repeating a
+default only creates a second place to drift — but changing either one means
 rechecking this arithmetic.
 
 ## Verify
