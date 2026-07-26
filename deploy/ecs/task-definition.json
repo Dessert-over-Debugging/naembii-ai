@@ -1,0 +1,114 @@
+{
+  "family": "naembii-ai-internal-test",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "1024",
+  "memory": "2048",
+  "runtimePlatform": {
+    "cpuArchitecture": "ARM64",
+    "operatingSystemFamily": "LINUX"
+  },
+  "executionRoleArn": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/naembii-ai-internal-test-execution",
+  "containerDefinitions": [
+    {
+      "name": "ai-server",
+      "image": "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/naembii-ai-internal-test:${IMAGE_TAG}",
+      "essential": true,
+      "command": ["/app/.venv/bin/naembii-ai"],
+      "memoryReservation": 1536,
+      "portMappings": [
+        {
+          "name": "ai-server",
+          "containerPort": 8000,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        { "name": "NAEMBII_AI_ENVIRONMENT", "value": "development" },
+        { "name": "NAEMBII_AI_SERVER__HOST", "value": "0.0.0.0" },
+        { "name": "NAEMBII_AI_SERVER__PORT", "value": "8000" },
+        { "name": "NAEMBII_AI_SERVER__GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS", "value": "30" },
+        { "name": "NAEMBII_AI_AUTH__ISSUER", "value": "${PUBLIC_BASE_URL}" },
+        { "name": "NAEMBII_AI_AUTH__AUDIENCE", "value": "naembii-ai" },
+        { "name": "NAEMBII_AI_AUTH__JWKS_URL", "value": "http://127.0.0.1:8800/jwks.json" },
+        { "name": "NAEMBII_AI_BACKEND__BASE_URL", "value": "http://127.0.0.1:8800" },
+        { "name": "NAEMBII_AI_AGENT__MODEL", "value": "${AGENT_MODEL}" },
+        { "name": "NAEMBII_AI_REALTIME__MAX_CONNECTIONS", "value": "5" },
+        { "name": "NAEMBII_AI_OBSERVABILITY__LOG_LEVEL", "value": "INFO" },
+        { "name": "NAEMBII_AI_OBSERVABILITY__DEPENDENCY_LOG_LEVEL", "value": "WARNING" }
+      ],
+      "secrets": [
+        {
+          "name": "GOOGLE_API_KEY",
+          "valueFrom": "${GOOGLE_API_KEY_SECRET_ARN}"
+        },
+        {
+          "name": "NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL",
+          "valueFrom": "${BACKEND_SERVICE_CREDENTIAL_SECRET_ARN}"
+        }
+      ],
+      "stopTimeout": 120,
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8000/healthz\", timeout=3)' || exit 1"
+        ],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 30
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/naembii-ai-internal-test",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "ai-server"
+        }
+      }
+    },
+    {
+      "name": "harness",
+      "image": "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/naembii-ai-internal-test:${IMAGE_TAG}",
+      "essential": true,
+      "command": ["/app/.venv/bin/python", "-u", "/app/tests/manual/harness_server.py"],
+      "memoryReservation": 256,
+      "portMappings": [
+        {
+          "name": "harness",
+          "containerPort": 8800,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        { "name": "HARNESS_HOST", "value": "0.0.0.0" },
+        { "name": "HARNESS_PORT", "value": "8800" },
+        { "name": "HARNESS_ISSUER", "value": "${PUBLIC_BASE_URL}" },
+        { "name": "HARNESS_AUDIENCE", "value": "naembii-ai" },
+        {
+          "name": "HARNESS_AI_SERVER_WS_URL",
+          "value": "ws://127.0.0.1:8000/v1/ai/realtime"
+        }
+      ],
+      "stopTimeout": 30,
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8800/healthz\", timeout=3)' || exit 1"
+        ],
+        "interval": 30,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 15
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/naembii-ai-internal-test",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "harness"
+        }
+      }
+    }
+  ]
+}
