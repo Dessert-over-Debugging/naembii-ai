@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from naembii_ai.main import create_production_app
+from naembii_ai.main import create_production_app, main
 from naembii_ai.modules.cooking_assistant.application.connection_lifecycle import (
     AUTH_OR_PROTOCOL_CLOSE_CODE,
 )
@@ -83,3 +83,27 @@ def test_production_app_serves_realtime_route_with_real_verifier(
         pass
 
     assert closed.value.code == AUTH_OR_PROTOCOL_CLOSE_CODE
+
+
+def test_main_pins_server_limits_to_configured_values(
+    isolated_cwd: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_required_environment(monkeypatch)
+    monkeypatch.setenv("NAEMBII_AI_REALTIME__MAX_TEXT_FRAME_BYTES", "20000")
+    monkeypatch.setenv("NAEMBII_AI_REALTIME__MAX_BINARY_FRAME_BYTES", "40000")
+    monkeypatch.setenv("NAEMBII_AI_SERVER__GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS", "45")
+
+    recorded: dict[str, object] = {}
+
+    def record_run(app: object, **options: object) -> None:
+        recorded.update(options)
+
+    monkeypatch.setattr("naembii_ai.main.uvicorn.run", record_run)
+
+    main()
+
+    # 전송 계층 상한을 공개 프레임 상한에 맞추지 않으면, uvicorn 기본값(16MiB)
+    # 아래의 큰 프레임이 메모리에 다 조립된 뒤에야 애플리케이션이 거부합니다.
+    assert recorded["ws_max_size"] == 40000
+    assert recorded["timeout_graceful_shutdown"] == 45

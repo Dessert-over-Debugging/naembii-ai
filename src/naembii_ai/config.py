@@ -146,6 +146,10 @@ class ServerSettings(_ConfigurationModel):
 
     host: NonEmptyString = "0.0.0.0"
     port: Annotated[int, Field(ge=1, le=65535)] = 8000
+    # SIGTERM을 받은 뒤 남은 연결 처리를 끝낼 때까지 기다리는 최대 시간입니다.
+    # 배포 플랫폼이 컨테이너를 강제 종료하는 시간(예: ECS stopTimeout)보다
+    # 짧아야 정리 경로가 중간에 잘리지 않습니다.
+    graceful_shutdown_timeout_seconds: PositiveInt = 30
 
 
 class ObservabilitySettings(_ConfigurationModel):
