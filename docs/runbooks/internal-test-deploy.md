@@ -172,9 +172,69 @@ rm -f /tmp/trust.json /tmp/secrets-policy.json
 
 ### 5. Network
 
+First find out whether the account already has a usable VPC in this region:
+
 ```bash
-export VPC_ID=vpc-xxxxxxxx
-export SUBNET_IDS=subnet-aaaa,subnet-bbbb   # two public subnets, different AZs
+aws ec2 describe-vpcs --region "$AWS_REGION" \
+  --query 'Vpcs[].{VPC:VpcId,CIDR:CidrBlock,Default:IsDefault}' --output table
+```
+
+If that lists a VPC with public subnets in two availability zones, reuse it and
+skip to "Security groups" below. Otherwise — a sandbox or a fresh account often
+has no default VPC — create a minimal one. Everything here is public-subnet
+only, which is what lets Fargate tasks reach the model provider without a NAT
+gateway.
+
+```bash
+export VPC_ID="$(aws ec2 create-vpc --cidr-block 10.0.0.0/16 --region "$AWS_REGION" \
+  --tag-specifications "ResourceType=vpc,Tags=[{Key=Name,Value=${PROJECT}}]" \
+  --query 'Vpc.VpcId' --output text)"
+
+# DNS names are required for ECR pulls and for the load balancer's own hostname.
+aws ec2 modify-vpc-attribute --vpc-id "$VPC_ID" --enable-dns-support --region "$AWS_REGION"
+aws ec2 modify-vpc-attribute --vpc-id "$VPC_ID" --enable-dns-hostnames --region "$AWS_REGION"
+
+# Two subnets in different AZs — the load balancer requires at least two.
+AZ_A="$(aws ec2 describe-availability-zones --region "$AWS_REGION" \
+  --query 'AvailabilityZones[0].ZoneName' --output text)"
+AZ_B="$(aws ec2 describe-availability-zones --region "$AWS_REGION" \
+  --query 'AvailabilityZones[1].ZoneName' --output text)"
+
+SUBNET_A="$(aws ec2 create-subnet --vpc-id "$VPC_ID" --cidr-block 10.0.1.0/24 \
+  --availability-zone "$AZ_A" --region "$AWS_REGION" \
+  --tag-specifications "ResourceType=subnet,Tags=[{Key=Name,Value=${PROJECT}-a}]" \
+  --query 'Subnet.SubnetId' --output text)"
+SUBNET_B="$(aws ec2 create-subnet --vpc-id "$VPC_ID" --cidr-block 10.0.2.0/24 \
+  --availability-zone "$AZ_B" --region "$AWS_REGION" \
+  --tag-specifications "ResourceType=subnet,Tags=[{Key=Name,Value=${PROJECT}-b}]" \
+  --query 'Subnet.SubnetId' --output text)"
+
+# An internet gateway plus a default route is what makes these subnets public.
+IGW_ID="$(aws ec2 create-internet-gateway --region "$AWS_REGION" \
+  --tag-specifications "ResourceType=internet-gateway,Tags=[{Key=Name,Value=${PROJECT}}]" \
+  --query 'InternetGateway.InternetGatewayId' --output text)"
+aws ec2 attach-internet-gateway --vpc-id "$VPC_ID" --internet-gateway-id "$IGW_ID" \
+  --region "$AWS_REGION"
+
+RTB_ID="$(aws ec2 create-route-table --vpc-id "$VPC_ID" --region "$AWS_REGION" \
+  --tag-specifications "ResourceType=route-table,Tags=[{Key=Name,Value=${PROJECT}}]" \
+  --query 'RouteTable.RouteTableId' --output text)"
+aws ec2 create-route --route-table-id "$RTB_ID" --destination-cidr-block 0.0.0.0/0 \
+  --gateway-id "$IGW_ID" --region "$AWS_REGION"
+for s in "$SUBNET_A" "$SUBNET_B"; do
+  aws ec2 associate-route-table --route-table-id "$RTB_ID" --subnet-id "$s" --region "$AWS_REGION"
+done
+
+export SUBNET_IDS="${SUBNET_A},${SUBNET_B}"
+echo "VPC=$VPC_ID  SUBNETS=$SUBNET_IDS"
+```
+
+#### Security groups
+
+```bash
+# Reusing an existing VPC? Set these two yourself before continuing:
+# export VPC_ID=vpc-xxxxxxxx
+# export SUBNET_IDS=subnet-aaaa,subnet-bbbb   # two public subnets, different AZs
 
 export ALB_SG="$(aws ec2 create-security-group --group-name "${PROJECT}-alb" \
   --description "internal test ALB" --vpc-id "$VPC_ID" --query GroupId --output text)"
@@ -456,7 +516,10 @@ worthless.
 To remove everything: delete the memory alarm and the SNS topic, then the
 service and cluster, the listener and load balancer, both target groups, the two
 security groups, the log group, the secrets, the execution role, and the ECR
-repository — in that order.
+repository — in that order. If step 5 created a VPC, delete its route table,
+internet gateway (detach first), subnets, and the VPC last; a VPC will refuse to
+delete while the load balancer's network interfaces still exist, so let the load
+balancer finish deleting before trying.
 
 ```bash
 aws cloudwatch delete-alarms --alarm-names "${PROJECT}-memory"
