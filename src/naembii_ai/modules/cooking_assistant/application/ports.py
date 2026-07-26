@@ -12,6 +12,7 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
 )
 from naembii_ai.modules.cooking_assistant.domain import (
     BootstrapContext,
+    ClientCookingContext,
     PromptContext,
     VerifiedPrincipal,
 )
@@ -165,6 +166,18 @@ class AgentSession(Protocol):
         전파되며, 이 호출 자체는 예외를 던지지 않습니다.
 
         실패는 _receive의 3가지 경우가 잡는 것.
+        """
+        ...
+
+    def update_client_context(self, context: ClientCookingContext) -> None:
+        """발화 시점의 클라이언트 진행 상태를 모델 대화에 반영합니다.
+
+        계약상 각 발화는 최신 진행 상태를 기준으로 하지만, 시스템 프롬프트는
+        연결 시점에 고정되므로 이후 변화는 이 경로로만 모델에 도달합니다.
+
+        `send_audio_chunk`와 같은 fire-and-forget입니다. 큐에 넣기만 하고 Provider
+        수신은 확인하지 않으며, 입력 큐가 가득 차면 세션 실패로 기록되어
+        wait_for_failure로 전파됩니다(이 호출 자체는 예외를 던지지 않습니다).
         """
         ...
 

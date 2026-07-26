@@ -102,7 +102,9 @@ Requires real dependencies:
 `tests/manual/mock_recipes.json` + recipe-aware backend bootstrap + WebSocket
 proxy that adds the `Authorization` header browsers cannot set) plus a browser
 page with a recipe picker, push-to-talk microphone capture (16 kHz PCM), 24 kHz
-playback, live transcript panes, and an event log.
+playback, live transcript panes, an event log, and an app-screen row that moves
+the mock player state (step, playback, video position, timer) the way a user
+tapping the app would.
 
 The page also carries the barge-in reference behaviour handed to the client
 team: pressing the microphone stops playback, drops the scheduled buffers, and
@@ -150,6 +152,25 @@ ID flow, and the audio format in client terms.
    event flow (`response.started` → `response.audio.started` → binary
    audio + transcripts → `response.audio.ended` → `response.completed`)
    and audible playback. 정상 종료 sends `assistant.close`.
+
+5. To check that the assistant follows screen changes it was never told
+   about, use the app-screen row. Those buttons mutate the mock player
+   only — they send nothing to the server, so the model can learn the new
+   state only from the `client_context` attached to the next
+   `input_audio.started`.
+
+   ```
+   ask "지금 몇 단계야?"        → the assistant answers 1단계
+   press 다음 단계 ▶ twice      → the row reads 3단계; the log shows
+                                 "화면 조작 … (서버에 알리지 않음)"
+   ask "지금 몇 단계야?"        → the assistant must answer 3단계
+   ```
+
+   A stale answer (still 1단계) means the utterance-time context update did
+   not reach the model. Voice commands such as "3단계로 가줘" do **not**
+   test this path: the resulting `tool.result` already carries
+   `client_state` back to the model, so the answer would be right either
+   way.
 
 The harness signing key is generated in memory at startup and never
 persisted. The harness is a manual development aid only — it is not part

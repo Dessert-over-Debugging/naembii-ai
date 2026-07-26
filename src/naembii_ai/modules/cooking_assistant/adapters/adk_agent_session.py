@@ -21,7 +21,10 @@ from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
 from naembii_ai.config import AgentSettings
-from naembii_ai.modules.cooking_assistant.agent import build_system_instruction
+from naembii_ai.modules.cooking_assistant.agent import (
+    build_system_instruction,
+    render_client_context_update,
+)
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentAudioChunk,
     AgentOutput,
@@ -36,7 +39,11 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     ClientCommandExecutor,
     ClientCommandSpec,
 )
-from naembii_ai.modules.cooking_assistant.domain import PromptContext, VerifiedPrincipal
+from naembii_ai.modules.cooking_assistant.domain import (
+    ClientCookingContext,
+    PromptContext,
+    VerifiedPrincipal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +71,24 @@ class _OutputStreamEnd:
 
 
 _OUTPUT_STREAM_END = _OutputStreamEnd()
+
+
+def supports_realtime_text_context(model: str) -> bool:
+    """클라이언트 상태를 새 사용자 턴 없이 전달할 수 있는 모델인지 확인합니다.
+
+    현재 단계·영상 위치·타이머 같은 상태는 모델이 참고만 해야 하며, 이 정보만
+    보고 새 답변을 시작하면 안 됩니다. 하지만 ADK는 Gemini 3.x Live가 아닌
+    모델에서 상태 정보를 "완료된 사용자 메시지"로 전달하므로, 사용자가 말하지
+    않아도 모델이 답할 수 있습니다.
+
+    이를 막기 위해 동작을 확인한 Gemini 3.x Live 모델만 허용합니다. 번역 전용
+    모델과 경로 형태의 모델 이름은 지원 여부가 확실하지 않아 거부합니다.
+    """
+    return (
+        model.startswith("gemini-3.")
+        and "-live" in model
+        and not model.startswith("gemini-3.5-live-translate")
+    )
 
 
 def _parse_pcm_sample_rate(mime_type: str) -> int | None:
@@ -391,6 +416,25 @@ class AdkAgentSession:
         except asyncio.QueueFull:
             self._record_input_overflow()
 
+    def update_client_context(self, context: ClientCookingContext) -> None:
+        """발화 시점 진행 상태를 realtime 텍스트로 Provider 대화에 넣습니다.
+
+        오디오와 같은 realtime 채널로 보내야 발화 경계(activity) 안에 들어가고,
+        모델이 이 텍스트 자체에 답해 버리지 않습니다. ADK는 단일 텍스트 파트
+        Content를 그 채널로 보내며, 그 조건은 팩토리가 시작 단계에서 확인합니다.
+        """
+        if self._close_requested:
+            return
+        try:
+            self._live_request_queue.send_content(
+                types.Content(
+                    role="user",
+                    parts=[types.Part(text=render_client_context_update(context))],
+                )
+            )
+        except asyncio.QueueFull:
+            self._record_input_overflow()
+
     def start_user_activity(self) -> None:
         """클라이언트 VAD의 발화 시작 신호를 Provider에 전달합니다."""
         if self._close_requested:
@@ -704,6 +748,10 @@ class AdkAgentSessionFactory:
         client_command_specs: Sequence[ClientCommandSpec] = (),
         runtime_builder: AdkRuntimeBuilder | None = None,
     ) -> None:
+        if not supports_realtime_text_context(agent_settings.model):
+            # 발화마다 진행 상태를 넣는 경로가 이 모델에서 어떻게 전송될지
+            # 확실하지 않으면, 첫 사용자 연결이 아니라 프로세스 시작에서 막습니다.
+            raise ValueError("configured model does not support realtime text context updates")
         self._settings = agent_settings
         # 공개 오디오 계약(전송 계층 소유)은 조립 시점에 값으로 주입받아,
         # 어댑터가 특정 전송 버전에 직접 의존하지 않게 합니다.
@@ -825,4 +873,5 @@ __all__ = [
     "AdkRuntimeBundle",
     "AdkSessionService",
     "ClientCommandTool",
+    "supports_realtime_text_context",
 ]

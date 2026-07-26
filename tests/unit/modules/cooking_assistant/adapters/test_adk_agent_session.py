@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 from google.adk.agents import LiveRequestQueue
 from google.adk.agents.run_config import RunConfig
+from google.adk.models.gemini_llm_connection import GeminiLlmConnection
 from google.adk.tools.base_tool import BaseTool
 from google.genai import types
 
@@ -16,7 +17,9 @@ from naembii_ai.config import AgentSettings
 from naembii_ai.modules.cooking_assistant.adapters.adk_agent_session import (
     AdkAgentSessionFactory,
     AdkRuntimeBundle,
+    supports_realtime_text_context,
 )
+from naembii_ai.modules.cooking_assistant.agent import render_client_context_update
 from naembii_ai.modules.cooking_assistant.agent.command_descriptions import (
     CLIENT_COMMAND_DESCRIPTIONS,
 )
@@ -370,6 +373,7 @@ class FakeRuntimeBuilder:
 
 def create_agent_settings(
     *,
+    model: str = "gemini-3.1-flash-live-test",
     voice_name: str | None = "Aoede",
     session_resumption_enabled: bool = True,
     context_window_compression_enabled: bool = True,
@@ -379,7 +383,7 @@ def create_agent_settings(
     upstream_ready_timeout_seconds: float = 1.0,
 ) -> AgentSettings:
     return AgentSettings(
-        model="gemini-live-test-model",
+        model=model,
         voice_name=voice_name,
         session_resumption_enabled=session_resumption_enabled,
         context_window_compression_enabled=context_window_compression_enabled,
@@ -433,6 +437,15 @@ def create_prompt_context() -> PromptContext:
             playback_state="PLAYING",
             timer=None,
         ),
+    )
+
+
+def create_client_context(*, current_step_index: int = 0) -> ClientCookingContext:
+    return ClientCookingContext(
+        current_step_index=current_step_index,
+        video_position_ms=0,
+        playback_state="PLAYING",
+        timer=None,
     )
 
 
@@ -1173,7 +1186,7 @@ async def test_input_queue_overflow_fails_session_instead_of_growing() -> None:
     runner = FakeLiveRunner(behavior="fail_on_trigger")  # 입력을 소비하지 않고 대기
     builder = FakeRuntimeBuilder(runner=runner)
     factory = create_factory(
-        create_agent_settings(live_input_queue_capacity=2),
+        create_agent_settings(live_input_queue_capacity=4),
         runtime_builder=builder,
     )
     session = await factory.start(
@@ -1182,7 +1195,7 @@ async def test_input_queue_overflow_fails_session_instead_of_growing() -> None:
         client_commands=RecordingClientCommands(),
     )
 
-    for _ in range(3):
+    for _ in range(5):
         session.send_audio_chunk(b"\x00\x01")
 
     # Provider가 입력을 소비하지 못하면 무한 버퍼링 대신 실패로 끝나야 합니다.
@@ -1206,8 +1219,124 @@ async def test_input_sends_after_close_are_ignored() -> None:
     session.send_audio_chunk(b"\x00\x01")
     session.start_user_activity()
     session.end_user_activity()
+    session.update_client_context(create_client_context())
 
     assert session.startup_failure() is None
+
+
+async def test_client_context_update_is_sent_as_a_single_text_content() -> None:
+    # ADK는 단일 텍스트 파트 Content일 때만 이 입력을 realtime 텍스트로 보냅니다.
+    # 파트가 여러 개이거나 비어 있으면 조용히 다른 전송 경로로 빠지므로,
+    # 어댑터가 만드는 Content의 형태 자체를 고정합니다.
+    runner = FakeLiveRunner(behavior="fail_on_trigger")  # 입력을 소비하지 않고 대기
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    session.start_user_activity()
+    session.update_client_context(create_client_context(current_step_index=2))
+
+    queue = session._live_request_queue
+    queue._queue.get_nowait()  # activity_start
+    request = queue._queue.get_nowait()
+    assert request.partial is False
+    assert request.content is not None
+    assert request.content.role == "user"
+    assert request.content.parts is not None
+    assert len(request.content.parts) == 1
+    text = request.content.parts[0].text
+    assert text
+    # 말하기용 번호(0-based + 1)로 시스템 프롬프트의 단계 목록과 기준을 맞춥니다.
+    assert "3단계" in text
+
+    await session.close()
+
+
+async def test_context_update_overflow_fails_session_instead_of_growing() -> None:
+    runner = FakeLiveRunner(behavior="fail_on_trigger")  # 입력을 소비하지 않고 대기
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        create_agent_settings(live_input_queue_capacity=4),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    for _ in range(5):
+        session.update_client_context(create_client_context())
+
+    # 오디오와 같은 경로로 상한을 지켜야 문맥 갱신이 메모리 우회로가 되지 않습니다.
+    with pytest.raises(AgentSessionStreamError):
+        await asyncio.wait_for(session.wait_for_failure(), timeout=1.0)
+
+    await session.close()
+
+
+class FakeGeminiSession:
+    """ADK가 Provider 세션에 무엇을 보내는지만 기록합니다(네트워크 없음)."""
+
+    def __init__(self) -> None:
+        self.realtime_texts: list[str] = []
+        self.client_contents: list[object] = []
+
+    async def send_realtime_input(self, **kwargs: Any) -> None:
+        text = kwargs.get("text")
+        if text is not None:
+            self.realtime_texts.append(text)
+
+    # 인자 이름은 SDK 시그니처를 그대로 따릅니다(ADK가 키워드로 호출합니다).
+    async def send(self, *, input: object) -> None:
+        self.client_contents.append(input)
+
+
+async def test_installed_adk_sends_context_update_as_realtime_text() -> None:
+    # 문맥 주입의 안전성은 우리 코드가 아니라 ADK 안의 분기에 달려 있습니다.
+    # 이 분기가 사라지면 같은 호출이 `LiveClientContent(turn_complete=True)`가 되어
+    # 모델이 진행 상태 자체에 즉시 답합니다. 지원 모델을 거르는 것만으로는 SDK
+    # 업그레이드를 잡을 수 없으므로, 실제 전송 경로를 네트워크 없이 고정합니다.
+    # `_send_content`는 base_llm_flow가 부르는 바로 그 호출이며, 이름이 바뀌면
+    # 업그레이드 시 여기서 먼저 드러납니다.
+    session = FakeGeminiSession()
+    connection = GeminiLlmConnection(
+        session,  # type: ignore[arg-type]
+        model_version="gemini-3.1-flash-live-preview",
+    )
+    text = render_client_context_update(create_client_context())
+
+    await connection._send_content(
+        types.Content(role="user", parts=[types.Part(text=text)]),
+        partial=False,
+    )
+
+    assert session.realtime_texts == [text]
+    assert session.client_contents == []
+
+
+def test_unsupported_model_is_rejected_before_serving_traffic() -> None:
+    # 모델 설정 한 줄로 문맥 갱신 전송 방식이 조용히 바뀌지 않도록, 확실히 아는
+    # 형태가 아니면 첫 사용자 연결이 아니라 조립 시점에 막습니다.
+    assert supports_realtime_text_context("gemini-3.1-flash-live-preview") is True
+    assert supports_realtime_text_context("gemini-2.5-flash-live-preview") is False
+    assert supports_realtime_text_context("gemini-3.5-live-translate-preview") is False
+    assert (
+        supports_realtime_text_context(
+            "projects/p/locations/l/publishers/google/models/gemini-3.1-flash-live-preview"
+        )
+        is False
+    )
+
+    with pytest.raises(ValueError):
+        create_factory(
+            create_agent_settings(model="gemini-2.5-flash-live-preview"),
+            runtime_builder=FakeRuntimeBuilder(),
+        )
 
 
 async def test_registered_tools_declare_the_injected_command_catalog() -> None:

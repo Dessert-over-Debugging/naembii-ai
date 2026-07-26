@@ -225,6 +225,9 @@ class _ConnectionFlow:
     # 클라이언트가 소유한 최신 진행 상태 스냅샷입니다. attach와 각
     # input_audio.started에서 갱신되며, 도구 실행(T-009)의 판단 근거가 됩니다.
     current_client_context: ClientCookingContext | None = None
+    # 이번 발화에서 아직 모델에 넣지 않은 진행 상태입니다. 첫 오디오 직전까지
+    # 들고 있다가 보냅니다(아래 _forward_utterance_audio 참고).
+    pending_context_update: ClientCookingContext | None = None
     # 클라이언트 VAD 발화 경계(started~ended) 상태와 누적 오디오 크기입니다.
     user_speaking: bool = False
     utterance_bytes: int = 0
@@ -720,7 +723,13 @@ class _ConnectionFlow:
             """
             self.invalidated_interaction_id = self.open_interaction_id
         # 명세: 발화 시작마다 클라이언트 소유 진행 상태를 검증·갱신합니다.
-        self.current_client_context = self._translate_client_context(event.payload.client_context)
+        client_context = self._translate_client_context(event.payload.client_context)
+        self.current_client_context = client_context
+        # 모델에는 지금 넣지 않고 첫 오디오까지 들고 갑니다. 이유는 두 가지입니다.
+        # ① 발화 경계(activity) 밖의 입력은 이 발화의 턴에 포함되지 않고,
+        # ② 오디오가 하나도 없는 발화에서 보내면 모델이 진행 상태 자체에
+        #    답해 버립니다.
+        self.pending_context_update = client_context
         self.user_speaking = True
         self.utterance_bytes = 0
         agent_session.start_user_activity()
@@ -751,7 +760,14 @@ class _ConnectionFlow:
                 error_code=_PROTOCOL_VIOLATION,
                 log_level=logging.WARNING,
             )
-        self.utterance_bytes += len(chunk.data)
+
+        # 내용이 없는 프레임도 발화 예산에서 최소 1바이트를 씁니다. 공짜로 두면
+        # 어떤 상한에도 걸리지 않는 프레임을 끝없이 보낼 수 있습니다(1바이트짜리
+        # 프레임이 이미 이 예산으로 막히는 것과 같은 기준으로 맞춥니다).
+
+        # 빈 프레임 -> 0 bytes로 계산, 이를 방지하기 위해 최소 1을 소비
+        # (두 값 중 큰 값을 고르기 때문에, 빈 프레임일때만 더하기)
+        self.utterance_bytes += max(len(chunk.data), 1)
         if self.utterance_bytes > self.settings.max_utterance_bytes:
             # 종료 신호를 잃은 클라이언트가 무한 발화가 되지 않게 막습니다.
             raise _CloseConnection(
@@ -759,6 +775,19 @@ class _ConnectionFlow:
                 error_code=_INPUT_LIMIT_EXCEEDED,
                 log_level=logging.WARNING,
             )
+        if not chunk.data:
+            # 빈 프레임은 발화 내용이 아닙니다. 이걸 첫 오디오로 세면 문맥만 담긴
+            # 턴이 만들어져, 사용자가 말하지 않았는데 모델이 진행 상태에 답합니다.
+            return
+        pending_context = self.pending_context_update
+        if pending_context is not None:
+            # 명세: 각 발화는 최신 진행 상태를 기준으로 합니다. 시스템 프롬프트는
+            # 연결 시점에 고정되므로, 이후의 변화는 이 경로로만 모델에 닿습니다.
+            # 발화 경계 안이면서 첫 오디오보다 앞서야 이 발화의 턴에 포함됩니다.
+
+            # NOTE: 프롬프트 비용 최적화 고민 포인트
+            self.pending_context_update = None
+            agent_session.update_client_context(pending_context)
         agent_session.send_audio_chunk(chunk.data)
 
     async def _pump_agent_outputs(

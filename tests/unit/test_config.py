@@ -183,6 +183,14 @@ def test_agent_settings_use_safe_defaults_with_explicit_model() -> None:
     assert settings.context_window_compression_enabled is True
 
 
+def test_agent_settings_reject_input_queue_that_cannot_hold_one_utterance() -> None:
+    # 발화 하나는 활동 시작·진행 상태·첫 오디오·활동 종료 4건으로 이뤄지고 그
+    # 사이에 소비자가 돌지 않을 수 있습니다. 그보다 작은 큐는 정상 발화를 무조건
+    # 실패시키므로 기동 시점에 걸러야 합니다.
+    with pytest.raises(ValidationError):
+        AgentSettings(model="gemini-live-test-model", live_input_queue_capacity=3)
+
+
 def test_server_settings_reject_out_of_range_port() -> None:
     with pytest.raises(ValidationError):
         ServerSettings(port=0)

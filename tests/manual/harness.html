@@ -7,7 +7,7 @@
   :root { color-scheme: dark; }
   body { font-family: -apple-system, "Apple SD Gothic Neo", sans-serif; margin: 0;
          background: #14161a; color: #e8e8e8; display: grid;
-         grid-template-rows: auto auto 1fr; height: 100vh; }
+         grid-template-rows: auto auto auto 1fr; height: 100vh; }
   header { padding: 12px 16px; background: #1d2026; display: flex; gap: 8px;
            align-items: center; flex-wrap: wrap; }
   header h1 { font-size: 15px; margin: 0 12px 0 0; color: #9ecbff; }
@@ -17,6 +17,12 @@
   #talk { background: #29513a; }
   #talk.speaking { background: #d43f3f; }
   #status { font-size: 12px; color: #9aa3b2; margin-left: auto; }
+  #playerBar { padding: 8px 16px; background: #232733; display: flex; gap: 8px;
+               align-items: center; flex-wrap: wrap; border-top: 1px solid #0b0d10; }
+  #playerBar button { padding: 6px 10px; font-size: 12px; }
+  #playerBar .hint { font-size: 12px; color: #8a93a5; margin-right: 4px; }
+  #stepLabel { font-size: 15px; color: #ffd479; min-width: 96px; text-align: center; }
+  #playerState { font-size: 12px; color: #9aa3b2; margin-left: auto; }
   #transcripts { display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
                  background: #000; border-top: 1px solid #000; min-height: 120px; }
   .pane { background: #191c21; padding: 10px 14px; overflow-y: auto; max-height: 22vh; }
@@ -43,6 +49,17 @@
   <span id="status">대기</span>
 </header>
 
+<div id="playerBar">
+  <span class="hint">앱 화면 — 서버에 알리지 않고 바꿉니다</span>
+  <button id="stepPrev">◀ 이전 단계</button>
+  <b id="stepLabel">1단계</b>
+  <button id="stepNext">다음 단계 ▶</button>
+  <button id="playToggle">재생</button>
+  <button id="seekFwd">영상 +30초</button>
+  <button id="timerToggle">타이머 5분</button>
+  <span id="playerState"></span>
+</div>
+
 <div id="transcripts">
   <div class="pane"><h2>사용자 발화 전사 (input_audio.transcript)</h2><div id="userPane"></div></div>
   <div class="pane"><h2>AI 응답 전사 (response.transcript)</h2><div id="assistantPane"></div></div>
@@ -60,6 +77,10 @@ const recipeSelect = document.getElementById("recipe");
 const connectBtn = document.getElementById("connect");
 const talkBtn = document.getElementById("talk");
 const closeBtn = document.getElementById("closeBtn");
+const stepLabelEl = document.getElementById("stepLabel");
+const playerStateEl = document.getElementById("playerState");
+const playToggleBtn = document.getElementById("playToggle");
+const timerToggleBtn = document.getElementById("timerToggle");
 
 let ws = null;
 let micContext = null, micNode = null, micStream = null;
@@ -184,6 +205,8 @@ const player = {
   playbackState: "PAUSED",
   timer: null, // { state, remainingMs }
 };
+// 고른 레시피의 단계 수입니다. 목록을 못 받으면 null이고 단계 상한을 두지 않습니다.
+let recipeStepCount = null;
 
 function clientContext() {
   return {
@@ -229,7 +252,7 @@ function handleToolCall(payload) {
       result = { status: "FAILED", error_code: String(error.message || "COMMAND_FAILED") };
     }
   }
-  log("client", "UI 명령 실행", `${payload.name} → ${result.status}`);
+  log("client", "UI 명령 실행", `${payload.name} → ${result.status} · ${playerSummary()}`);
   renderPlayerState();
   sendEvent({
     type: "tool.result",
@@ -242,14 +265,58 @@ function handleToolCall(payload) {
   });
 }
 
-function renderPlayerState() {
-  const timer = player.timer ? `${player.timer.state} ${Math.round(player.timer.remainingMs / 1000)}초` : "없음";
-  log(
-    "client",
-    "플레이어 상태",
-    `단계 ${player.currentStepIndex} · ${player.playbackState} · ${player.videoPositionMs}ms · 타이머 ${timer}`,
-  );
+function timerText() {
+  return player.timer
+    ? `${player.timer.state} ${Math.round(player.timer.remainingMs / 1000)}초`
+    : "없음";
 }
+
+function playerSummary() {
+  return `단계 ${player.currentStepIndex} · ${player.playbackState} · ${player.videoPositionMs}ms · 타이머 ${timerText()}`;
+}
+
+function renderPlayerState() {
+  // 화면에는 앱이 보여주는 번호(1부터)를, 로그에는 계약 그대로의 값(0부터)을 씁니다.
+  stepLabelEl.textContent =
+    `${player.currentStepIndex + 1}단계` + (recipeStepCount ? ` / ${recipeStepCount}` : "");
+  playToggleBtn.textContent = player.playbackState === "PLAYING" ? "일시정지" : "재생";
+  timerToggleBtn.textContent = player.timer ? "타이머 해제" : "타이머 5분";
+  playerStateEl.textContent =
+    `${player.playbackState} · 영상 ${Math.round(player.videoPositionMs / 1000)}초 · 타이머 ${timerText()}`;
+}
+
+// 사용자가 앱 화면을 직접 조작한 상황입니다. 서버로는 아무것도 보내지 않으므로
+// 모델은 다음 발화의 input_audio.started에 실리는 client_context로만 이 변화를
+// 알 수 있습니다. 발화 시점 문맥 주입이 실제로 도는지 눈으로 보는 지점입니다.
+function changeByUser(what, mutate) {
+  mutate();
+  renderPlayerState();
+  log("client", "화면 조작", `${what} → ${playerSummary()} (서버에 알리지 않음)`);
+}
+
+document.getElementById("stepPrev").onclick = () =>
+  changeByUser("이전 단계", () => {
+    player.currentStepIndex = Math.max(0, player.currentStepIndex - 1);
+  });
+
+document.getElementById("stepNext").onclick = () =>
+  changeByUser("다음 단계", () => {
+    const lastIndex = recipeStepCount === null ? Infinity : recipeStepCount - 1;
+    player.currentStepIndex = Math.min(lastIndex, player.currentStepIndex + 1);
+  });
+
+playToggleBtn.onclick = () =>
+  changeByUser("재생 상태", () => {
+    player.playbackState = player.playbackState === "PLAYING" ? "PAUSED" : "PLAYING";
+  });
+
+document.getElementById("seekFwd").onclick = () =>
+  changeByUser("영상 이동", () => { player.videoPositionMs += 30_000; });
+
+timerToggleBtn.onclick = () =>
+  changeByUser("타이머", () => {
+    player.timer = player.timer ? null : { state: "RUNNING", remainingMs: 300_000 };
+  });
 
 function sendEvent(event) {
   ws.send(JSON.stringify(event));
@@ -267,6 +334,8 @@ async function loadRecipes() {
       const option = document.createElement("option");
       option.value = recipe.cookingSessionId;
       option.textContent = `${recipe.name} (${recipe.stepCount}단계)`;
+      // 단계 버튼이 레시피의 마지막 단계를 넘지 않도록 단계 수를 함께 들고 있습니다.
+      option.dataset.stepCount = String(recipe.stepCount);
       recipeSelect.appendChild(option);
     }
     log("client", "목업 레시피 로드", `${body.recipes.length}개`);
@@ -274,7 +343,21 @@ async function loadRecipes() {
     recipeSelect.innerHTML = "<option value=''>목록 실패 — 기본 레시피 사용</option>";
     log("error", "목업 레시피 로드 실패", String(error));
   }
+  resetPlayerForSelectedRecipe();
 }
+
+// 레시피가 바뀌면 단계 수가 달라지므로 앱 화면 상태도 처음으로 되돌립니다.
+function resetPlayerForSelectedRecipe() {
+  recipeStepCount = Number(recipeSelect.selectedOptions[0]?.dataset.stepCount) || null;
+  player.currentStepIndex = 0;
+  player.videoPositionMs = 0;
+  player.playbackState = "PAUSED";
+  player.timer = null;
+  renderPlayerState();
+}
+
+recipeSelect.onchange = resetPlayerForSelectedRecipe;
+renderPlayerState();
 loadRecipes();
 
 // ---------- 연결 ----------
