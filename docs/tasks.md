@@ -16,7 +16,7 @@
 - [ ] T-020 발화 시점 문맥 주입의 프롬프트 비용 측정과 정책 결정 — 주입 1회는 약 48자지만 발화마다 대화 이력에 남아 긴 요리 세션에서 입력 토큰이 누적됨. 재검토 대상은 두 가지: ① T-019가 안전을 위해 의도적으로 두지 않은 중복 억제(근거: docs/contracts/cooking-assistant-websocket-v1.md "발화 시점 문맥 주입"), ② 주입 줄에 남길 필드(레시피 메타는 이미 attach 시 시스템 프롬프트로 한 번 들어감). 실제 세션 길이 분포에서 비용을 먼저 측정한 뒤 결정 — 사용자 코드 리뷰 중 제기 (2026-07-26)
 - [ ] T-018 끼어들기 이후 "새 응답" 구분용 인과 표식 제안 — 클라이언트가 옛 응답 이벤트를 로컬 근거(id 집합·발화 종료 시점)로만 걸러내고 있어, 지연이 발화 길이를 넘으면 구분 불가. 응답 이벤트에 발화 세대를 싣거나 발화 경계 처리 확인 이벤트를 두는 안을 클라이언트·백엔드와 합의 후 계약 반영 (spec: docs/contracts/cooking-assistant-websocket-v1.md open questions)
 - [ ] T-017 준비 단계 전체에서 종료 요청 관측 — T-015가 업스트림 대기 구간을 해결했지만 backend bootstrap 호출 구간(최대 request_timeout_seconds)은 여전히 `assistant.close`·연결 해제를 관측하지 못함. 같은 race 패턴을 bootstrap에도 적용할지 결정
-- [ ] T-016 ADK 입력 오디오 캐시 메모리 성장 대응 — ADK 2.5.0이 입력 오디오를 세션 내내 무제한 리스트에 캐시함(base_llm_flow.py:808, 코덱스 F-002 검증). SDK 업그레이드 추적 또는 live 연결 주기적 갱신 정책으로 세션 메모리 상한 확보
+- [ ] T-016 ADK 세션 메모리 성장 대응 — ADK 2.5.0이 입력 오디오를 세션 내내 무제한 리스트에 캐시하고(`flows/llm_flows/audio_cache_manager.py`의 `input_realtime_cache`), `send_content`로 넣는 텍스트도 `append_event`로 세션 이벤트 목록에 계속 쌓임(`base_llm_flow.py`의 live 요청 처리). 후자는 발화마다 약 48자로 오디오·응답 이벤트에 비해 미미하지만 상한이 없다는 성질은 같음. SDK 업그레이드 추적 또는 live 연결 주기적 갱신 정책으로 세션 메모리 상한 확보
 - [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain)
 
 ## Done
