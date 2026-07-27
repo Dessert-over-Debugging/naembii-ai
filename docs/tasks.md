@@ -5,7 +5,7 @@
 
 ## Now
 
-- [ ] T-021 내부 테스트용 컨테이너 이미지·ECS 배포 정의와 하네스 토큰 발급 API — owner: claude, branch: feat/internal-test-deployment, adr: docs/adr/0002-internal-test-deployment-on-ecs.md
+- (없음)
 
 ## Next
 - [ ] T-025 설정 소유권 정리 — `config.yaml` 제거, 값마다 소유자를 하나로. 근거: `config.yaml`은 이미지에 복사되므로(deploy/Dockerfile) 코드 기본값과 릴리스 주기가 같아 별도 계층이 유연성을 주지 못하고, 지금 fail-closed가 거꾸로임 — 프레임·큐·타임아웃 12개는 이미지가 항상 채워 줘 "필수"가 형식적이고, 정작 보편 기본값이 없어야 할 `max_connections`는 100 fallback으로 fail open. 정리 기준: 이식 가능한 가드레일 → 코드 기본값, 보편 정답 없는 값(자격증명·엔드포인트·모델·environment·max_connections) → 기본값 없는 필수, 환경마다 실제로 다른 값만 → 배포 오버라이드. 파급: config.py 12개 필드, config.yaml 삭제, Dockerfile COPY, config.local.yaml 템플릿 2곳(docs/runbooks/local-run.md·tests/README.md), tests/unit/test_config.py. 코덱스 자문 후 결정 (2026-07-26)
@@ -23,6 +23,8 @@
 - [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain)
 
 ## Done
+
+- [x] T-021 내부 테스트용 컨테이너 이미지·ECS 배포 정의와 하네스 토큰 발급 API — 서울 리전 배포 완료, 토큰 발급→WS 101→assistant.ready→정상 종료 확인(Gemini Live 연결 실증), 코덱스 4라운드 — 실제 음성 왕복은 iOS 대기 — 2026-07-27
 
 - [x] T-019 발화마다 갱신되는 client_context를 모델 대화에 주입 — 발화 경계 안·첫 오디오 직전에 ADK realtime 텍스트로 한 줄 주입(중복 억제 없음, 모델 교체 fail-closed 가드, 렌더 경계의 길이·따옴표 방어), 하네스에 앱 화면 조작 컨트롤을 더해 사용자가 실모델 왕복 확인, 코덱스 설계 2라운드·확인 1라운드 수렴 — 평가 시나리오는 사용자 결정으로 제외되어 AGENTS.md 요건은 여전히 미충족(T-012) — 2026-07-26
 - [x] T-009 UI 툴 호출 브리지 — 동기(blocking) 브리지(tool.call 발급→tool.result 상관, 결과·취소·타임아웃 3자 race, 끼어들기 시 대기 명령 취소와 미전송 tool.call 회수, 모델 인자 불신 검증, 프롬프트의 도구 사용 지침), 코덱스 4라운드 수렴·실모델 왕복 검증, PR #13 머지 — 평가 시나리오는 여전히 없어 AGENTS.md 요건 미충족(T-012/T-019에서 해소) — 2026-07-26

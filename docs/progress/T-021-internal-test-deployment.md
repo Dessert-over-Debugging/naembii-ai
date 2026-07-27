@@ -81,3 +81,26 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   T-022 참조. 2라운드에서 전건 확인, 추가 4건(medium 1·low 3) 반영 — README 갱신
   규칙 자기모순, rate limit 범위 검증, ADR 서술 정정, kid 지문 길이. reject 없음.
 - Next: 커밋·푸시 후 PR 본문 갱신. 첫 배포 전 T-023 fixture 대조.
+
+## 2026-07-27T11:54:33+0900 서울 리전 실배포 완료·엔드투엔드 확인
+
+- Done: ap-northeast-2에 배포하고 카나리로 전 구간을 확인했습니다. 토큰 발급 →
+  WebSocket 101 → `session.attached` → **`assistant.ready`** → `assistant.closed`.
+  `assistant.ready` 도달이 Gemini Live 연결과 API 키 유효성을 증명합니다 —
+  `/readyz`로는 확인되지 않는 부분입니다. 실제 음성 왕복만 미검증(마이크 필요).
+- Done: 만든 자원 — VPC(`10.0.0.0/16`, 퍼블릭 서브넷 2 AZ, IGW), 보안그룹 2개,
+  ALB(idle 300초) + 대상그룹 2개 + 경로 규칙, ECR, 로그그룹, ECS 클러스터·서비스.
+  태스크 정의 개정 2, 두 컨테이너 모두 healthy.
+- Decided: 계정이 Innovation Sandbox(ISB-77)라 서울에 기본 VPC가 없어 직접
+  생성했습니다. 대여 기간이 만료되면 자원이 회수될 수 있어 장기 운영 불가.
+- Decided: 사용자 결정으로 Secrets Manager 대신 태스크 정의 환경변수에 값을
+  직접 넣었습니다(짧은 테스트 한정). 그 결과 실행 역할은 콘솔이 자동 생성한
+  `ecsTaskExecutionRole`로 충분해졌습니다. adr: 0002의 "deployment-managed secret
+  injection"과 어긋나는 지점이므로, 기간이 늘거나 재배포하면 되돌려야 합니다.
+- Decided: ALB 인바운드를 `0.0.0.0/0`으로 열었습니다(사용자 결정 2026-07-27) —
+  테스터 IP 등록 부담과 ALB DNS 비공개·예산 상한을 근거로. 그래서 실질 관문은
+  공유 테스트 키 하나이며, 키 유출이 곧 모델 비용 노출입니다.
+- Blocked: 콘솔 서비스 생성 마법사는 로드밸런서에 컨테이너를 하나만 연결할 수
+  있어, 서비스는 CLI `create-service --load-balancers` 2개로 만들었습니다.
+- Next: iOS 실기기 음성 왕복 검증. 첫 테스트 전 T-023(fixture 대조).
+  테스트 미사용 시 `--desired-count 0`.
