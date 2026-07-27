@@ -3,33 +3,20 @@
 import asyncio
 import json
 import logging
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from naembii_ai.config import LogLevel, ObservabilitySettings
 from naembii_ai.core.logging import (
-    bind_log_context,
     configure_logging,
     get_logger,
     log_event,
     scoped_log_context,
 )
 
-
-@pytest.fixture(autouse=True)
-def reset_root_logger() -> Iterator[None]:
-    """테스트마다 루트 로거 상태를 원래대로 되돌립니다."""
-    root = logging.getLogger()
-    saved_handlers = list(root.handlers)
-    saved_level = root.level
-    yield
-    for handler in list(root.handlers):
-        root.removeHandler(handler)
-    for handler in saved_handlers:
-        root.addHandler(handler)
-    root.setLevel(saved_level)
+# 이 모듈의 테스트는 모두 프로세스 전역 로깅을 구성하므로 격리가 필요합니다.
+pytestmark = pytest.mark.usefixtures("isolated_logging")
 
 
 def read_lines(captured: str) -> list[dict[str, Any]]:
@@ -41,7 +28,7 @@ def test_stdlib_extra_survives_as_json_fields(capsys: pytest.CaptureFixture[str]
     """기존 stdlib 호출부의 extra가 그대로 JSON 필드로 남아야 합니다."""
     configure_logging(ObservabilitySettings())
 
-    logging.getLogger("probe").error(
+    logging.getLogger("naembii_ai.probe").error(
         "cooking_assistant_connection_lifecycle",
         extra={
             "correlation_id": "abc-123",
@@ -54,7 +41,7 @@ def test_stdlib_extra_survives_as_json_fields(capsys: pytest.CaptureFixture[str]
     (record,) = read_lines(capsys.readouterr().out)
     assert record["event"] == "cooking_assistant_connection_lifecycle"
     assert record["level"] == "error"
-    assert record["logger"] == "probe"
+    assert record["logger"] == "naembii_ai.probe"
     assert record["correlation_id"] == "abc-123"
     assert record["user_id_hash"] == "u_deadbeef"
     assert record["state"] == "UPSTREAM_CONNECTING"
@@ -66,7 +53,7 @@ def test_sensitive_fields_are_redacted(capsys: pytest.CaptureFixture[str]) -> No
     """토큰·전사·오디오는 값이 남지 않아야 합니다."""
     configure_logging(ObservabilitySettings())
 
-    logging.getLogger("probe").info(
+    logging.getLogger("naembii_ai.probe").info(
         "probe",
         extra={
             "authorization": "Bearer super-secret",
@@ -91,7 +78,7 @@ def test_binary_payload_leaves_only_its_size(capsys: pytest.CaptureFixture[str])
     """민감 키가 아니어도 바이너리 원문은 길이만 남아야 합니다."""
     configure_logging(ObservabilitySettings())
 
-    logging.getLogger("probe").info("probe", extra={"frame": b"\x01\x02\x03"})
+    logging.getLogger("naembii_ai.probe").info("probe", extra={"frame": b"\x01\x02\x03"})
 
     (record,) = read_lines(capsys.readouterr().out)
     assert record["frame"] == "<3 bytes>"
@@ -109,7 +96,7 @@ def test_exception_summary_keeps_type_and_drops_message(
         except TimeoutError as cause:
             raise RuntimeError("message must not be logged") from cause
     except RuntimeError:
-        logging.getLogger("probe").error("unexpected", exc_info=True)
+        logging.getLogger("naembii_ai.probe").error("unexpected", exc_info=True)
 
     (record,) = read_lines(capsys.readouterr().out)
     assert record["exception"]["type"] == "RuntimeError"
@@ -145,8 +132,8 @@ def test_scoped_context_restores_previous_values(capsys: pytest.CaptureFixture[s
     configure_logging(ObservabilitySettings())
     logger = get_logger("probe")
 
-    with scoped_log_context(capability="cooking_assistant"):
-        bind_log_context(correlation_id="outer")
+    # 바깥 스코프가 두 필드를 모두 소유해야 빠져나갈 때 함께 복원됩니다.
+    with scoped_log_context(capability="cooking_assistant", correlation_id="outer"):
         with scoped_log_context(correlation_id="inner"):
             log_event(logger, logging.INFO, "inside")
         log_event(logger, logging.INFO, "after")
@@ -208,7 +195,7 @@ def test_configure_is_idempotent(capsys: pytest.CaptureFixture[str]) -> None:
     configure_logging(ObservabilitySettings())
     configure_logging(ObservabilitySettings())
 
-    logging.getLogger("probe").info("once")
+    logging.getLogger("naembii_ai.probe").info("once")
 
     assert len(read_lines(capsys.readouterr().out)) == 1
 
@@ -224,3 +211,177 @@ def test_dependency_loggers_are_capped(capsys: pytest.CaptureFixture[str]) -> No
 
     records = read_lines(capsys.readouterr().out)
     assert [record["logger"] for record in records] == ["naembii_ai.probe"]
+
+
+def test_dependency_message_body_is_withheld(capsys: pytest.CaptureFixture[str]) -> None:
+    """상한을 넘겨 올라온 의존성 로그도 본문을 남기면 안 됩니다."""
+    configure_logging(ObservabilitySettings())
+
+    logging.getLogger("google_adk.google.adk.models").warning(
+        "failed to send %s with handle %s",
+        "사용자가 말한 원본 전사",
+        "resume-handle-secret",
+    )
+
+    (record,) = read_lines(capsys.readouterr().out)
+    rendered = json.dumps(record, ensure_ascii=False)
+    assert "사용자가 말한 원본 전사" not in rendered
+    assert "resume-handle-secret" not in rendered
+    # 어느 로거에서 무슨 수준으로 났는지는 남아 운영자가 추적할 수 있습니다.
+    assert record["logger"] == "google_adk.google.adk.models"
+    assert record["level"] == "warning"
+
+
+def test_third_party_message_body_is_withheld_entirely(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """서식으로 보이지 않는 본문도 통째로 버려야 합니다.
+
+    라이브러리는 f-string으로 값을 이미 끼워 넣은 문자열을 넘기기도 해서
+    (`httpcore`가 예외 repr까지 담아 debug로 보냅니다), 본문의 안전 여부를
+    판정하려 하지 않고 남길 필드만 정합니다.
+    """
+    configure_logging(ObservabilitySettings(log_level=LogLevel.DEBUG))
+
+    logging.getLogger("httpcore.connection").debug(
+        "connect_tcp.failed exception=ConnectionRefusedError('user@example.test')"
+    )
+    logging.getLogger("some_library").warning(
+        "connection to %s failed", "secret-host", extra={"peer": "10.0.0.1"}
+    )
+
+    first, second = read_lines(capsys.readouterr().out)
+    rendered = json.dumps([first, second])
+    assert "user@example.test" not in rendered
+    assert "secret-host" not in rendered
+    # 서드파티가 붙인 extra도 남기지 않습니다.
+    assert "10.0.0.1" not in rendered
+    assert "peer" not in second
+    assert first["logger"] == "httpcore.connection"
+    assert second["logger"] == "some_library"
+
+
+def test_third_party_exception_keeps_safe_summary(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """본문을 버려도 예외 종류와 위치는 남아야 합니다."""
+    configure_logging(ObservabilitySettings())
+
+    try:
+        raise ConnectionRefusedError("host secret-host refused")
+    except ConnectionRefusedError:
+        logging.getLogger("some_library").error("failed", exc_info=True)
+
+    (record,) = read_lines(capsys.readouterr().out)
+    assert record["exception"]["type"] == "ConnectionRefusedError"
+    assert record["exception"]["frames"]
+    assert "secret-host" not in json.dumps(record)
+
+
+def test_own_package_stdlib_logs_keep_their_fields(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """우리 패키지가 stdlib으로 남긴 로그는 필드를 유지해야 합니다."""
+    configure_logging(ObservabilitySettings())
+
+    logging.getLogger("naembii_ai.probe").info(
+        "cooking_assistant_probe", extra={"error_code": "NONE"}
+    )
+
+    (record,) = read_lines(capsys.readouterr().out)
+    assert record["event"] == "cooking_assistant_probe"
+    assert record["error_code"] == "NONE"
+
+
+def test_foreign_root_handler_is_removed(capsys: pytest.CaptureFixture[str]) -> None:
+    """다른 곳이 붙인 루트 핸들러는 원본을 그대로 내보내므로 제거해야 합니다."""
+    root = logging.getLogger()
+    # 기본 StreamHandler는 stderr로 나가므로 두 스트림을 모두 확인해야
+    # 제거되지 않은 경우에 이 테스트가 실패합니다.
+    root.addHandler(logging.StreamHandler())
+
+    configure_logging(ObservabilitySettings())
+    logging.getLogger("some_library").warning("raw %s", "secret-host")
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert len(captured.out.splitlines()) == 1
+    assert "secret-host" not in captured.out
+    assert len(root.handlers) == 1
+
+
+def test_server_loggers_follow_the_configured_level(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """uvicorn 로거가 자체 INFO 고정을 넘겨 올라오면 안 됩니다."""
+    logging.getLogger("uvicorn.error").setLevel(logging.INFO)
+
+    configure_logging(ObservabilitySettings(log_level=LogLevel.ERROR))
+    logging.getLogger("uvicorn.error").info("startup complete")
+
+    assert read_lines(capsys.readouterr().out) == []
+
+
+def test_uvicorn_access_log_is_silenced(capsys: pytest.CaptureFixture[str]) -> None:
+    """액세스 로그는 실행 경로와 무관하게 남지 않아야 합니다."""
+    access_logger = logging.getLogger("uvicorn.access")
+    # `--factory` 경로에서 uvicorn이 먼저 붙이는 평문 핸들러를 흉내 냅니다.
+    access_logger.addHandler(logging.StreamHandler())
+    access_logger.propagate = False
+
+    configure_logging(ObservabilitySettings())
+    access_logger.info('127.0.0.1:1 - "GET /healthz HTTP/1.1" 200')
+
+    assert read_lines(capsys.readouterr().out) == []
+    assert access_logger.handlers == []
+    assert access_logger.propagate is True
+
+
+def test_uvicorn_error_log_becomes_json(capsys: pytest.CaptureFixture[str]) -> None:
+    """uvicorn 자체 로그도 우리 JSON 핸들러로 흘러야 합니다."""
+    error_logger = logging.getLogger("uvicorn.error")
+    error_logger.addHandler(logging.StreamHandler())
+    error_logger.propagate = False
+
+    configure_logging(ObservabilitySettings())
+    error_logger.error("startup failed")
+
+    (record,) = read_lines(capsys.readouterr().out)
+    # 서드파티라 본문은 버리지만, 어느 로거에서 무슨 수준으로 났는지는 남습니다.
+    assert record["logger"] == "uvicorn.error"
+    assert record["level"] == "error"
+
+
+def test_foreign_log_keeps_connection_context(capsys: pytest.CaptureFixture[str]) -> None:
+    """서드파티 실패도 어느 연결에서 났는지 알 수 있어야 합니다."""
+    configure_logging(ObservabilitySettings())
+
+    with scoped_log_context(capability="cooking_assistant", correlation_id="conn-a"):
+        logging.getLogger("httpcore.connection").warning("connect_tcp.failed secret-host")
+
+    (record,) = read_lines(capsys.readouterr().out)
+    assert record["correlation_id"] == "conn-a"
+    assert record["capability"] == "cooking_assistant"
+    assert "secret-host" not in json.dumps(record)
+
+
+def test_foreign_extra_cannot_overwrite_trusted_fields(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """서드파티 extra가 신뢰 필드나 판정 근거를 덮어써선 안 됩니다."""
+    configure_logging(ObservabilitySettings())
+
+    logging.getLogger("some_library").warning(
+        "raw body",
+        extra={
+            "logger": "naembii_ai.spoofed",
+            "correlation_id": "spoofed",
+            "leaked": "secret-host",
+        },
+    )
+
+    (record,) = read_lines(capsys.readouterr().out)
+    assert record["logger"] == "some_library"
+    assert record.get("correlation_id") is None
+    assert "leaked" not in record
+    assert "secret-host" not in json.dumps(record)

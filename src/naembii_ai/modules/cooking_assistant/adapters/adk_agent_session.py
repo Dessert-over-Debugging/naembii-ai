@@ -21,6 +21,7 @@ from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
 from naembii_ai.config import AgentSettings
+from naembii_ai.core.logging import get_logger, log_event
 from naembii_ai.modules.cooking_assistant.agent import (
     build_system_instruction,
     render_client_context_update,
@@ -45,7 +46,7 @@ from naembii_ai.modules.cooking_assistant.domain import (
     VerifiedPrincipal,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # ADK 세션 저장소와 Runner에서 이 capability를 구분하는 내부 이름입니다.
 _ADK_APP_NAME = "cooking_assistant"
@@ -458,6 +459,7 @@ class AdkAgentSession:
         self._record_failure(
             AgentSessionStreamError("live input queue overflow"),
             error_type="LiveInputQueueOverflow",
+            diagnostic_message="Provider input queue was full; the session cannot keep up.",
         )
 
     async def wait_for_failure(self) -> NoReturn:
@@ -520,6 +522,8 @@ class AdkAgentSession:
                 self._record_failure(
                     AgentSessionStreamError("agent event stream failed"),
                     error_type=type(error).__name__,
+                    diagnostic_message="Provider event stream raised an unexpected exception.",
+                    exc_info=True,
                 )
                 return
             # 종료 요청 없이 스트림이 끝나면 Provider가 먼저 연결을 닫은 것입니다.
@@ -527,6 +531,7 @@ class AdkAgentSession:
                 self._record_failure(
                     AgentSessionStreamError("agent event stream ended unexpectedly"),
                     error_type="StreamEndedUnexpectedly",
+                    diagnostic_message="Provider closed the event stream before a close request.",
                 )
         finally:
             self._end_output_stream()  # 이벤트 소비하고 나서, 클라이언트로 전송
@@ -554,6 +559,7 @@ class AdkAgentSession:
                 self._record_failure(
                     AgentSessionStreamError("unexpected provider audio format"),
                     error_type="ProviderAudioFormatMismatch",
+                    diagnostic_message="Provider audio did not match the contracted PCM format.",
                 )
                 return False
             call_ids = self._new_function_call_ids(event)
@@ -567,6 +573,7 @@ class AdkAgentSession:
                 self._record_failure(
                     AgentSessionStreamError("too many function calls in one turn"),
                     error_type="FunctionCallDeduplicationOverflow",
+                    diagnostic_message="One turn exceeded the function-call deduplication limit.",
                 )
                 return False
             if call_ids:
@@ -707,6 +714,7 @@ class AdkAgentSession:
             self._record_failure(
                 AgentSessionStreamError("agent output queue overflow"),
                 error_type="AgentOutputQueueOverflow",
+                diagnostic_message="Output queue was full; the client consumer stalled.",
             )
             return False
         self._outputs.put_nowait(output)
@@ -718,14 +726,25 @@ class AdkAgentSession:
         with suppress(asyncio.QueueFull):
             self._outputs.put_nowait(_OUTPUT_STREAM_END)
 
-    def _record_failure(self, failure: AgentSessionError, *, error_type: str) -> None:
-        # 원문 메시지는 남기지 않고 실패 유형만 관측합니다.
-        logger.error(
+    def _record_failure(
+        self,
+        failure: AgentSessionError,
+        *,
+        error_type: str,
+        diagnostic_message: str,
+        # 예상하지 못한 예외를 잡은 자리에서만 켭니다. 큐 초과나 형식 위반처럼
+        # 이미 알고 있는 조건에는 요약을 남기지 않습니다.
+        exc_info: bool = False,
+    ) -> None:
+        # 원문 메시지는 남기지 않고 실패 유형과 발생 위치만 관측합니다.
+        log_event(
+            logger,
+            logging.ERROR,
             "cooking_assistant_agent_stream",
-            extra={
-                "error_code": _AGENT_STREAM_FAILED,
-                "error_type": error_type,
-            },
+            error_code=_AGENT_STREAM_FAILED,
+            diagnostic_message=diagnostic_message,
+            error_type=error_type,
+            exc_info=exc_info,
         )
         if not self._failure.done():
             self._failure.set_result(failure)
@@ -856,12 +875,14 @@ class AdkAgentSessionFactory:
             raise
         except Exception as error:
             # 시작 실패가 원래 오류로 보고되도록 정리 실패는 관측만 합니다.
-            logger.error(
+            log_event(
+                logger,
+                logging.ERROR,
                 "cooking_assistant_agent_start_cleanup",
-                extra={
-                    "error_code": _AGENT_START_CLEANUP_FAILED,
-                    "error_type": type(error).__name__,
-                },
+                error_code=_AGENT_START_CLEANUP_FAILED,
+                diagnostic_message="Runner cleanup failed after the session start failure.",
+                error_type=type(error).__name__,
+                exc_info=True,
             )
 
 

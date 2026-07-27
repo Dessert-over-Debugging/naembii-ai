@@ -12,6 +12,10 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
 )
 
 # 외부 네트워크 없이 조립만 검증하는 데 필요한 설정입니다.
+# 이 모듈의 테스트는 앱을 조립하며 프로세스 전역 로깅을 구성하므로,
+# 뒤 테스트에 핸들러와 로거 레벨을 남기지 않게 격리합니다.
+pytestmark = pytest.mark.usefixtures("isolated_logging")
+
 REQUIRED_ENVIRONMENT = {
     "NAEMBII_AI_ENVIRONMENT": "test",
     "NAEMBII_AI_AUTH__ISSUER": "https://auth.example.test",

@@ -13,6 +13,12 @@ from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
 from naembii_ai.config import RealtimeSettings
+from naembii_ai.core.logging import (
+    bind_log_context,
+    get_logger,
+    log_event,
+    scoped_log_context,
+)
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
     ClientAudioChunk,
@@ -77,7 +83,11 @@ from .session_runtime import (
     SessionRuntimeFailure,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
+
+# 이 모듈이 남기는 모든 수명주기 로그가 공유하는 이벤트 이름입니다.
+# 무엇이 일어났는지는 error_code와 diagnostic_message가 구분합니다.
+_LIFECYCLE_EVENT: Final = "cooking_assistant_connection_lifecycle"
 
 # 공개 계약은 오류 이벤트를 의도적으로 생략했으며 이 종료 코드 매핑은 추후 합의가 필요합니다.
 # 정상 처리 또는 클라이언트 요청에 따른 연결 종료
@@ -143,28 +153,28 @@ class ConnectionState(StrEnum):
 class _CloseConnection(Exception):
     """단계가 결정한 연결 종료 정보를 단일 실행 경계로 전달합니다."""
 
-    ""
-
     def __init__(
         self,
         *,
         close_code: int,  # 웹소켓 종료 코드 (1000, 1008, 1009, 1011, 1013)
         error_code: str | None,
         log_level: int,
+        # 왜 끊었는지 운영자가 로그만 보고 알 수 있게 하는 고정 문구입니다.
+        # 각 raise 지점에 미리 적어 둔 리터럴만 넣습니다. 예외 메시지·헤더·
+        # 이벤트 본문처럼 외부에서 온 값은 절대 넣지 않습니다.
+        diagnostic_message: str | None,
         closed_reason: AssistantCloseReason | None = None,
     ) -> None:
         super().__init__(error_code)
         self.close_code = close_code
         self.error_code = error_code
         self.log_level = log_level
+        self.diagnostic_message = diagnostic_message
         self.closed_reason = closed_reason
 
 
 class ConnectionLifecycleHandler:
     """인증된 연결에 격리된 요리비서 세션을 준비하고 정리합니다."""
-
-    """TODO: 현재 error_message 사용 안함 -> log 함수 core/ 통합 후,
-    error_message를 log에 포함시키는 방식으로 변경 필요"""
 
     def __init__(
         self,
@@ -242,7 +252,19 @@ class _ConnectionFlow:
 
     async def execute(self) -> None:
         """단계 실행에서 발생한 종료 결정을 매핑한 뒤 항상 정리합니다."""
+        # 이 연결의 모든 로그가 같은 식별자를 달도록 문맥을 먼저 엽니다.
+        # 아직 모르는 값은 None으로 두고 확인되는 시점에 다시 바인딩합니다.
+        # 자식 태스크는 생성 시점의 문맥을 복사하므로, 태스크를 만들기 전에
+        # 값이 채워져 있어야 그 태스크의 로그에도 실립니다.
+        with scoped_log_context(
+            capability="cooking_assistant",
+            correlation_id=None,
+            user_id_hash=None,
+        ):
+            await self._execute_within_log_context()
 
+    async def _execute_within_log_context(self) -> None:
+        """연결 로그 문맥 안에서 실제 단계 실행과 정리를 수행합니다."""
         try:
             await self._run_flow()
             # 오류별 종료 정책
@@ -250,71 +272,61 @@ class _ConnectionFlow:
             self._apply_close_decision(decision)
         except FrameTooLargeError:
             self.close_code = MESSAGE_TOO_BIG_CLOSE_CODE
-            self._log(
+            self._log_lifecycle(
                 logging.WARNING,
-                state=self.state,
-                correlation_id=self.correlation_id,
-                user_id_hash=self.user_id_hash,
                 error_code=_FRAME_TOO_LARGE,
+                diagnostic_message="Client frame exceeded the transport size limit.",
             )
         except ValidationError:
             # TODO: 전송 계층과 내부 모델의 검증 실패를 분리해 종료 코드를 정확히 매핑합니다.
             self.close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
-            self._log(
+            self._log_lifecycle(
                 logging.WARNING,
-                state=self.state,
-                correlation_id=self.correlation_id,
-                user_id_hash=self.user_id_hash,
                 error_code=_PROTOCOL_VIOLATION,
+                diagnostic_message="Client event failed schema validation.",
             )
         except (SessionRuntimeFailure, RuntimeClosedError):
             self.close_code = INTERNAL_ERROR_CLOSE_CODE
-            self._log(
+            self._log_lifecycle(
                 logging.ERROR,
-                state=self.state,
-                correlation_id=self.correlation_id,
-                user_id_hash=self.user_id_hash,
                 error_code=_SESSION_RUNTIME_FAILED,
+                diagnostic_message="Connection runtime queue or writer failed.",
+                # 내부 실패라 어느 단계에서 깨졌는지가 필요합니다.
+                exc_info=True,
             )
         except AgentSessionError:
             # 시작 실패는 _CloseConnection으로 변환되므로 여기 도달하는 것은
             # READY 이후 Provider 스트림 중단뿐입니다.
             self.close_code = INTERNAL_ERROR_CLOSE_CODE
-            self._log(
+            self._log_lifecycle(
                 logging.ERROR,
-                state=self.state,
-                correlation_id=self.correlation_id,
-                user_id_hash=self.user_id_hash,
                 error_code=_AGENT_SESSION_FAILED,
+                diagnostic_message="Provider stream stopped after the session was ready.",
+                exc_info=True,
             )
         except WebSocketDisconnect:
             self.should_close_connection = False
-            self._log(
+            self._log_lifecycle(
                 logging.INFO,
-                state=self.state,
-                correlation_id=self.correlation_id,
-                user_id_hash=self.user_id_hash,
                 error_code=_CLIENT_DISCONNECTED,
+                diagnostic_message="Client closed the WebSocket.",
             )
         except asyncio.CancelledError:
             self.close_code = INTERNAL_ERROR_CLOSE_CODE
-            self._log(
+            self._log_lifecycle(
                 logging.INFO,
-                state=self.state,
-                correlation_id=self.correlation_id,
-                user_id_hash=self.user_id_hash,
                 error_code=_CONNECTION_CANCELLED,
+                diagnostic_message="Connection task was cancelled, usually by shutdown.",
             )
             raise
         except Exception:
-            # TODO: 민감정보를 제외한 예외 유형과 안전한 진단 정보를 관측 로그에 남깁니다.
             self.close_code = INTERNAL_ERROR_CLOSE_CODE
-            self._log(
+            self._log_lifecycle(
                 logging.ERROR,
-                state=self.state,
-                correlation_id=self.correlation_id,
-                user_id_hash=self.user_id_hash,
                 error_code=_UNEXPECTED_LIFECYCLE_FAILURE,
+                diagnostic_message="Lifecycle raised an exception with no specific handler.",
+                # 예상하지 못한 실패라 예외 종류와 발생 위치가 유일한 단서입니다.
+                exc_info=True,
             )
         finally:
             await self._cleanup()
@@ -339,6 +351,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                 error_code=_AUTHORIZATION_MISSING,
+                diagnostic_message="Authorization header was missing.",
                 log_level=logging.WARNING,
             )
 
@@ -348,10 +361,13 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                 error_code=_TOKEN_VERIFICATION_FAILED,
+                diagnostic_message="Access token verification failed.",
                 log_level=logging.WARNING,
             ) from None
 
         self.user_id_hash = self._hash_user_id(principal.user_id)
+        # 인증 이후의 모든 로그가 같은 가명 식별자를 달게 합니다.
+        bind_log_context(user_id_hash=self.user_id_hash)
         return principal
 
     async def _acquire_slot(self, principal: VerifiedPrincipal) -> None:
@@ -362,6 +378,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=OVER_CAPACITY_CLOSE_CODE,
                 error_code=_CONNECTION_LIMIT_EXCEEDED,
+                diagnostic_message="Connection limit was already reached.",
                 log_level=logging.WARNING,
             )
 
@@ -375,11 +392,8 @@ class _ConnectionFlow:
             outbound_queue_capacity=self.settings.outbound_queue_capacity,
             shutdown_grace_seconds=self.settings.shutdown_grace_seconds,
         )
-        self._log(
+        self._log_lifecycle(
             logging.INFO,
-            state=self.state,
-            correlation_id=self.correlation_id,
-            user_id_hash=self.user_id_hash,
             error_code=_NO_ERROR,
         )
 
@@ -397,6 +411,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                 error_code=_ATTACH_TIMEOUT,
+                diagnostic_message="First client event did not arrive before the attach timeout.",
                 log_level=logging.WARNING,
             ) from None
 
@@ -406,6 +421,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=NORMAL_CLOSE_CODE,
                 error_code=None,
+                diagnostic_message=None,
                 log_level=logging.INFO,
                 closed_reason=first_event.payload.reason,
             )
@@ -413,10 +429,14 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                 error_code=_PROTOCOL_VIOLATION,
+                diagnostic_message="First client event was not session.attach.",
                 log_level=logging.WARNING,
             )
 
         self.correlation_id = str(uuid4())
+        # 런타임·에이전트 태스크가 만들어지기 전에 바인딩해야 그 태스크의
+        # 로그도 같은 연결로 묶입니다.
+        bind_log_context(correlation_id=self.correlation_id)
         return first_event
 
     async def _bootstrap_prompt_context(
@@ -439,6 +459,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=INTERNAL_ERROR_CLOSE_CODE,
                 error_code=_SESSION_BOOTSTRAP_FAILED,
+                diagnostic_message="Backend did not return cooking session context.",
                 log_level=logging.ERROR,
             ) from None
 
@@ -472,11 +493,8 @@ class _ConnectionFlow:
         # 만약 runtime이 None이면, assert error
 
         self.state = ConnectionState.SESSION_ATTACHED
-        self._log(
+        self._log_lifecycle(
             logging.INFO,
-            state=self.state,
-            correlation_id=self.correlation_id,
-            user_id_hash=self.user_id_hash,
             error_code=_NO_ERROR,
         )
         await runtime.send_event(
@@ -504,11 +522,8 @@ class _ConnectionFlow:
         준비 완료 전에는 종료 요청 외의 이벤트를 허용하지 않습니다.
         """
         self.state = ConnectionState.UPSTREAM_CONNECTING  # 음성 비서 전송 가능 !
-        self._log(
+        self._log_lifecycle(
             logging.INFO,
-            state=self.state,
-            correlation_id=self.correlation_id,
-            user_id_hash=self.user_id_hash,
             error_code=_NO_ERROR,
         )
         runtime = self.runtime
@@ -569,6 +584,7 @@ class _ConnectionFlow:
                 raise _CloseConnection(
                     close_code=NORMAL_CLOSE_CODE,
                     error_code=None,
+                    diagnostic_message=None,
                     log_level=logging.INFO,
                     closed_reason=pending_event.payload.reason,
                 )
@@ -576,6 +592,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                 error_code=_PROTOCOL_VIOLATION,
+                diagnostic_message="Client sent a non-close event before assistant.ready.",
                 log_level=logging.WARNING,
             )
 
@@ -593,6 +610,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=INTERNAL_ERROR_CLOSE_CODE,
                 error_code=_AGENT_SESSION_START_FAILED,
+                diagnostic_message="Agent session did not reach the ready state.",
                 log_level=logging.ERROR,
             )
 
@@ -601,11 +619,8 @@ class _ConnectionFlow:
         runtime = self.runtime
         assert runtime is not None
         self.state = ConnectionState.READY
-        self._log(
+        self._log_lifecycle(
             logging.INFO,
-            state=self.state,
-            correlation_id=self.correlation_id,
-            user_id_hash=self.user_id_hash,
             error_code=_NO_ERROR,
         )
         await runtime.send_event(
@@ -635,6 +650,7 @@ class _ConnectionFlow:
                 raise _CloseConnection(
                     close_code=NORMAL_CLOSE_CODE,
                     error_code=None,
+                    diagnostic_message=None,
                     log_level=logging.INFO,
                     closed_reason=event.payload.reason,
                 )
@@ -642,6 +658,7 @@ class _ConnectionFlow:
                 raise _CloseConnection(
                     close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                     error_code=_PROTOCOL_VIOLATION,
+                    diagnostic_message="Client sent session.attach twice on one connection.",
                     log_level=logging.WARNING,
                 )
             if isinstance(event, InputAudioStartedEvent):
@@ -677,6 +694,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                 error_code=_PROTOCOL_VIOLATION,
+                diagnostic_message="Client started an utterance while one was already open.",
                 log_level=logging.WARNING,
             )
         # 명세: 발화 시작은 기존 응답 중단을 함께 뜻하므로, 아직 나가지 않은
@@ -742,6 +760,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                 error_code=_PROTOCOL_VIOLATION,
+                diagnostic_message="Client sent input_audio.ended without an open utterance.",
                 log_level=logging.WARNING,
             )
         self.user_speaking = False
@@ -758,6 +777,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=AUTH_OR_PROTOCOL_CLOSE_CODE,
                 error_code=_PROTOCOL_VIOLATION,
+                diagnostic_message="Client sent audio without an open utterance.",
                 log_level=logging.WARNING,
             )
 
@@ -773,6 +793,7 @@ class _ConnectionFlow:
             raise _CloseConnection(
                 close_code=MESSAGE_TOO_BIG_CLOSE_CODE,
                 error_code=_INPUT_LIMIT_EXCEEDED,
+                diagnostic_message="Utterance exceeded the accumulated audio limit.",
                 log_level=logging.WARNING,
             )
         if not chunk.data:
@@ -946,22 +967,17 @@ class _ConnectionFlow:
         self.close_code = decision.close_code
         self.closed_reason = decision.closed_reason
         if decision.error_code is not None:
-            self._log(
+            self._log_lifecycle(
                 decision.log_level,
-                state=self.state,
-                correlation_id=self.correlation_id,
-                user_id_hash=self.user_id_hash,
                 error_code=decision.error_code,
+                diagnostic_message=decision.diagnostic_message,
             )
 
     async def _cleanup(self) -> None:
         """기존 중첩 순서대로 연결별 자원과 레지스트리 슬롯을 정리합니다."""
         self.state = ConnectionState.CLOSING
-        self._log(
+        self._log_lifecycle(
             logging.INFO,
-            state=self.state,
-            correlation_id=self.correlation_id,
-            user_id_hash=self.user_id_hash,
             error_code=_NO_ERROR,
         )
 
@@ -986,12 +1002,11 @@ class _ConnectionFlow:
                 # 정리 경로는 어떤 예외에도 나머지 정리(종료 이벤트·슬롯 반환)를
                 # 계속해야 하므로 시작 경로와 달리 넓게 잡습니다.
                 except Exception:
-                    self._log(
+                    self._log_lifecycle(
                         logging.ERROR,
-                        state=self.state,
-                        correlation_id=self.correlation_id,
-                        user_id_hash=self.user_id_hash,
                         error_code=_AGENT_SESSION_CLOSE_FAILED,
+                        diagnostic_message="Agent session cleanup raised, continuing teardown.",
+                        exc_info=True,
                     )
 
             # 에이전트 종료가 내보낸 마지막 출력(오디오·전사)까지 assistant.closed
@@ -1019,12 +1034,11 @@ class _ConnectionFlow:
                 except (SessionRuntimeFailure, RuntimeClosedError):
                     self.close_code = INTERNAL_ERROR_CLOSE_CODE
                     flush_runtime = False
-                    self._log(
+                    self._log_lifecycle(
                         logging.ERROR,
-                        state=self.state,
-                        correlation_id=self.correlation_id,
-                        user_id_hash=self.user_id_hash,
                         error_code=_SESSION_RUNTIME_FAILED,
+                        diagnostic_message="Runtime failed while sending assistant.closed.",
+                        exc_info=True,
                     )
 
             if self.runtime is not None and not flush_runtime:
@@ -1034,12 +1048,11 @@ class _ConnectionFlow:
                 try:
                     await self.connection.close(code=self.close_code)
                 except Exception:
-                    self._log(
+                    self._log_lifecycle(
                         logging.WARNING,
-                        state=self.state,
-                        correlation_id=self.correlation_id,
-                        user_id_hash=self.user_id_hash,
                         error_code=_CONNECTION_CLOSE_FAILED,
+                        diagnostic_message="Sending the WebSocket close frame failed.",
+                        exc_info=True,
                     )
         finally:
             try:
@@ -1053,11 +1066,8 @@ class _ConnectionFlow:
                     await self.slot.release()
 
                 self.state = ConnectionState.CLOSED
-                self._log(
+                self._log_lifecycle(
                     logging.INFO,
-                    state=self.state,
-                    correlation_id=self.correlation_id,
-                    user_id_hash=self.user_id_hash,
                     error_code=_NO_ERROR,
                 )
 
@@ -1128,26 +1138,27 @@ class _ConnectionFlow:
         """로그에서 원본 사용자 식별자를 복구하기 어렵게 줄입니다."""
         return hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:16]
 
-    # TODO: core/ 로직 이동 후, 리팩토링 필요
-    @staticmethod
-    def _log(
+    def _log_lifecycle(
+        self,
         level: int,
         *,
-        state: ConnectionState,
-        correlation_id: str | None,
-        user_id_hash: str | None,
-        error_code: str,
+        error_code: str | None,
+        diagnostic_message: str | None = None,
+        exc_info: bool = False,
     ) -> None:
-        """민감한 본문 없이 정해진 운영 필드만 로그에 추가합니다."""
-        logger.log(
+        """민감한 본문 없이 정해진 운영 필드만 로그에 추가합니다.
+
+        `correlation_id`와 `user_id_hash`는 연결 문맥에 묶여 있어 여기서
+        다시 넘기지 않습니다. 상태는 호출 시점마다 달라지므로 인자로 받습니다.
+        """
+        log_event(
+            logger,
             level,
-            "cooking_assistant_connection_lifecycle",
-            extra={
-                "correlation_id": correlation_id,
-                "user_id_hash": user_id_hash,
-                "state": state.value,
-                "error_code": error_code,
-            },
+            _LIFECYCLE_EVENT,
+            state=self.state.value,
+            error_code=error_code,
+            diagnostic_message=diagnostic_message,
+            exc_info=exc_info,
         )
 
 

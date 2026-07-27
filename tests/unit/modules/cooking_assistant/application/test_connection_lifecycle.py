@@ -1,6 +1,7 @@
 """요리비서 연결 수명주기의 포트 호출과 정리를 확인합니다."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import NoReturn
@@ -9,7 +10,8 @@ from uuid import UUID, uuid4
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from naembii_ai.config import RealtimeSettings
+from naembii_ai.config import ObservabilitySettings, RealtimeSettings
+from naembii_ai.core.logging import configure_logging
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
     ClientAudioChunk,
@@ -86,7 +88,9 @@ class StubConnection:
         *,
         blocked_event_type: str | None = None,
         fail_send_event_type: str | None = None,
+        authorization_header: str | None = "present",
     ) -> None:
+        self._authorization_header = authorization_header
         self._events = events
         self._events_available = asyncio.Event()
         self._blocked_event_type = blocked_event_type
@@ -111,8 +115,8 @@ class StubConnection:
         self.close_codes: list[int] = []
 
     @property
-    def authorization_header(self) -> str:
-        return "present"
+    def authorization_header(self) -> str | None:
+        return self._authorization_header
 
     async def accept(self) -> None:
         self.accepted = True
@@ -1762,3 +1766,97 @@ async def test_correlated_tool_result_updates_the_stored_client_context() -> Non
 
     await asyncio.wait_for(command, timeout=1.0)
     await runtime.close(flush=False)
+
+
+def lifecycle_records(captured: str) -> list[dict[str, object]]:
+    """구조화 로그에서 수명주기 이벤트만 골라냅니다."""
+    records = [json.loads(line) for line in captured.splitlines() if line.strip()]
+    return [
+        record
+        for record in records
+        if record.get("event") == "cooking_assistant_connection_lifecycle"
+    ]
+
+
+@pytest.mark.usefixtures("isolated_logging")
+async def test_close_decision_logs_correlation_and_diagnostic(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """종료 결정이 상관 식별자와 고정 진단 문구를 함께 남겨야 합니다."""
+    configure_logging(ObservabilitySettings())
+    connection = StubConnection([create_attach_event()])
+    handler = create_handler(
+        bootstrap=StubBootstrap(fail=True),
+        factory=StubAgentSessionFactory(),
+        registry=ConnectionRegistry(max_connections=2, max_connections_per_principal=1),
+    )
+
+    await handler(connection)
+
+    failures = [
+        record
+        for record in lifecycle_records(capsys.readouterr().out)
+        if record.get("error_code") == "SESSION_BOOTSTRAP_FAILED"
+    ]
+    assert len(failures) == 1
+    (failure,) = failures
+    assert failure["diagnostic_message"] == "Backend did not return cooking session context."
+    # attach 이후에 발급되므로 이 시점에는 반드시 값이 있어야 합니다.
+    assert failure["correlation_id"]
+    assert failure["user_id_hash"]
+    # session.attached를 아직 보내기 전이라 상태는 attach 대기 그대로입니다.
+    assert failure["state"] == "AWAITING_ATTACH"
+
+
+@pytest.mark.usefixtures("isolated_logging")
+async def test_concurrent_connections_log_distinct_correlation_ids(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """동시에 처리한 두 연결의 상관 식별자가 섞이면 안 됩니다."""
+    configure_logging(ObservabilitySettings())
+    registry = ConnectionRegistry(max_connections=4, max_connections_per_principal=2)
+    handler = create_handler(
+        bootstrap=StubBootstrap(fail=True),
+        factory=StubAgentSessionFactory(),
+        registry=registry,
+    )
+
+    await asyncio.gather(
+        handler(StubConnection([create_attach_event()])),
+        handler(StubConnection([create_attach_event()])),
+    )
+
+    failures = [
+        record
+        for record in lifecycle_records(capsys.readouterr().out)
+        if record.get("error_code") == "SESSION_BOOTSTRAP_FAILED"
+    ]
+    correlation_ids = {record["correlation_id"] for record in failures}
+    assert len(failures) == 2
+    assert len(correlation_ids) == 2
+
+
+@pytest.mark.usefixtures("isolated_logging")
+async def test_authorization_failure_logs_before_identifiers_exist(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """식별자가 정해지기 전 실패도 진단 문구는 남겨야 합니다."""
+    configure_logging(ObservabilitySettings())
+    connection = StubConnection([], authorization_header=None)
+
+    handler = create_handler(
+        bootstrap=StubBootstrap(),
+        factory=StubAgentSessionFactory(),
+        registry=ConnectionRegistry(max_connections=2, max_connections_per_principal=1),
+    )
+
+    await handler(connection)
+
+    (failure,) = [
+        record
+        for record in lifecycle_records(capsys.readouterr().out)
+        if record.get("error_code") == "AUTHORIZATION_MISSING"
+    ]
+    assert failure["diagnostic_message"] == "Authorization header was missing."
+    assert failure["correlation_id"] is None
+    assert failure["state"] == "AWAITING_ATTACH"

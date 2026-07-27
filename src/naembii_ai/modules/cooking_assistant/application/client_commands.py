@@ -15,13 +15,14 @@ from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter, ValidationError
 
+from naembii_ai.core.logging import get_logger, log_event
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.client_events import ToolResultPayload
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import ToolCallEvent
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.tool_events import ToolCallPayload
 
 from .session_runtime import SessionRuntime, SessionRuntimeError
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # 모델이 읽는 실패 사유입니다. 공개 명세서의 error_code와 달리 클라이언트로 나가지
 # 않고 FunctionResponse로만 전달됩니다.
@@ -226,9 +227,12 @@ class ClientCommandBridge:
         if pending is None or pending.result.done():
             # 시간 초과·취소 뒤 도착한 결과이거나 알 수 없는 식별자입니다.
             # 신뢰 상태를 바꾸지 않고 버립니다.
-            logger.debug(
+            log_event(
+                logger,
+                logging.DEBUG,
                 "cooking_assistant_client_command",
-                extra={"error_code": _CLIENT_COMMAND_RESULT_UNMATCHED},
+                error_code=_CLIENT_COMMAND_RESULT_UNMATCHED,
+                diagnostic_message="tool.result did not match a pending command.",
             )
             return False
         pending.result.set_result(payload)  # <- UI 함수의 실행 결과를 받아야함
@@ -391,13 +395,16 @@ class ClientCommandBridge:
 
     @staticmethod
     def _failure(error_code: str, *, command_name: str) -> Mapping[str, Any]:
-        logger.info(
+        log_event(
+            logger,
+            logging.INFO,
             "cooking_assistant_client_command",
-            extra={
-                "error_code": _CLIENT_COMMAND_REJECTED,
-                "command_error_code": error_code,
-                "command_name": command_name,
-            },
+            error_code=_CLIENT_COMMAND_REJECTED,
+            # 발행 전 거절뿐 아니라 시간 초과·끼어들기 취소도 이 경로를 지나므로
+            # 어느 단계였는지는 command_error_code로 구분합니다.
+            diagnostic_message="Client command returned a failure to the model.",
+            command_error_code=error_code,
+            command_name=command_name,
         )
         return {"status": "FAILED", "error_code": error_code, "client_state": None}
 

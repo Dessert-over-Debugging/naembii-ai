@@ -74,9 +74,11 @@ _MAX_NESTING_DEPTH = 3
 # 구조화 로그가 자체적으로 채우는 필드라 호출부의 값으로 덮이면 안 됩니다.
 _RESERVED_FIELDS: frozenset[str] = frozenset({"event", "level", "logger", "timestamp"})
 
-# 이 함수를 두 번 이상 불러도 핸들러가 겹치지 않게 표시해 둡니다.
-_ROOT_HANDLER_MARKER = "naembii_ai_json_handler"
-_ROOT_HANDLER_ATTR = "_naembii_ai_handler_marker"
+# LogRecord가 원래 갖는 속성 이름입니다. 이 목록에 없는 속성이 호출부가
+# `extra=`로 넘긴 값입니다. 포맷터가 덧붙이는 두 개도 함께 제외합니다.
+_STOCK_RECORD_KEYS: frozenset[str] = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__
+) | {"message", "asctime"}
 
 # DEBUG/INFO에서 원본 오디오·전사·세션 재개 핸들을 그대로 출력하는 의존성입니다.
 # 서비스 로그 레벨과 무관하게 dependency_log_level 상한을 강제합니다.
@@ -86,6 +88,36 @@ SENSITIVE_DEPENDENCY_LOGGERS: tuple[str, ...] = (
     "google_genai",
     "websockets",
 )
+
+# 서드파티 로그 본문을 대신하는 문구입니다. 본문에는 오디오·전사·예외 repr이
+# 그대로 실릴 수 있고 서식과 데이터를 구분할 수 없어, 통째로 버립니다.
+_FOREIGN_MESSAGE_WITHHELD = "<foreign log body withheld>"
+
+# 로그를 우리 것으로 신뢰하는 로거 이름의 뿌리입니다.
+_OWN_LOGGER_ROOT = "naembii_ai"
+
+# 연결 문맥에서 우리가 직접 바인딩하는 필드입니다. 레코드가 아니라
+# contextvars에서 오므로 서드파티 로그에도 그대로 실어야 어떤 연결에서 난
+# 실패인지 알 수 있습니다.
+_TRUSTED_CONTEXT_FIELDS: frozenset[str] = frozenset(
+    {"capability", "correlation_id", "user_id_hash"}
+)
+
+# 서드파티 레코드에서 남기는 필드입니다. 값을 우리가 채웠거나 레코드
+# 메타데이터라서 본문이 섞이지 않는 것만 둡니다. `exc_info`는 우리 요약
+# 프로세서가 메시지 없는 형태로 다시 만듭니다.
+_FOREIGN_KEPT_FIELDS: frozenset[str] = (
+    frozenset({"level", "logger", "timestamp", "exc_info", "_record", "_from_structlog"})
+    | _TRUSTED_CONTEXT_FIELDS
+)
+
+# uvicorn 액세스 로그는 클라이언트 IP와 요청 경로를 담습니다. 안전한 요청
+# 로거를 따로 두기 전까지는 어떤 실행 경로에서도 남기지 않습니다.
+_ACCESS_LOGGER_NAME = "uvicorn.access"
+
+# uvicorn이 자체 dictConfig로 붙인 평문 핸들러입니다. 이 로거들은 기본적으로
+# 상위로 전파하지 않아, 비워서 우리 JSON 핸들러로 흘려보내야 합니다.
+_SERVER_LOGGER_NAMES: tuple[str, ...] = ("uvicorn", "uvicorn.error", _ACCESS_LOGGER_NAME)
 
 
 def _is_sensitive_key(key: str) -> bool:
@@ -211,6 +243,61 @@ def _drop_rendered_traceback(
     return event_dict
 
 
+def _is_own_logger(logger_name: str) -> bool:
+    """이 저장소의 코드가 남긴 로그인지 이름으로 판정합니다."""
+    return logger_name == _OWN_LOGGER_ROOT or logger_name.startswith(f"{_OWN_LOGGER_ROOT}.")
+
+
+def _add_trusted_extras(_logger: WrappedLogger, _method: str, event_dict: EventDict) -> EventDict:
+    """우리 패키지 레코드의 `extra=`만 로그 필드로 올립니다.
+
+    structlog의 `ExtraAdder`를 쓰지 않는 이유가 있습니다. 그것은 모든 레코드의
+    extra를 무조건 병합해서, 서드파티가 `extra={"logger": ...}`나
+    `extra={"_record": ...}`를 넘기면 우리가 채운 신뢰 필드와 판정 근거 자체를
+    덮어씁니다. 여기서는 진짜 레코드로 먼저 판정하고, 신뢰하는 경우에만
+    extra를 병합합니다.
+    """
+    record = event_dict.get("_record")
+    if record is None or not _is_own_logger(getattr(record, "name", "")):
+        return event_dict
+    for key, value in record.__dict__.items():
+        if key not in _STOCK_RECORD_KEYS and key not in event_dict:
+            event_dict[key] = value
+    return event_dict
+
+
+def _sanitize_foreign_message(
+    _logger: WrappedLogger, _method: str, event_dict: EventDict
+) -> EventDict:
+    """우리 패키지 밖에서 온 로그의 본문과 부가 필드를 버립니다.
+
+    라이브러리는 값을 메시지에 직접 끼워 넣습니다. `%s` 서식이면 인자만
+    떼어낼 수 있지만, f-string으로 이미 완성해 넘기는 경우(예: `httpcore`가
+    `f"{name} {args}"`로 예외 repr까지 담아 debug로 보냅니다)는 서식과
+    데이터를 구분할 방법이 없습니다. 그래서 본문이 안전한지 판정하려 들지
+    않고, 남길 필드를 정해 놓고 나머지를 버립니다.
+
+    어느 로거에서 무슨 수준으로 났는지와, 우리가 직접 만든 예외 요약은
+    남으므로 추적에는 충분합니다.
+    """
+    record = event_dict.get("_record")
+    if record is None:
+        return event_dict
+    if _is_own_logger(getattr(record, "name", "")):
+        # 우리 패키지 로그는 필드를 통제하고 있으므로 그대로 두되,
+        # 포맷터가 덧붙인 중복 필드만 제거합니다.
+        event_dict.pop("message", None)
+        event_dict.pop("asctime", None)
+        return event_dict
+    # 남길 것을 정해 놓고 나머지를 버립니다. 본문(`event`)과 서드파티 extra는
+    # 여기서 사라지고, 연결 문맥과 예외 요약 재료는 살아남습니다.
+    kept: EventDict = {
+        key: value for key, value in event_dict.items() if key in _FOREIGN_KEPT_FIELDS
+    }
+    kept["event"] = _FOREIGN_MESSAGE_WITHHELD
+    return kept
+
+
 _SHARED_PROCESSORS: tuple[Any, ...] = (
     structlog.contextvars.merge_contextvars,
     structlog.stdlib.add_log_level,
@@ -237,7 +324,11 @@ def configure_logging(settings: ObservabilitySettings) -> None:
     formatter = structlog.stdlib.ProcessorFormatter(
         # 표준 logging으로 들어온 레코드에도 같은 필드를 채웁니다.
         # ExtraAdder가 없으면 기존 호출부의 extra가 그대로 사라집니다.
-        foreign_pre_chain=[*_SHARED_PROCESSORS, structlog.stdlib.ExtraAdder()],
+        foreign_pre_chain=[
+            *_SHARED_PROCESSORS,
+            _add_trusted_extras,
+            _sanitize_foreign_message,
+        ],
         processors=[
             _drop_rendered_traceback,
             _safe_exception_processor,
@@ -248,17 +339,32 @@ def configure_logging(settings: ObservabilitySettings) -> None:
     )
 
     root = logging.getLogger()
-    for existing in list(root.handlers):
-        if getattr(existing, _ROOT_HANDLER_ATTR, None) == _ROOT_HANDLER_MARKER:
-            root.removeHandler(existing)
+    # 루트 핸들러를 전부 비웁니다. 남겨 두면 그 핸들러가 원본 레코드를 그대로
+    # 포맷해, 우리가 sanitize한 사본과 별개로 보간된 본문과 traceback을
+    # 다시 내보냅니다. 이 프로세스의 로그 출구는 아래 핸들러 하나뿐이어야
+    # 합니다. (테스트는 conftest의 isolated_logging fixture로 되돌립니다.)
+    root.handlers.clear()
     handler = logging.StreamHandler(stream=sys.stdout)
     handler.setFormatter(formatter)
-    setattr(handler, _ROOT_HANDLER_ATTR, _ROOT_HANDLER_MARKER)
     root.addHandler(handler)
     root.setLevel(settings.log_level.value)
 
     for dependency_logger_name in SENSITIVE_DEPENDENCY_LOGGERS:
         logging.getLogger(dependency_logger_name).setLevel(settings.dependency_log_level.value)
+
+    # uvicorn은 실행 방식에 따라(`--factory`로 띄우면 우리 팩토리보다 먼저)
+    # 자체 평문 핸들러를 붙이고 전파를 끕니다. 어느 경로로 띄우든 같은 JSON
+    # 출력만 남도록 여기서 되돌립니다.
+    for server_logger_name in _SERVER_LOGGER_NAMES:
+        server_logger = logging.getLogger(server_logger_name)
+        server_logger.handlers.clear()
+        server_logger.propagate = True
+        # uvicorn의 기본 설정은 이 로거들을 INFO로 고정합니다. 전파된 레코드는
+        # 루트 레벨로 다시 걸러지지 않으므로, NOTSET으로 돌려 설정한 서비스
+        # 레벨을 그대로 따르게 합니다.
+        server_logger.setLevel(logging.NOTSET)
+    # 액세스 로그는 요청마다 클라이언트 IP와 경로를 남기므로 올라오지 않게 합니다.
+    logging.getLogger(_ACCESS_LOGGER_NAME).setLevel(logging.WARNING)
 
 
 def get_logger(name: str) -> BoundLogger:

@@ -11,6 +11,7 @@ from fastapi import FastAPI, Response, status
 from pydantic import BaseModel, ConfigDict
 
 from naembii_ai.config import Settings
+from naembii_ai.core.logging import get_logger, log_event
 from naembii_ai.modules.cooking_assistant.api.router import (
     router as cooking_assistant_router,
 )
@@ -27,7 +28,7 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
 )
 from naembii_ai.modules.cooking_assistant.application.registry import ConnectionRegistry
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _REGISTRY_STATE_KEY = "cooking_assistant_connection_registry"
 _READINESS_STATE_KEY = "cooking_assistant_ready"
@@ -103,9 +104,12 @@ def create_app(
                     await registry.drain()
             except TimeoutError:
                 # 종료 제한을 넘긴 연결은 서버가 남은 ASGI 작업과 함께 취소합니다.
-                logger.error(
+                log_event(
+                    logger,
+                    logging.ERROR,
                     "cooking_assistant_shutdown_drain",
-                    extra={"error_code": "SHUTDOWN_DRAIN_TIMEOUT"},
+                    error_code="SHUTDOWN_DRAIN_TIMEOUT",
+                    diagnostic_message="Connections did not drain within the grace period.",
                 )
             finally:
                 # 연결 정리가 끝난 뒤에만 어댑터 공유 자원을 닫습니다.
@@ -115,9 +119,13 @@ def create_app(
                         async with asyncio.timeout(settings.realtime.shutdown_grace_seconds):
                             await shutdown_hook()
                     except Exception:
-                        logger.error(
+                        log_event(
+                            logger,
+                            logging.ERROR,
                             "cooking_assistant_shutdown_hook",
-                            extra={"error_code": "SHUTDOWN_HOOK_FAILED"},
+                            error_code="SHUTDOWN_HOOK_FAILED",
+                            diagnostic_message="Adapter shutdown hook raised or timed out.",
+                            exc_info=True,
                         )
 
     app = FastAPI(lifespan=lifespan)
