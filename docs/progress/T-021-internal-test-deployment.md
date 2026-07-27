@@ -104,3 +104,27 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   있어, 서비스는 CLI `create-service --load-balancers` 2개로 만들었습니다.
 - Next: iOS 실기기 음성 왕복 검증. 첫 테스트 전 T-023(fixture 대조).
   테스트 미사용 시 `--desired-count 0`.
+
+## 2026-07-27T16:14:35+0900 실배포 자원 목록과 인수인계 상태
+
+- Done: 서울(ap-northeast-2) 계정 348425780075(ISB-77)에 배포된 자원입니다.
+  재개하거나 정리하려면 이 목록이 출발점입니다.
+  · VPC `vpc-0475abc97aae2577b` (10.0.0.0/16)
+  · 서브넷 `subnet-0d801ee1e6201088e`(2a) · `subnet-0b6fe9275132f631d`(2b), 둘 다 퍼블릭
+  · IGW `igw-0722b3d27a2c5980f`
+  · 보안그룹 alb `sg-078866800feffc46f` / task `sg-02d05c1aaf67e7870`
+  · ALB `naembii-ai-internal-test-1695915456.ap-northeast-2.elb.amazonaws.com` (idle 300s)
+  · 대상그룹 `-ai`(8000, /readyz) · `-harness`(8800, /healthz)
+  · ECR `348425780075.dkr.ecr.ap-northeast-2.amazonaws.com/naembii-ai-internal-test`
+  · 태스크 정의 `naembii-ai-internal-test:2` (이미지 태그 `b3b656e`)
+  · 로그그룹 `/ecs/naembii-ai-internal-test` (보존 7일)
+- Done: 합성 음성(macOS `say` → 16kHz PCM)으로 실제 왕복을 3회 검증했습니다.
+  전사 "지금 몇 단계야?" 정확, 응답 "지금 1단계, 파기름 내기 중이에요." 계열로
+  매번 한 문장. 순두부찌개 1단계 내용을 정확히 말해 bootstrap→프롬프트 경로가,
+  `current_step_index: 0` → "1단계" 변환이 확인됐습니다. 24kHz 응답 오디오 2.4~3.1초
+  수신. 프롬프트 변경(물어본 것만 짧게)이 실제 응답에서 관측됩니다.
+- Done: iOS 인수인계 문서를 사용자에게 전달했습니다(접속 주소·토큰 절차·
+  cookingSessionId 8종·오디오 규격·ATS 예외·종료 코드 표). 테스트 키는 문서에
+  넣지 않고 사설 채널로 별도 전달하기로 했습니다.
+- Blocked: 실기기 마이크 캡처만 미검증입니다. 서버 경로는 전부 확인됐습니다.
+- Next: T-023 fixture 대조 후 iOS 실기기 테스트. 미사용 시 desiredCount 0.

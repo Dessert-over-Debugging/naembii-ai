@@ -473,12 +473,27 @@ aws logs tail "/ecs/${PROJECT}" --since 10m --follow
 ```
 
 Both containers healthy means the processes started and their configuration
-validated — nothing more. The real acceptance check is end to end and needs the
-client: request a token as above, open
-`ws://${PUBLIC_BASE_URL#http://}/v1/ai/realtime` with it in an
-`Authorization: Bearer` header, send `session.attach`, wait for
+validated — nothing more. The real acceptance check is end to end: request a
+token as above, open `ws://${PUBLIC_BASE_URL#http://}/v1/ai/realtime` with it in
+an `Authorization: Bearer` header, send `session.attach`, wait for
 `session.attached` then `assistant.ready`, speak one utterance, confirm audio
 comes back, and send `assistant.close`.
+
+Reaching `assistant.ready` is the moment worth waiting for: it is the only
+signal that the model credential actually works, which `/readyz` cannot tell
+you. A real device is not required to get there — macOS can synthesize the
+utterance, so the whole path including transcription can be checked from a
+laptop:
+
+```bash
+say -v Yuna "지금 몇 단계야?" -o /tmp/q.aiff
+afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/q.aiff /tmp/q.wav   # contract format
+```
+
+Strip the WAV header (Python's `wave` module reads the frames), send them as
+binary between `input_audio.started` and `input_audio.ended`, and expect
+`input_audio.transcript` to echo the sentence back. What remains untested after
+that is only microphone capture on the device itself.
 
 ## Rollback
 
@@ -526,12 +541,56 @@ aws cloudwatch delete-alarms --alarm-names "${PROJECT}-memory"
 aws sns delete-topic --topic-arn "$ALERT_TOPIC_ARN"
 ```
 
+## Traps this procedure has actually hit
+
+Each of these cost real time on the first run. They are ordered by how easy they
+are to miss.
+
+- **A deleted log group does not come back on its own.** The task definition
+  names `/ecs/<project>` with a leading slash; a group created as `ecs/<project>`
+  is a *different*, permanently empty group, which is what you end up staring at
+  in the console. The `awslogs` driver binds at container start and this task
+  definition does not set `awslogs-create-group`, so traffic will not recreate
+  anything — recreate the group, then `--force-new-deployment` to rebind it.
+- **The ECS console cannot finish this service.** Its create-service wizard
+  attaches exactly one container to a load balancer, and this task needs two.
+  Build the service with `aws ecs create-service` and two `--load-balancers`
+  entries, as above.
+- **The console task-definition form defaults to X86_64.** The image is ARM64;
+  a mismatch fails at container start with an exec format error. The same form
+  also attaches a log configuration to the first container only — check the
+  second one before registering.
+- **`simulate-principal-policy` lies about SSO permission sets.** It reported
+  `implicitDeny` for every write action on a role that could in fact create
+  everything here. Trust an EC2 `--dry-run` (`Request would have succeeded`) or
+  a real call instead.
+- **Static credentials in `~/.aws/credentials` beat SSO config.** `aws configure
+  sso` writes a *named* profile to `~/.aws/config`, but a stale `[default]` in
+  the credentials file still wins and surfaces as `InvalidClientTokenId`. Move
+  the credentials file aside, or copy the `sso_*` keys into `[default]`.
+- **A sandbox account may have no default VPC**, and its permission set may be
+  the only one available — check both before planning the region.
+
 ## Known limits
 
-- **The public path is unencrypted.** Tokens, audio, and transcripts cross the
-  internet in the clear. The security group restriction is what keeps this
-  bounded; widening it removes the only control. This reverses to TLS when the
-  planned domain is available.
+- **The public path is unencrypted, and as deployed it is open to the
+  internet.** The load balancer's inbound rule was widened to `0.0.0.0/0` on
+  2026-07-27 because pinning every tester's address was too much friction. The
+  reasoning offered for that — "only we know the address" — did not survive
+  contact: automated scanners were probing the load balancer for leaked `.env`
+  files within hours of it being created. They all got 404s, because the image
+  genuinely contains no `.env` (the allowlist `.dockerignore` is what earns
+  that), and no token means no session. But it does mean **the shared test key
+  is the only thing standing between the internet and paid model usage.** Keep
+  it off any durable channel, cap the model credential's daily quota, and scale
+  to zero between test sessions. This reverses to TLS when the planned domain
+  is available.
+- **Secrets are plain environment variables in the task definition**, not
+  Secrets Manager, by decision on 2026-07-27 to shorten the first setup. The
+  model credential is therefore readable by anyone with ECS read access in the
+  account. Acceptable for a short internal test with a dedicated, revocable
+  key; not acceptable if this deployment outlives it. ADR 0002 describes the
+  intended arrangement.
 - **Remote diagnosis is thin until T-011.** Application logs carry
   `error_code` and `correlation_id` through the logging `extra` field, which the
   current formatter drops, and handshake-time rejections never reach the client
