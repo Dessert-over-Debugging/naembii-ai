@@ -9,12 +9,14 @@ Gemini 인증(GOOGLE_API_KEY 또는 Vertex 환경변수)은 배포 환경이
 import uvicorn
 from fastapi import FastAPI
 
-from naembii_ai.api.app import CookingAssistantAdapters, create_app
+from naembii_ai.api.app import CookingAssistantAdapters, ShutdownHook, create_app
 from naembii_ai.config import Settings, load_settings
+from naembii_ai.core.langfuse import LangfuseTelemetry, pseudonymize
 from naembii_ai.core.logging import configure_logging
 from naembii_ai.modules.cooking_assistant.adapters import (
     AdkAgentSessionFactory,
     BackendSessionBootstrap,
+    IdentityPseudonymizer,
     JwksSigningKeyResolver,
     JwtAccessTokenVerifier,
 )
@@ -30,10 +32,31 @@ from naembii_ai.modules.cooking_assistant.api.v1.tool_catalog import (
 )
 
 
+def _build_identity_pseudonymizer(settings: Settings) -> IdentityPseudonymizer | None:
+    """추적에 실리는 제품 식별자를 가명으로 바꾸는 함수를 만듭니다.
+
+    Langfuse를 쓰지 않는 배포에서는 ADK 식별자가 프로세스 밖으로 나가지
+    않으므로 원본을 그대로 둡니다.
+    """
+    langfuse_settings = settings.observability.langfuse
+    pseudonym_key = langfuse_settings.session_pseudonym_key
+    if not langfuse_settings.enabled or pseudonym_key is None:
+        return None
+    key = pseudonym_key.get_secret_value().encode("utf-8")
+    return lambda value: pseudonymize(value, key=key, environment=settings.environment)
+
+
 def _create_app_with(settings: Settings) -> FastAPI:
     """검증된 설정 하나로 실어댑터와 서비스 앱을 조립합니다."""
     # 어댑터를 만들기 전에 구성해야 조립 중 발생한 로그도 JSON으로 남습니다.
     configure_logging(settings.observability)
+    # 클라이언트를 만드는 순간 SDK가 전역 OTel provider를 설치하고, ADK가
+    # 이미 만들고 있는 span이 그리로 흘러갑니다. 실패해도 None이라 서비스는
+    # 그대로 뜹니다.
+    telemetry = LangfuseTelemetry.create(
+        settings.observability.langfuse,
+        environment=settings.environment,
+    )
 
     token_verifier = JwtAccessTokenVerifier(
         settings.auth,
@@ -49,7 +72,13 @@ def _create_app_with(settings: Settings) -> FastAPI:
         # 명령 이름·인자 스키마는 공개 계약이, 모델용 설명은 에이전트가 소유하므로
         # 둘을 조립 시점에만 합쳐 어댑터와 계약이 서로를 모르게 유지합니다.
         client_command_specs=build_client_command_specs(CLIENT_COMMAND_DESCRIPTIONS),
+        identity_pseudonymizer=_build_identity_pseudonymizer(settings),
     )
+    # 연결 drain 이후 어댑터가 소유한 HTTP 클라이언트를 닫고, 추적은 마지막에
+    # 내보냅니다. 종료 중 발생한 span까지 담기려면 순서가 뒤여야 합니다.
+    shutdown_hooks: list[ShutdownHook] = [session_bootstrap.aclose]
+    if telemetry is not None:
+        shutdown_hooks.append(telemetry.aclose)
     return create_app(
         settings,
         CookingAssistantAdapters(
@@ -57,8 +86,7 @@ def _create_app_with(settings: Settings) -> FastAPI:
             session_bootstrap=session_bootstrap,
             agent_session_factory=agent_session_factory,
         ),
-        # 연결 drain 이후 어댑터가 소유한 HTTP 클라이언트를 닫습니다.
-        shutdown_hooks=(session_bootstrap.aclose,),
+        shutdown_hooks=tuple(shutdown_hooks),
     )
 
 

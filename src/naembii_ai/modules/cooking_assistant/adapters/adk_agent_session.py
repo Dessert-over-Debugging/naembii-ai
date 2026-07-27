@@ -6,16 +6,17 @@ ports의 Protocol과 AgentSessionError 계층만 노출합니다.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Literal, NoReturn, Protocol
+from typing import Any, Literal, NoReturn, Protocol, TypeAlias
 
 from google.adk.agents import Agent, LiveRequestQueue
 from google.adk.agents.live_request_queue import LiveRequest
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
+from google.adk.telemetry import ContentCapturingMode, TelemetryConfig
 from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types
@@ -47,6 +48,10 @@ from naembii_ai.modules.cooking_assistant.domain import (
 )
 
 logger = get_logger(__name__)
+
+# 제품 식별자를 외부 추적에 실어도 되는 가명으로 바꾸는 함수입니다.
+# 구현(HMAC 키·환경)은 조립 시점이 소유하고 어댑터는 호출만 합니다.
+IdentityPseudonymizer: TypeAlias = Callable[[str], str]
 
 # ADK 세션 저장소와 Runner에서 이 capability를 구분하는 내부 이름입니다.
 _ADK_APP_NAME = "cooking_assistant"
@@ -294,6 +299,11 @@ def _build_run_config(settings: AgentSettings) -> RunConfig:
             if settings.context_window_compression_enabled
             else None
         ),
+        # ADK는 프롬프트·응답 본문을 span에 담는 것이 기본값(ON)입니다. 추적을
+        # 내보내는 순간 전사와 프롬프트가 그대로 외부로 나가므로 항상 끕니다.
+        # 설정으로 열지 않는 이유는, 켤 수 있는 스위치는 언젠가 켜지기
+        # 때문입니다. 우리가 고른 내용만 명시적으로 기록합니다.
+        telemetry=TelemetryConfig(capture_message_content=ContentCapturingMode.NO_CONTENT),
     )
 
 
@@ -766,6 +776,9 @@ class AdkAgentSessionFactory:
         output_audio_sample_rate_hz: int,
         client_command_specs: Sequence[ClientCommandSpec] = (),
         runtime_builder: AdkRuntimeBuilder | None = None,
+        # ADK가 span에 싣는 식별자를 가명으로 바꾸기 위한 재료입니다. 없으면
+        # 원본을 그대로 쓰던 기존 동작을 유지합니다(추적 미사용 배포).
+        identity_pseudonymizer: IdentityPseudonymizer | None = None,
     ) -> None:
         if not supports_realtime_text_context(agent_settings.model):
             # 발화마다 진행 상태를 넣는 경로가 이 모델에서 어떻게 전송될지
@@ -778,6 +791,7 @@ class AdkAgentSessionFactory:
         self._output_audio_sample_rate_hz = output_audio_sample_rate_hz
         # 도구 카탈로그도 같은 이유로 주입받습니다(이름·인자 스키마는 공개 계약 소유).
         self._client_command_specs = tuple(client_command_specs)
+        self._identity_pseudonymizer = identity_pseudonymizer
         self._runtime_builder = runtime_builder or _build_adk_runtime
 
     async def start(
@@ -794,8 +808,16 @@ class AdkAgentSessionFactory:
             for spec in self._client_command_specs
         ]
         # 연결별 세션 저장소라 충돌은 없지만, 검증된 제품 세션과의 추적 일관성을
-        # 위해 cooking_session_id를 ADK 세션 ID로 사용합니다.
-        adk_session_id = str(prompt_context.bootstrap_context.session.cooking_session_id)
+        # 위해 cooking_session_id에서 파생한 값을 ADK 세션 ID로 사용합니다.
+        #
+        # ADK는 이 두 식별자를 자동 span 속성에 그대로 싣습니다. 추적을 외부로
+        # 내보내는 배포에서는 원본 제품 식별자가 함께 나가므로, 같은 세션을
+        # 하나로 묶는 성질은 유지하면서 되돌리기 어려운 가명으로 바꿉니다.
+        # (`NO_CONTENT`는 본문만 막고 식별자 속성은 막지 않습니다.)
+        pseudonymizer = self._identity_pseudonymizer
+        raw_session_id = str(prompt_context.bootstrap_context.session.cooking_session_id)
+        adk_session_id = pseudonymizer(raw_session_id) if pseudonymizer else raw_session_id
+        adk_user_id = pseudonymizer(principal.user_id) if pseudonymizer else principal.user_id
         bundle: AdkRuntimeBundle | None = None
         try:
             bundle = self._runtime_builder(
@@ -805,7 +827,7 @@ class AdkAgentSessionFactory:
             )
             await bundle.session_service.create_session(
                 app_name=_ADK_APP_NAME,
-                user_id=principal.user_id,
+                user_id=adk_user_id,
                 session_id=adk_session_id,
             )
             live_request_queue = _BoundedLiveRequestQueue(
@@ -813,7 +835,7 @@ class AdkAgentSessionFactory:
             )
             event_stream = bundle.runner.run_live(
                 # 최종적으로 각 요리마다 Gemini 실행
-                user_id=principal.user_id,
+                user_id=adk_user_id,
                 session_id=adk_session_id,
                 live_request_queue=live_request_queue,
                 run_config=_build_run_config(self._settings),

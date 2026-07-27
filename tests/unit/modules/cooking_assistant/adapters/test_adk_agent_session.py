@@ -1,7 +1,7 @@
 """ADK 에이전트 세션 어댑터의 시작·정리·오류 변환을 확인합니다."""
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -10,6 +10,7 @@ import pytest
 from google.adk.agents import LiveRequestQueue
 from google.adk.agents.run_config import RunConfig
 from google.adk.models.gemini_llm_connection import GeminiLlmConnection
+from google.adk.telemetry import ContentCapturingMode
 from google.adk.tools.base_tool import BaseTool
 from google.genai import types
 
@@ -398,6 +399,7 @@ def create_factory(
     settings: AgentSettings | None = None,
     *,
     runtime_builder: FakeRuntimeBuilder,
+    identity_pseudonymizer: Callable[[str], str] | None = None,
 ) -> AdkAgentSessionFactory:
     """공개 오디오 계약 값이 주입된 팩토리를 만듭니다."""
     return AdkAgentSessionFactory(
@@ -405,6 +407,7 @@ def create_factory(
         input_audio_mime_type="audio/pcm;rate=16000",
         output_audio_sample_rate_hz=24_000,
         runtime_builder=runtime_builder,
+        identity_pseudonymizer=identity_pseudonymizer,
     )
 
 
@@ -1521,3 +1524,51 @@ async def test_too_many_function_calls_in_one_turn_fails_the_session() -> None:
 
     # 상한을 넘긴 뒤로는 더 관측하지 않습니다.
     assert sum(len(observed) for observed in commands.observed) <= 128
+
+
+async def test_run_config_never_captures_message_content() -> None:
+    """추적에 프롬프트·응답 본문이 실리지 않아야 합니다.
+
+    ADK는 이 값을 주지 않으면 본문을 span에 담는 것이 기본값이라, 추적을
+    내보내는 순간 전사와 프롬프트가 그대로 외부로 나갑니다.
+    """
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    await session.close()
+
+    run_config = builder.runner.run_live_calls[0]["run_config"]
+    assert run_config.telemetry is not None
+    assert run_config.telemetry.capture_message_content is ContentCapturingMode.NO_CONTENT
+
+
+async def test_identity_pseudonymizer_replaces_product_identifiers() -> None:
+    """ADK가 span에 싣는 식별자는 원본이 아니라 가명이어야 합니다."""
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(
+        runtime_builder=builder,
+        identity_pseudonymizer=lambda value: f"pseudo-{len(value)}",
+    )
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    await session.close()
+
+    (session_call,) = builder.session_service.calls
+    run_call = builder.runner.run_live_calls[0]
+    principal = create_principal()
+    assert session_call["user_id"] == f"pseudo-{len(principal.user_id)}"
+    assert session_call["session_id"] == f"pseudo-{len(COOKING_SESSION_ID)}"
+    # live 실행도 같은 가명을 써야 두 경로의 span이 한 세션으로 묶입니다.
+    assert run_call["user_id"] == session_call["user_id"]
+    assert run_call["session_id"] == session_call["session_id"]
+    assert "verified-user" not in {session_call["user_id"], run_call["user_id"]}
+    assert COOKING_SESSION_ID not in {session_call["session_id"], run_call["session_id"]}
