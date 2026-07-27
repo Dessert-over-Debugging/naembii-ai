@@ -34,6 +34,7 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionCloseError,
     AgentSessionStartError,
     AgentSessionStreamError,
+    AgentTokenUsage,
     AgentTranscript,
     AgentTurnCompleted,
     AgentTurnInterrupted,
@@ -148,12 +149,46 @@ class FakeAdkEvent:
         content: FakeContent | None = None,
         turn_complete: bool | None = None,
         interrupted: bool | None = None,
+        usage_metadata: object | None = None,
     ) -> None:
         self.input_transcription = input_transcription
         self.output_transcription = output_transcription
         self.content = content
         self.turn_complete = turn_complete
         self.interrupted = interrupted
+        self.usage_metadata = usage_metadata
+
+
+class FakeModalityTokenCount:
+    """usage_metadata의 모달리티별 분해 항목과 같은 속성 모양입니다."""
+
+    def __init__(self, modality: str, token_count: int) -> None:
+        self.modality = modality
+        self.token_count = token_count
+
+
+class FakeUsageMetadata:
+    """Provider가 보고하는 사용량과 같은 속성 모양입니다."""
+
+    def __init__(
+        self,
+        *,
+        prompt_token_count: int | None = None,
+        candidates_token_count: int | None = None,
+        total_token_count: int | None = None,
+        prompt_tokens_details: list[FakeModalityTokenCount] | None = None,
+        candidates_tokens_details: list[FakeModalityTokenCount] | None = None,
+    ) -> None:
+        self.prompt_token_count = prompt_token_count
+        self.candidates_token_count = candidates_token_count
+        self.total_token_count = total_token_count
+        self.prompt_tokens_details = prompt_tokens_details
+        self.candidates_tokens_details = candidates_tokens_details
+
+
+def usage_event(**kwargs: object) -> FakeAdkEvent:
+    """사용량만 담긴 이벤트를 만듭니다(내용도 턴 경계도 없습니다)."""
+    return FakeAdkEvent(usage_metadata=FakeUsageMetadata(**kwargs))  # type: ignore[arg-type]
 
 
 def audio_event(
@@ -1572,3 +1607,67 @@ async def test_identity_pseudonymizer_replaces_product_identifiers() -> None:
     assert run_call["session_id"] == session_call["session_id"]
     assert "verified-user" not in {session_call["user_id"], run_call["user_id"]}
     assert COOKING_SESSION_ID not in {session_call["session_id"], run_call["session_id"]}
+
+
+async def test_usage_only_event_becomes_a_typed_token_usage_output() -> None:
+    """사용량만 담긴 이벤트가 조용히 버려지지 않아야 합니다.
+
+    ADK는 live 경로에서 사용량을 span에 남기지 않으므로, 이 이벤트를 흘려
+    보내면 세션별 토큰 집계 근거가 아예 사라집니다.
+    """
+    builder = FakeRuntimeBuilder(
+        runner=FakeLiveRunner(
+            events_to_emit=[
+                usage_event(
+                    prompt_token_count=1240,
+                    candidates_token_count=320,
+                    total_token_count=1560,
+                    prompt_tokens_details=[
+                        FakeModalityTokenCount("AUDIO", 1100),
+                        FakeModalityTokenCount("TEXT", 140),
+                    ],
+                    candidates_tokens_details=[FakeModalityTokenCount("AUDIO", 320)],
+                )
+            ]
+        )
+    )
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 1)
+    await session.close()
+
+    (usage,) = outputs
+    assert isinstance(usage, AgentTokenUsage)
+    assert usage.prompt_tokens == 1240
+    assert usage.response_tokens == 320
+    assert usage.total_tokens == 1560
+    # 음성은 단가가 달라 모달리티 분해를 잃으면 비용을 나눌 수 없습니다.
+    assert usage.prompt_tokens_by_modality == {"AUDIO": 1100, "TEXT": 140}
+    assert usage.response_tokens_by_modality == {"AUDIO": 320}
+
+
+async def test_missing_usage_fields_stay_absent_instead_of_becoming_zero() -> None:
+    """보고되지 않은 항목과 0은 구분되어야 합니다."""
+    builder = FakeRuntimeBuilder(
+        runner=FakeLiveRunner(events_to_emit=[usage_event(prompt_token_count=10)])
+    )
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 1)
+    await session.close()
+
+    (usage,) = outputs
+    assert isinstance(usage, AgentTokenUsage)
+    assert usage.prompt_tokens == 10
+    assert usage.response_tokens is None
+    assert usage.prompt_tokens_by_modality == {}

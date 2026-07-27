@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, NoReturn, Protocol, TypeAlias
+from uuid import UUID
 
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
@@ -145,10 +146,38 @@ class AgentTurnInterrupted:
     """
 
 
+@dataclass(frozen=True, slots=True)
+class AgentTokenUsage:
+    """Provider가 보고한 토큰 사용량 스냅샷입니다.
+
+    ADK는 live 경로에서 사용량을 span에 남기지 않으므로(그 계측은 일반
+    요청/응답 경로 전용입니다) 어댑터가 이벤트에서 직접 꺼내 이 형태로
+    전달합니다. SDK 타입이 경계를 넘지 않게 스칼라만 담습니다.
+
+    Live가 보내는 값이 누적치인지 증분인지 문서로 확정되지 않아, 여기서는
+    해석하지 않고 관측한 그대로 옮깁니다. 합산 규칙은 소비하는 쪽이 정합니다.
+    """
+
+    prompt_tokens: int | None
+    response_tokens: int | None
+    total_tokens: int | None
+    cached_tokens: int | None
+    thoughts_tokens: int | None
+    tool_use_prompt_tokens: int | None
+    # 모달리티별 분해입니다. 음성은 단가가 달라 합쳐 두면 비용을 못 나눕니다.
+    prompt_tokens_by_modality: Mapping[str, int]
+    response_tokens_by_modality: Mapping[str, int]
+
+
 # 어댑터가 도착 순서 그대로 하나의 스트림으로 내보내는 에이전트 출력입니다.
 # 오디오·전사·턴 경계의 상대 순서가 공개 이벤트 순서 보장의 근거입니다.
 AgentOutput: TypeAlias = (
-    AgentTranscript | AgentAudioChunk | AgentTurnStarted | AgentTurnCompleted | AgentTurnInterrupted
+    AgentTranscript
+    | AgentAudioChunk
+    | AgentTurnStarted
+    | AgentTurnCompleted
+    | AgentTurnInterrupted
+    | AgentTokenUsage
 )
 
 
@@ -288,3 +317,45 @@ __all__ = [
     "SessionBootstrapError",
     "TokenVerificationError",
 ]
+
+
+class CookingAssistantTelemetry(Protocol):
+    """요리 세션의 발화 단위 관측을 외부 추적으로 내보냅니다.
+
+    Langfuse 같은 SDK 타입은 이 경계를 넘지 않습니다. 구현이 없거나 추적이
+    꺼진 배포에서는 아무것도 하지 않는 구현을 주입하므로, 호출부는 추적
+    가능 여부를 신경 쓰지 않습니다.
+
+    모든 메서드는 실패하지 않아야 합니다. 관측이 음성 루프를 막으면 안 됩니다.
+    """
+
+    def begin_connection(
+        self,
+        *,
+        pseudonymous_session_id: str,
+        pseudonymous_user_id: str,
+        recipe_title: str,
+        total_steps: int,
+    ) -> None:
+        """한 WebSocket 연결에 해당하는 추적을 엽니다."""
+        ...
+
+    def begin_interaction(self, *, interaction_id: UUID, step_index: int, turn_number: int) -> None:
+        """발화 하나에 해당하는 generation을 엽니다."""
+        ...
+
+    def record_transcript(self, *, source: Literal["user", "assistant"], text: str) -> None:
+        """열려 있는 발화에 전사 조각을 누적합니다."""
+        ...
+
+    def record_token_usage(self, usage: AgentTokenUsage) -> None:
+        """열려 있는 발화에 사용량 스냅샷을 더합니다."""
+        ...
+
+    def end_interaction(self, *, outcome: Literal["completed", "interrupted"]) -> None:
+        """열려 있는 발화를 결과와 함께 닫습니다."""
+        ...
+
+    def end_connection(self, *, outcome: str) -> None:
+        """연결 추적을 닫고 남은 발화도 함께 정리합니다."""
+        ...

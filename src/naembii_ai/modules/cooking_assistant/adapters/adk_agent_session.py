@@ -34,6 +34,7 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionError,
     AgentSessionStartError,
     AgentSessionStreamError,
+    AgentTokenUsage,
     AgentTranscript,
     AgentTurnCompleted,
     AgentTurnInterrupted,
@@ -548,6 +549,12 @@ class AdkAgentSession:
 
     def _forward_outputs(self, event: object) -> bool:
         """이벤트의 오디오·전사·턴 경계를 큐로 옮기고 계속 소비할지 반환합니다."""
+        # 사용량만 담긴 이벤트가 따로 옵니다. 내용도 턴 경계도 없어서 아래
+        # 처리를 그대로 통과하지만, 그러면 조용히 버려집니다. ADK는 live
+        # 경로에서 사용량을 span에 남기지 않으므로 여기서 꺼내야 합니다.
+        usage = self._extract_token_usage(event)
+        if usage is not None and not self._enqueue_output(usage):
+            return False
         interrupted = bool(getattr(event, "interrupted", None))
         if interrupted:
             # 계약상 중단된 턴은 종단 이벤트 없이 폐기합니다. 같은 이벤트에
@@ -621,6 +628,46 @@ class AdkAgentSession:
             if not self._enqueue_output(AgentTurnCompleted()):
                 return False
         return True
+
+    @staticmethod
+    def _extract_token_usage(event: object) -> AgentTokenUsage | None:
+        """이벤트에 실린 Provider 사용량을 SDK 무관 형태로 옮깁니다.
+
+        값의 의미(누적인지 증분인지)는 해석하지 않고 관측한 그대로 넘깁니다.
+        모델 출력은 신뢰하지 않으므로 형태를 방어적으로 읽습니다.
+        """
+        usage = getattr(event, "usage_metadata", None)
+        if usage is None:
+            return None
+
+        def count(name: str) -> int | None:
+            value = getattr(usage, name, None)
+            return value if isinstance(value, int) else None
+
+        def by_modality(name: str) -> dict[str, int]:
+            details = getattr(usage, name, None)
+            if not isinstance(details, list):
+                return {}
+            counts: dict[str, int] = {}
+            for detail in details:
+                modality = getattr(detail, "modality", None)
+                token_count = getattr(detail, "token_count", None)
+                if modality is None or not isinstance(token_count, int):
+                    continue
+                key = getattr(modality, "value", None) or str(modality)
+                counts[str(key)] = token_count
+            return counts
+
+        return AgentTokenUsage(
+            prompt_tokens=count("prompt_token_count"),
+            response_tokens=count("candidates_token_count"),
+            total_tokens=count("total_token_count"),
+            cached_tokens=count("cached_content_token_count"),
+            thoughts_tokens=count("thoughts_token_count"),
+            tool_use_prompt_tokens=count("tool_use_prompt_token_count"),
+            prompt_tokens_by_modality=by_modality("prompt_tokens_details"),
+            response_tokens_by_modality=by_modality("candidates_tokens_details"),
+        )
 
     def _extract_audio_chunks(self, event: object) -> list[bytes] | None:
         """이벤트에서 계약 형식의 오디오 조각을 꺼내고, 형식 위반이면 None입니다."""
