@@ -1,0 +1,330 @@
+"""서비스 전체가 공유하는 구조화(JSON) 로깅 기반입니다.
+
+배포 환경이 stdout을 그대로 수집하므로 한 줄 JSON으로 렌더링합니다.
+연결마다 반복되는 식별자는 contextvars로 묶어 호출부가 매번 넘기지 않게 하고,
+민감한 값과 예외 메시지는 렌더링 직전에 제거합니다.
+
+여기에는 로그를 남기는 기계장치만 둡니다. 특정 기능의 상태 이름이나
+오류 코드 같은 정책은 해당 모듈이 소유합니다.
+"""
+
+import logging
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from types import TracebackType
+from typing import Any, TypeAlias
+
+import structlog
+from structlog.typing import EventDict, WrappedLogger
+
+from naembii_ai.config import ObservabilitySettings
+
+# 로그 필드로 허용하는 값의 종류입니다. 임의 객체를 넣으면 직렬화 시점에
+# 예상 못 한 내용이 딸려 나갈 수 있어 스칼라로 제한합니다.
+LogScalar: TypeAlias = str | int | float | bool | None
+
+BoundLogger: TypeAlias = structlog.stdlib.BoundLogger
+
+# 값이 비밀이거나 원문 콘텐츠일 가능성이 높은 키 조각입니다.
+# 부분 일치로 판정하므로 새 필드가 생겨도 기본적으로 걸러집니다.
+_SENSITIVE_KEY_PARTS: tuple[str, ...] = (
+    "authorization",
+    "token",
+    "secret",
+    "password",
+    "api_key",
+    "apikey",
+    "credential",
+    "prompt",
+    "transcript",
+    "audio",
+    "content",
+)
+
+# 위 조각과 겹치지만 값 자체는 안전한(개수·식별자·불리언) 키입니다.
+_SENSITIVE_KEY_EXCEPTIONS: frozenset[str] = frozenset(
+    {
+        "prompt_token_count",
+        "response_token_count",
+        "candidates_token_count",
+        "total_token_count",
+        "cached_content_token_count",
+        "thoughts_token_count",
+        "tool_use_prompt_token_count",
+        "transcript_chars",
+        "transcript_truncated",
+        "audio_chunk_count",
+        "audio_bytes",
+        "token_type_claim",
+    }
+)
+
+_REDACTED = "[REDACTED]"
+
+# 한 필드가 로그 한 줄을 뒤덮지 않도록 거는 상한입니다.
+_MAX_VALUE_CHARS = 512
+# traceback에서 보존하는 프레임 수입니다. 최근 프레임일수록 원인에 가깝습니다.
+_MAX_EXCEPTION_FRAMES = 8
+# 예외 원인 사슬(`raise ... from ...`)을 따라가는 최대 깊이입니다.
+_MAX_EXCEPTION_CAUSES = 4
+# 중첩된 값(예외 요약 등)을 훑어 들어가는 최대 깊이입니다.
+_MAX_NESTING_DEPTH = 3
+
+# 구조화 로그가 자체적으로 채우는 필드라 호출부의 값으로 덮이면 안 됩니다.
+_RESERVED_FIELDS: frozenset[str] = frozenset({"event", "level", "logger", "timestamp"})
+
+# 이 함수를 두 번 이상 불러도 핸들러가 겹치지 않게 표시해 둡니다.
+_ROOT_HANDLER_MARKER = "naembii_ai_json_handler"
+_ROOT_HANDLER_ATTR = "_naembii_ai_handler_marker"
+
+# DEBUG/INFO에서 원본 오디오·전사·세션 재개 핸들을 그대로 출력하는 의존성입니다.
+# 서비스 로그 레벨과 무관하게 dependency_log_level 상한을 강제합니다.
+# 환경마다 달라질 값이 아니라 이식 가능한 가드레일이라 코드가 소유합니다.
+SENSITIVE_DEPENDENCY_LOGGERS: tuple[str, ...] = (
+    "google_adk",
+    "google_genai",
+    "websockets",
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    """키 이름만 보고 값을 지워야 하는지 판정합니다."""
+    lowered = key.lower()
+    if lowered in _SENSITIVE_KEY_EXCEPTIONS:
+        return False
+    return any(part in lowered for part in _SENSITIVE_KEY_PARTS)
+
+
+def _redact_value(key: str, value: object, depth: int = 0) -> object:
+    """값 하나를 로그에 남겨도 되는 형태로 바꿉니다.
+
+    예외 요약처럼 중첩 구조로 들어오는 값이 있어 사전·목록은 안쪽까지
+    같은 규칙으로 훑습니다. 깊이는 제한해 순환·과대 구조를 막습니다.
+    """
+    if _is_sensitive_key(key):
+        return _REDACTED
+    if isinstance(value, bytes | bytearray | memoryview):
+        # 오디오·바이너리 원문은 길이만 남깁니다.
+        return f"<{len(bytes(value))} bytes>"
+    if isinstance(value, str) and len(value) > _MAX_VALUE_CHARS:
+        return value[:_MAX_VALUE_CHARS] + "…(truncated)"
+    if isinstance(value, str | int | float | bool | None):
+        return value
+    if depth < _MAX_NESTING_DEPTH:
+        if isinstance(value, dict):
+            return {
+                str(nested_key): _redact_value(str(nested_key), nested_value, depth + 1)
+                for nested_key, nested_value in value.items()
+            }
+        if isinstance(value, list | tuple):
+            return [_redact_value(key, item, depth + 1) for item in value]
+    # 그 밖의 값은 내용 대신 타입만 남깁니다.
+    return f"<{type(value).__name__}>"
+
+
+def _redact_processor(_logger: WrappedLogger, _method: str, event_dict: EventDict) -> EventDict:
+    """렌더링 직전에 모든 필드를 안전한 값으로 바꿉니다."""
+    return {key: _redact_value(key, value) for key, value in event_dict.items()}
+
+
+def _summarize_exception(
+    exc_type: type[BaseException] | None,
+    exc_value: BaseException | None,
+    traceback: TracebackType | None,
+) -> dict[str, Any] | None:
+    """예외에서 메시지를 뺀 안전한 요약만 만듭니다.
+
+    예외 메시지에는 SDK 응답이나 요청 일부가 섞여 들어올 수 있어 남기지
+    않습니다. 원인 판별에는 타입과 발생 위치로 충분합니다.
+    """
+    if exc_type is None:
+        return None
+    frames: list[dict[str, Any]] = []
+    current = traceback
+    while current is not None:
+        frames.append(
+            {
+                "file": current.tb_frame.f_code.co_filename,
+                "func": current.tb_frame.f_code.co_name,
+                "line": current.tb_lineno,
+            }
+        )
+        current = current.tb_next
+    causes: list[str] = []
+    cause: BaseException | None = exc_value
+    for _ in range(_MAX_EXCEPTION_CAUSES):
+        if cause is None:
+            break
+        nested = cause.__cause__ or cause.__context__
+        if nested is None:
+            break
+        causes.append(type(nested).__name__)
+        cause = nested
+    summary: dict[str, Any] = {
+        "type": exc_type.__name__,
+        "module": getattr(exc_type, "__module__", "builtins"),
+        # 최근 프레임이 원인에 가까우므로 뒤에서부터 남깁니다.
+        "frames": frames[-_MAX_EXCEPTION_FRAMES:],
+    }
+    if causes:
+        summary["causes"] = causes
+    return summary
+
+
+def _safe_exception_processor(
+    _logger: WrappedLogger, _method: str, event_dict: EventDict
+) -> EventDict:
+    """표준 exc_info를 메시지 없는 요약으로 바꿉니다."""
+    exc_info = event_dict.pop("exc_info", None)
+    if not exc_info:
+        return event_dict
+    if exc_info is True:
+        exc_type, exc_value, traceback = sys.exc_info()
+    elif isinstance(exc_info, BaseException):
+        exc_type, exc_value, traceback = (
+            type(exc_info),
+            exc_info,
+            exc_info.__traceback__,
+        )
+    elif isinstance(exc_info, tuple) and len(exc_info) == 3:
+        exc_type, exc_value, traceback = exc_info
+    else:
+        return event_dict
+    summary = _summarize_exception(exc_type, exc_value, traceback)
+    if summary is not None:
+        event_dict["exception"] = summary
+    return event_dict
+
+
+def _drop_rendered_traceback(
+    _logger: WrappedLogger, _method: str, event_dict: EventDict
+) -> EventDict:
+    """이미 문자열로 렌더링된 traceback을 버립니다.
+
+    문자열 traceback에는 예외 메시지가 그대로 들어 있으므로,
+    `_safe_exception_processor`가 만드는 요약만 남깁니다.
+    """
+    if isinstance(event_dict.get("exception"), str):
+        del event_dict["exception"]
+    event_dict.pop("stack", None)
+    return event_dict
+
+
+_SHARED_PROCESSORS: tuple[Any, ...] = (
+    structlog.contextvars.merge_contextvars,
+    structlog.stdlib.add_log_level,
+    structlog.stdlib.add_logger_name,
+    structlog.processors.TimeStamper(fmt="iso", utc=True),
+)
+
+
+def configure_logging(settings: ObservabilitySettings) -> None:
+    """프로세스 전체 로깅을 한 줄 JSON 출력으로 구성합니다.
+
+    두 번 이상 호출해도 핸들러가 중복되지 않습니다.
+    """
+    structlog.configure(
+        processors=[
+            *_SHARED_PROCESSORS,
+            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+        ],
+        logger_factory=structlog.stdlib.LoggerFactory(),
+        wrapper_class=structlog.stdlib.BoundLogger,
+        cache_logger_on_first_use=True,
+    )
+
+    formatter = structlog.stdlib.ProcessorFormatter(
+        # 표준 logging으로 들어온 레코드에도 같은 필드를 채웁니다.
+        # ExtraAdder가 없으면 기존 호출부의 extra가 그대로 사라집니다.
+        foreign_pre_chain=[*_SHARED_PROCESSORS, structlog.stdlib.ExtraAdder()],
+        processors=[
+            _drop_rendered_traceback,
+            _safe_exception_processor,
+            _redact_processor,
+            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            structlog.processors.JSONRenderer(),
+        ],
+    )
+
+    root = logging.getLogger()
+    for existing in list(root.handlers):
+        if getattr(existing, _ROOT_HANDLER_ATTR, None) == _ROOT_HANDLER_MARKER:
+            root.removeHandler(existing)
+    handler = logging.StreamHandler(stream=sys.stdout)
+    handler.setFormatter(formatter)
+    setattr(handler, _ROOT_HANDLER_ATTR, _ROOT_HANDLER_MARKER)
+    root.addHandler(handler)
+    root.setLevel(settings.log_level.value)
+
+    for dependency_logger_name in SENSITIVE_DEPENDENCY_LOGGERS:
+        logging.getLogger(dependency_logger_name).setLevel(settings.dependency_log_level.value)
+
+
+def get_logger(name: str) -> BoundLogger:
+    """모듈 이름을 붙인 구조화 로거를 돌려줍니다."""
+    logger: BoundLogger = structlog.stdlib.get_logger(name)
+    return logger
+
+
+def bind_log_context(**fields: LogScalar) -> None:
+    """현재 실행 문맥에 이후 모든 로그가 함께 남길 필드를 더합니다.
+
+    `asyncio.create_task()`는 생성 시점의 문맥을 복사하므로, 자식 태스크를
+    만들기 전에 바인딩해야 그 태스크의 로그에도 값이 실립니다.
+    """
+    structlog.contextvars.bind_contextvars(**fields)
+
+
+@contextmanager
+def scoped_log_context(**fields: LogScalar) -> Iterator[None]:
+    """블록 안에서만 유효한 로그 문맥을 만들고 빠져나갈 때 되돌립니다.
+
+    전체를 지우지 않고 진입 시점의 값으로 복원하므로, 바깥 문맥(예: 상위
+    ASGI 스코프)이 남아 있어도 그대로 보존됩니다.
+    """
+    tokens = structlog.contextvars.bind_contextvars(**fields)
+    try:
+        yield
+    finally:
+        structlog.contextvars.reset_contextvars(**tokens)
+
+
+def log_event(
+    logger: BoundLogger,
+    level: int,
+    event: str,
+    *,
+    error_code: str | None = None,
+    diagnostic_message: str | None = None,
+    state: str | None = None,
+    exc_info: bool | BaseException = False,
+    **fields: LogScalar,
+) -> None:
+    """정해진 운영 필드만 담아 구조화 로그 한 줄을 남깁니다.
+
+    `diagnostic_message`에는 호출부가 미리 적어 둔 고정 문구만 넣습니다.
+    예외 메시지나 외부 입력을 그대로 넘기면 안 됩니다.
+    """
+    payload: dict[str, Any] = {
+        key: value for key, value in fields.items() if key not in _RESERVED_FIELDS
+    }
+    if error_code is not None:
+        payload["error_code"] = error_code
+    if diagnostic_message is not None:
+        payload["diagnostic_message"] = diagnostic_message
+    if state is not None:
+        payload["state"] = state
+    logger.log(level, event, exc_info=exc_info, **payload)
+
+
+__all__ = [
+    "SENSITIVE_DEPENDENCY_LOGGERS",
+    "BoundLogger",
+    "LogScalar",
+    "bind_log_context",
+    "configure_logging",
+    "get_logger",
+    "log_event",
+    "scoped_log_context",
+]

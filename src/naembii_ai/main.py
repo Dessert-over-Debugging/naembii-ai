@@ -6,13 +6,12 @@ Gemini 인증(GOOGLE_API_KEY 또는 Vertex 환경변수)은 배포 환경이
 주입하며 google-genai 클라이언트가 직접 읽습니다.
 """
 
-import logging
-
 import uvicorn
 from fastapi import FastAPI
 
 from naembii_ai.api.app import CookingAssistantAdapters, create_app
 from naembii_ai.config import Settings, load_settings
+from naembii_ai.core.logging import configure_logging
 from naembii_ai.modules.cooking_assistant.adapters import (
     AdkAgentSessionFactory,
     BackendSessionBootstrap,
@@ -30,19 +29,11 @@ from naembii_ai.modules.cooking_assistant.api.v1.tool_catalog import (
     build_client_command_specs,
 )
 
-# DEBUG/INFO에서 원본 오디오·전사·세션 재개 핸들을 로그로 내보내는 의존성입니다.
-# 서비스 로그 레벨과 무관하게 dependency_log_level 상한을 강제합니다.
-_SENSITIVE_DEPENDENCY_LOGGERS = ("google_adk", "google_genai", "websockets")
-
 
 def _create_app_with(settings: Settings) -> FastAPI:
     """검증된 설정 하나로 실어댑터와 서비스 앱을 조립합니다."""
-    # TODO(T-011): 구조화(JSON) 로깅으로 교체 전까지의 최소 로그 구성입니다.
-    logging.basicConfig(level=settings.observability.log_level.value)
-    for dependency_logger_name in _SENSITIVE_DEPENDENCY_LOGGERS:
-        logging.getLogger(dependency_logger_name).setLevel(
-            settings.observability.dependency_log_level.value
-        )
+    # 어댑터를 만들기 전에 구성해야 조립 중 발생한 로그도 JSON으로 남습니다.
+    configure_logging(settings.observability)
 
     token_verifier = JwtAccessTokenVerifier(
         settings.auth,
@@ -94,6 +85,12 @@ def main() -> None:
         # SIGTERM 이후 정리에 쓰는 상한입니다. 이 시간을 넘기면 uvicorn이
         # 남은 작업을 취소하고 프로세스를 끝냅니다.
         timeout_graceful_shutdown=settings.server.graceful_shutdown_timeout_seconds,
+        # uvicorn 기본 로그 설정은 자체 포매터를 다시 설치해 일부 로그를
+        # 평문으로 되돌리므로, 우리가 구성한 JSON 핸들러만 쓰게 비활성화합니다.
+        log_config=None,
+        # 액세스 로그에는 클라이언트 IP와 요청 경로가 그대로 담깁니다.
+        # 안전한 요청 로거를 따로 두기 전까지는 남기지 않습니다.
+        access_log=False,
     )
 
 
