@@ -1,5 +1,7 @@
 """추적 클라이언트가 서비스를 막지 않고 식별자를 가명으로 바꾸는지 확인합니다."""
 
+import re
+
 import pytest
 
 from naembii_ai.config import AppEnvironment, LangfuseSettings
@@ -51,9 +53,10 @@ def test_pseudonym_hides_the_original_identifier() -> None:
     pseudonym = pseudonymize(PRODUCT_SESSION_ID, key=KEY, environment=AppEnvironment.PRODUCTION)
 
     assert PRODUCT_SESSION_ID not in pseudonym
-    assert pseudonym.startswith("v1_")
-    # 128비트 이상을 보존해 충돌과 역산을 어렵게 합니다.
-    assert len(pseudonym) >= len("v1_") + 22
+    # 접두어 없이 base64url 24자입니다(144비트). 길이를 정확히 고정해,
+    # 표식을 다시 붙이거나 길이를 줄이면 이 테스트가 깨지게 합니다.
+    assert len(pseudonym) == 24
+    assert re.fullmatch(r"[A-Za-z0-9_-]{24}", pseudonym)
 
 
 def test_pseudonym_differs_across_environments_and_keys() -> None:

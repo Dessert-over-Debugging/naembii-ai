@@ -10,15 +10,15 @@
 
 import logging
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from types import TracebackType
 from typing import Any, TypeAlias
 
 import structlog
-from structlog.typing import EventDict, WrappedLogger
+from structlog.typing import EventDict, Processor, WrappedLogger
 
-from naembii_ai.config import ObservabilitySettings
+from naembii_ai.config import AppEnvironment, ObservabilitySettings
 
 # 로그 필드로 허용하는 값의 종류입니다. 임의 객체를 넣으면 직렬화 시점에
 # 예상 못 한 내용이 딸려 나갈 수 있어 스칼라로 제한합니다.
@@ -91,10 +91,29 @@ SENSITIVE_DEPENDENCY_LOGGERS: tuple[str, ...] = (
 
 # 서드파티 로그 본문을 대신하는 문구입니다. 본문에는 오디오·전사·예외 repr이
 # 그대로 실릴 수 있고 서식과 데이터를 구분할 수 없어, 통째로 버립니다.
+
+"""
+failed to send 사용자가 말한 원본 전사 with handle resume-secret <- 이런 로그를 외부로 나가는걸 막음
+"""
 _FOREIGN_MESSAGE_WITHHELD = "<foreign log body withheld>"
 
 # 로그를 우리 것으로 신뢰하는 로거 이름의 뿌리입니다.
 _OWN_LOGGER_ROOT = "naembii_ai"
+
+# 진단 정보를 그대로 남기는 환경입니다. 개발자 자기 기계에서 로그가 끝나고
+# 외부 수집기로 가지 않으므로, 서드파티 본문과 예외 메시지를 살려 원인을
+# 바로 볼 수 있게 합니다. 배포 환경은 반대로 안전한지 판정할 수 없는 값을
+# 남기지 않습니다.
+#
+# `LOCAL`만 넣습니다. 나머지는 이름이 무엇이든 배포될 수 있는 값이고
+# (`NAEMBII_AI_ENVIRONMENT`로 외부에서 정해집니다), `test`라는 이름의 공용
+# 배포가 생기면 그 로그가 수집기로 갑니다. 자세한 로그가 필요한 테스트는
+# `LOCAL`을 명시적으로 넘깁니다.
+#
+# 이 모드에서는 키 기반 redaction이 방어선이 되지 못한다는 점을 알고
+# 있어야 합니다. 비밀이 본문 문자열(`event`)이나 예외 메시지 안에 들어 있으면
+# 키 이름으로 걸러낼 수 없습니다. 로컬 화면에 그친다는 전제로만 성립합니다.
+_VERBOSE_ENVIRONMENTS: frozenset[AppEnvironment] = frozenset({AppEnvironment.LOCAL})
 
 # 연결 문맥에서 우리가 직접 바인딩하는 필드입니다. 레코드가 아니라
 # contextvars에서 오므로 서드파티 로그에도 그대로 실어야 어떤 연결에서 난
@@ -113,6 +132,8 @@ _FOREIGN_KEPT_FIELDS: frozenset[str] = (
 
 # uvicorn 액세스 로그는 클라이언트 IP와 요청 경로를 담습니다. 안전한 요청
 # 로거를 따로 두기 전까지는 어떤 실행 경로에서도 남기지 않습니다.
+
+# NOTE:7.27(월)) 기준 AWS 배포가 보안 레이어를 고려하지 않기 때문, 이후 실 배포에는 변경 필요
 _ACCESS_LOGGER_NAME = "uvicorn.access"
 
 # uvicorn이 자체 dictConfig로 붙인 평문 핸들러입니다. 이 로거들은 기본적으로
@@ -164,11 +185,16 @@ def _summarize_exception(
     exc_type: type[BaseException] | None,
     exc_value: BaseException | None,
     traceback: TracebackType | None,
+    *,
+    include_message: bool,
 ) -> dict[str, Any] | None:
-    """예외에서 메시지를 뺀 안전한 요약만 만듭니다.
+    """예외 요약을 만듭니다.
 
-    예외 메시지에는 SDK 응답이나 요청 일부가 섞여 들어올 수 있어 남기지
-    않습니다. 원인 판별에는 타입과 발생 위치로 충분합니다.
+    배포 환경에서는 메시지를 뺍니다. SDK 예외 메시지에는 응답이나 요청
+    일부가 섞여 들어올 수 있고, 안전한지 판정할 방법이 없기 때문입니다.
+    타입과 발생 위치만으로도 어디서 무엇이 깨졌는지는 알 수 있습니다.
+
+    로컬·테스트에서는 메시지가 원인 파악의 핵심이라 그대로 남깁니다.
     """
     if exc_type is None:
         return None
@@ -183,7 +209,7 @@ def _summarize_exception(
             }
         )
         current = current.tb_next
-    causes: list[str] = []
+    causes: list[dict[str, Any]] = []
     cause: BaseException | None = exc_value
     for _ in range(_MAX_EXCEPTION_CAUSES):
         if cause is None:
@@ -191,7 +217,12 @@ def _summarize_exception(
         nested = cause.__cause__ or cause.__context__
         if nested is None:
             break
-        causes.append(type(nested).__name__)
+        # 실제 원인은 사슬 안쪽에 있는 경우가 많아, 자세한 모드에서는 안쪽
+        # 메시지까지 남겨야 로컬에서 원인을 바로 짚을 수 있습니다.
+        entry: dict[str, Any] = {"type": type(nested).__name__}
+        if include_message:
+            entry["message"] = str(nested)
+        causes.append(entry)
         cause = nested
     summary: dict[str, Any] = {
         "type": exc_type.__name__,
@@ -201,32 +232,38 @@ def _summarize_exception(
     }
     if causes:
         summary["causes"] = causes
+    if include_message and exc_value is not None:
+        summary["message"] = str(exc_value)
     return summary
 
 
-def _safe_exception_processor(
-    _logger: WrappedLogger, _method: str, event_dict: EventDict
-) -> EventDict:
-    """표준 exc_info를 메시지 없는 요약으로 바꿉니다."""
-    exc_info = event_dict.pop("exc_info", None)
-    if not exc_info:
-        return event_dict
-    if exc_info is True:
-        exc_type, exc_value, traceback = sys.exc_info()
-    elif isinstance(exc_info, BaseException):
-        exc_type, exc_value, traceback = (
-            type(exc_info),
-            exc_info,
-            exc_info.__traceback__,
+def _build_exception_processor(*, include_message: bool) -> Processor:
+    """표준 exc_info를 구조화된 요약으로 바꾸는 프로세서를 만듭니다."""
+
+    def summarize(_logger: WrappedLogger, _method: str, event_dict: EventDict) -> EventDict:
+        exc_info = event_dict.pop("exc_info", None)
+        if not exc_info:
+            return event_dict
+        if exc_info is True:
+            exc_type, exc_value, traceback = sys.exc_info()
+        elif isinstance(exc_info, BaseException):
+            exc_type, exc_value, traceback = (
+                type(exc_info),
+                exc_info,
+                exc_info.__traceback__,
+            )
+        elif isinstance(exc_info, tuple) and len(exc_info) == 3:
+            exc_type, exc_value, traceback = exc_info
+        else:
+            return event_dict
+        summary = _summarize_exception(
+            exc_type, exc_value, traceback, include_message=include_message
         )
-    elif isinstance(exc_info, tuple) and len(exc_info) == 3:
-        exc_type, exc_value, traceback = exc_info
-    else:
+        if summary is not None:
+            event_dict["exception"] = summary
         return event_dict
-    summary = _summarize_exception(exc_type, exc_value, traceback)
-    if summary is not None:
-        event_dict["exception"] = summary
-    return event_dict
+
+    return summarize
 
 
 def _drop_rendered_traceback(
@@ -248,54 +285,60 @@ def _is_own_logger(logger_name: str) -> bool:
     return logger_name == _OWN_LOGGER_ROOT or logger_name.startswith(f"{_OWN_LOGGER_ROOT}.")
 
 
-def _add_trusted_extras(_logger: WrappedLogger, _method: str, event_dict: EventDict) -> EventDict:
-    """우리 패키지 레코드의 `extra=`만 로그 필드로 올립니다.
+def _build_extra_adder(*, include_foreign: bool) -> Processor:
+    """레코드의 `extra=`를 로그 필드로 올리는 프로세서를 만듭니다.
 
     structlog의 `ExtraAdder`를 쓰지 않는 이유가 있습니다. 그것은 모든 레코드의
     extra를 무조건 병합해서, 서드파티가 `extra={"logger": ...}`나
     `extra={"_record": ...}`를 넘기면 우리가 채운 신뢰 필드와 판정 근거 자체를
-    덮어씁니다. 여기서는 진짜 레코드로 먼저 판정하고, 신뢰하는 경우에만
-    extra를 병합합니다.
+    덮어씁니다. 여기서는 진짜 레코드로 먼저 판정합니다.
     """
-    record = event_dict.get("_record")
-    if record is None or not _is_own_logger(getattr(record, "name", "")):
+
+    def add_extras(_logger: WrappedLogger, _method: str, event_dict: EventDict) -> EventDict:
+        record = event_dict.get("_record")
+        if record is None:
+            return event_dict
+        if not include_foreign and not _is_own_logger(getattr(record, "name", "")):
+            return event_dict
+        for key, value in record.__dict__.items():
+            if key not in _STOCK_RECORD_KEYS and key not in event_dict:
+                event_dict[key] = value
         return event_dict
-    for key, value in record.__dict__.items():
-        if key not in _STOCK_RECORD_KEYS and key not in event_dict:
-            event_dict[key] = value
-    return event_dict
+
+    return add_extras
 
 
-def _sanitize_foreign_message(
-    _logger: WrappedLogger, _method: str, event_dict: EventDict
-) -> EventDict:
-    """우리 패키지 밖에서 온 로그의 본문과 부가 필드를 버립니다.
+def _build_foreign_sanitizer(*, keep_bodies: bool) -> Processor:
+    """우리 패키지 밖에서 온 로그의 본문을 어떻게 다룰지 정합니다.
 
     라이브러리는 값을 메시지에 직접 끼워 넣습니다. `%s` 서식이면 인자만
     떼어낼 수 있지만, f-string으로 이미 완성해 넘기는 경우(예: `httpcore`가
     `f"{name} {args}"`로 예외 repr까지 담아 debug로 보냅니다)는 서식과
-    데이터를 구분할 방법이 없습니다. 그래서 본문이 안전한지 판정하려 들지
-    않고, 남길 필드를 정해 놓고 나머지를 버립니다.
+    데이터를 구분할 방법이 없습니다. 그래서 배포 환경에서는 본문이 안전한지
+    판정하려 들지 않고, 남길 필드를 정해 놓고 나머지를 버립니다.
 
-    어느 로거에서 무슨 수준으로 났는지와, 우리가 직접 만든 예외 요약은
-    남으므로 추적에는 충분합니다.
+    로컬·테스트는 개발자 자기 화면이고 로그가 나가는 곳이 없으므로, 원인을
+    바로 볼 수 있도록 본문을 그대로 둡니다.
     """
-    record = event_dict.get("_record")
-    if record is None:
-        return event_dict
-    if _is_own_logger(getattr(record, "name", "")):
-        # 우리 패키지 로그는 필드를 통제하고 있으므로 그대로 두되,
-        # 포맷터가 덧붙인 중복 필드만 제거합니다.
-        event_dict.pop("message", None)
-        event_dict.pop("asctime", None)
-        return event_dict
-    # 남길 것을 정해 놓고 나머지를 버립니다. 본문(`event`)과 서드파티 extra는
-    # 여기서 사라지고, 연결 문맥과 예외 요약 재료는 살아남습니다.
-    kept: EventDict = {
-        key: value for key, value in event_dict.items() if key in _FOREIGN_KEPT_FIELDS
-    }
-    kept["event"] = _FOREIGN_MESSAGE_WITHHELD
-    return kept
+
+    def sanitize(_logger: WrappedLogger, _method: str, event_dict: EventDict) -> EventDict:
+        record = event_dict.get("_record")
+        if record is None:
+            return event_dict
+        if keep_bodies or _is_own_logger(getattr(record, "name", "")):
+            # 포맷터가 덧붙인 중복 필드만 제거하고 나머지는 그대로 둡니다.
+            event_dict.pop("message", None)
+            event_dict.pop("asctime", None)
+            return event_dict
+        # 남길 것을 정해 놓고 나머지를 버립니다. 본문(`event`)과 서드파티
+        # extra는 여기서 사라지고, 연결 문맥과 예외 요약 재료는 살아남습니다.
+        kept: EventDict = {
+            key: value for key, value in event_dict.items() if key in _FOREIGN_KEPT_FIELDS
+        }
+        kept["event"] = _FOREIGN_MESSAGE_WITHHELD
+        return kept
+
+    return sanitize
 
 
 _SHARED_PROCESSORS: tuple[Any, ...] = (
@@ -306,11 +349,21 @@ _SHARED_PROCESSORS: tuple[Any, ...] = (
 )
 
 
-def configure_logging(settings: ObservabilitySettings) -> None:
+def configure_logging(
+    settings: ObservabilitySettings,
+    *,
+    environment: AppEnvironment,
+) -> None:
     """프로세스 전체 로깅을 한 줄 JSON 출력으로 구성합니다.
+
+    환경에 따라 진단 정보의 자세함이 달라집니다. 배포 환경은 로그가 계정
+    밖 수집기로 흘러가므로 안전한지 판정할 수 없는 값을 남기지 않고,
+    로컬·테스트는 개발자 화면에서 끝나므로 원인을 바로 볼 수 있게 남깁니다.
 
     두 번 이상 호출해도 핸들러가 중복되지 않습니다.
     """
+    verbose = environment in _VERBOSE_ENVIRONMENTS
+
     structlog.configure(
         processors=[
             *_SHARED_PROCESSORS,
@@ -326,12 +379,12 @@ def configure_logging(settings: ObservabilitySettings) -> None:
         # ExtraAdder가 없으면 기존 호출부의 extra가 그대로 사라집니다.
         foreign_pre_chain=[
             *_SHARED_PROCESSORS,
-            _add_trusted_extras,
-            _sanitize_foreign_message,
+            _build_extra_adder(include_foreign=verbose),
+            _build_foreign_sanitizer(keep_bodies=verbose),
         ],
         processors=[
             _drop_rendered_traceback,
-            _safe_exception_processor,
+            _build_exception_processor(include_message=verbose),
             _redact_processor,
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             structlog.processors.JSONRenderer(),
@@ -383,7 +436,7 @@ def bind_log_context(**fields: LogScalar) -> None:
 
 
 @contextmanager
-def scoped_log_context(**fields: LogScalar) -> Iterator[None]:
+def scoped_log_context(**fields: LogScalar) -> Generator[None, None, None]:
     """블록 안에서만 유효한 로그 문맥을 만들고 빠져나갈 때 되돌립니다.
 
     전체를 지우지 않고 진입 시점의 값으로 복원하므로, 바깥 문맥(예: 상위

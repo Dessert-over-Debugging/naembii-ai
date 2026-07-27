@@ -30,9 +30,6 @@ _LANGFUSE_INIT_FAILED = "LANGFUSE_INIT_FAILED"
 # 종료 시 남은 추적을 내보내지 못함
 _LANGFUSE_SHUTDOWN_FAILED = "LANGFUSE_SHUTDOWN_FAILED"
 
-# 가명값 앞에 붙는 표식입니다. 키를 교체하면 값이 달라지므로, 어떤 세대의
-# 가명인지 구분할 수 있어야 나중에 갈라진 세션을 설명할 수 있습니다.
-_PSEUDONYM_VERSION = "v1"
 # base64url 인코딩 뒤 남기는 길이입니다. 128비트 이상을 보존합니다.
 _PSEUDONYM_CHARS = 24
 
@@ -46,10 +43,15 @@ def pseudonymize(value: str, *, key: bytes, environment: AppEnvironment) -> str:
 
     단순 해시가 아니라 HMAC인 이유는, 입력 공간이 좁거나 알려진 값이면
     해시는 그대로 되짚을 수 있기 때문입니다.
+
+    키를 교체하면 같은 세션이 다른 값으로 갈라지지만, 키 교체는 재배포를
+    거치므로 배포 시점으로 전후를 구분할 수 있어 값에 세대 표식을 두지
+    않습니다.
     """
+    # 개발환경 다른 경우(로컬 vs 배포) 같은 값이 나오지 않게 환경 넣기
     digest = hmac.new(key, f"{environment.value}:{value}".encode(), hashlib.sha256).digest()
     encoded = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-    return f"{_PSEUDONYM_VERSION}_{encoded[:_PSEUDONYM_CHARS]}"
+    return encoded[:_PSEUDONYM_CHARS]
 
 
 class LangfuseTelemetry:

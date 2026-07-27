@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from naembii_ai.config import ObservabilitySettings, RealtimeSettings
+from naembii_ai.config import AppEnvironment, ObservabilitySettings, RealtimeSettings
 from naembii_ai.core.logging import configure_logging
 from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
     AssistantAudioChunk,
@@ -1783,7 +1783,7 @@ async def test_close_decision_logs_correlation_and_diagnostic(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """종료 결정이 상관 식별자와 고정 진단 문구를 함께 남겨야 합니다."""
-    configure_logging(ObservabilitySettings())
+    configure_logging(ObservabilitySettings(), environment=AppEnvironment.PRODUCTION)
     connection = StubConnection([create_attach_event()])
     handler = create_handler(
         bootstrap=StubBootstrap(fail=True),
@@ -1813,7 +1813,7 @@ async def test_concurrent_connections_log_distinct_correlation_ids(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """동시에 처리한 두 연결의 상관 식별자가 섞이면 안 됩니다."""
-    configure_logging(ObservabilitySettings())
+    configure_logging(ObservabilitySettings(), environment=AppEnvironment.PRODUCTION)
     registry = ConnectionRegistry(max_connections=4, max_connections_per_principal=2)
     handler = create_handler(
         bootstrap=StubBootstrap(fail=True),
@@ -1841,7 +1841,7 @@ async def test_authorization_failure_logs_before_identifiers_exist(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """식별자가 정해지기 전 실패도 진단 문구는 남겨야 합니다."""
-    configure_logging(ObservabilitySettings())
+    configure_logging(ObservabilitySettings(), environment=AppEnvironment.PRODUCTION)
     connection = StubConnection([], authorization_header=None)
 
     handler = create_handler(

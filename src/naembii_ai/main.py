@@ -49,7 +49,9 @@ def _build_identity_pseudonymizer(settings: Settings) -> IdentityPseudonymizer |
 def _create_app_with(settings: Settings) -> FastAPI:
     """검증된 설정 하나로 실어댑터와 서비스 앱을 조립합니다."""
     # 어댑터를 만들기 전에 구성해야 조립 중 발생한 로그도 JSON으로 남습니다.
-    configure_logging(settings.observability)
+    # 환경에 따라 진단 정보의 자세함이 달라집니다(로컬·테스트는 원인을 그대로,
+    # 배포는 안전한지 판정할 수 없는 값을 빼고).
+    configure_logging(settings.observability, environment=settings.environment)
     # 클라이언트를 만드는 순간 SDK가 전역 OTel provider를 설치하고, ADK가
     # 이미 만들고 있는 span이 그리로 흘러갑니다. 실패해도 None이라 서비스는
     # 그대로 뜹니다.
