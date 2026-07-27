@@ -34,3 +34,49 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   보냄)·사용량 귀속 ③ 상한(전사 문자 수·스냅샷 개수·열린 발화 수)
   ④ 모듈 `AGENTS.md`의 "관측에 전사 남기지 않음" 조항 갱신과 ADR
   ⑤ codex-review 후 실배포 검증.
+
+## 2026-07-27T22:10+09:00 기록 계층 설계를 코덱스 검증 — 계획의 실제 버그 3건 발견
+
+- Done: 모듈 `AGENTS.md`에 대화 내용 기록 예외를 명시했습니다(전사·토큰은
+  내보내고 오디오는 어떤 경로로도 내보내지 않음, kill switch, 레시피 제목·단계
+  포함). 커밋 `95d3521`.
+- Done: 구현 전 설계를 코덱스에 검증받았고, 그대로 만들었으면 잘못된 데이터를
+  기록했을 문제 3건이 나왔습니다.
+- Blocked: 아래를 반영한 뒤 구현해야 합니다. 지금 계획대로 짜면 안 됩니다.
+
+  1. **텔레메트리 상태는 연결마다 새로 만들어야 합니다.**
+     `ConnectionLifecycleHandler`는 `create_app`에서 한 번 만들어 모든 연결이
+     공유하고(`api/app.py:75`), 연결별 상태는 `_ConnectionFlow`에 있습니다
+     (`connection_lifecycle.py:194`). 포트 메서드에 연결 식별자가 없어서
+     핸들러에 상태를 두면 동시 세션이 섞입니다. 팩토리를 주입해 flow마다
+     하나씩 만들어야 합니다.
+  2. **최종 전사가 항상 비어 있지 않습니다.** `adk_agent_session.py:753`은
+     델타를 이미 보냈을 때만 `finished`를 빈 문자열로 바꿉니다. 델타 없이
+     최종만 오는 경우에는 전문이 그대로 실립니다. "finished 텍스트는 무시"로
+     짰으면 그 전사를 통째로 잃었습니다. 포트도 `finished`를 못 받는 형태라
+     `record_transcript(transcript: AgentTranscript)`로 바꿔야 합니다.
+  3. **완료가 중단으로 재분류되는 경로를 놓쳤습니다.**
+     `connection_lifecycle.py:885`에서 이미 무효화된 턴에 완료 신호가 늦게
+     오면 중단으로 마감합니다. `AgentTurnCompleted → "completed"` 단순 매핑은
+     이 경우를 잘못 기록합니다(사용자 결정과 어긋남).
+
+- Decided: 추가로 반영할 설계 수정입니다.
+  · generation은 `AgentTurnStarted` 분기가 아니라 `_start_response`의
+    `_open_interaction()` 직후에 엽니다(`:928`). 오디오만 온 방어 경로
+    (`:836`)까지 한 곳에서 덮고, await 사이에 단계가 바뀌어 이름이 어긋나는
+    것도 막습니다.
+  · 발화 시작(`_begin_utterance`, `:723`)에 알림 한 줄이 필요합니다. 입력
+    전사는 `AgentTurnStarted` 없이도 나올 수 있고, 끼어들기 시
+    `invalidated_interaction_id`가 provider 신호보다 먼저 정해집니다.
+    이 신호가 없으면 사용량 귀속이 추정에 그칩니다.
+  · 사용량은 절대 합산하지 않고 최신 스냅샷으로 덮어씁니다. 상한을 넘으면
+    오래된 것을 버리고 최신을 남깁니다(반대로 하면 "마지막 값이 총량"이라는
+    결정이 깨집니다).
+  · Langfuse 4.14는 `.end()` 이후 observation을 갱신할 수 없습니다. 늦게 온
+    사용량을 받으려면 논리적으로만 닫고 SDK `.end(end_time=...)`는 축출·연결
+    종료 시점으로 미뤄야 합니다.
+  · `begin_connection`은 bootstrap 성공 직후(`_run_flow`, `:340`),
+    `end_connection`은 출력 펌프 drain 이후 `_cleanup`의 안쪽 `finally`.
+  · `end_connection(outcome: str)`은 `Literal` 집합으로 좁힙니다.
+- Next: 위 반영해 `adapters/langfuse_observability.py` 구현 → 코덱스 리뷰 →
+  키 받아 실제 Langfuse 화면 확인.
