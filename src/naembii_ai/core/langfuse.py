@@ -66,6 +66,15 @@ class LangfuseTelemetry:
         self._client = client
         self._settings = settings
 
+    @property
+    def client(self) -> "Langfuse":
+        """연결별 추적을 만들 때 쓰는 SDK 클라이언트입니다.
+
+        무엇을 어떤 계층으로 기록할지는 그 기능을 소유한 모듈이 정하므로,
+        여기서는 클라이언트만 넘기고 기록 규칙은 두지 않습니다.
+        """
+        return self._client
+
     @classmethod
     def create(
         cls,

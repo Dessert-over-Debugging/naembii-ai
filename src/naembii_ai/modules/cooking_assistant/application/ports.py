@@ -296,6 +296,196 @@ class AgentSessionFactory(Protocol):
         ...
 
 
+# 연결 하나가 어떻게 끝났는지를 추적 화면에 남기는 값입니다. 로그의
+# error_code보다 거칠게 묶어, 실패 유형별로 세션을 모아 볼 수 있게 합니다.
+#
+# 기준은 **클라이언트가 겪은 결말**이지 서버 내부 정리의 건강 상태가
+# 아닙니다. 예를 들어 에이전트 세션 정리가 실패해도 클라이언트가 종료
+# 이벤트를 정상으로 받았다면 결말은 그대로입니다(그 실패는 구조화 로그가
+# 이미 ERROR로 남깁니다). 반대로 종료 이벤트를 보내지 못했다면 사용자가
+# 겪은 일이 달라지므로 결말도 실패로 바뀝니다.
+ConnectionOutcome: TypeAlias = Literal[
+    "completed",
+    "client_disconnected",
+    "protocol_violation",
+    "agent_failed",
+    "runtime_failed",
+    "cancelled",
+    "internal_error",
+]
+
+# 응답 턴 하나의 결말입니다. 중단된 턴은 계약상 종단 이벤트 없이 폐기되므로
+# 완료와 반드시 구분해서 남깁니다.
+InteractionOutcome: TypeAlias = Literal["completed", "interrupted"]
+
+
+class CookingAssistantTelemetry(Protocol):
+    """요리 세션의 발화 단위 관측을 외부 추적으로 내보냅니다.
+
+    Langfuse 같은 SDK 타입은 이 경계를 넘지 않습니다. 추적이 꺼진 배포에는
+    아무것도 하지 않는 구현을 주입하므로, 호출부는 추적 가능 여부를 신경 쓰지
+    않습니다.
+
+    **연결마다 새 인스턴스여야 합니다.** 메서드에 연결 식별자가 없고 "지금
+    열려 있는 발화"를 구현이 기억하므로, 하나를 공유하면 동시 접속자의 기록이
+    서로 섞입니다. 그래서 수명주기는 인스턴스가 아니라 팩토리를 주입받습니다.
+
+    **모든 메서드는 동기이고 실패하지 않아야 합니다.** 동기인 것이 안전의
+    근거입니다. 소켓 수신 루프와 출력 펌프가 서로 다른 태스크에서 같은
+    인스턴스를 부르는데, 메서드 안에 await가 없어야 그 사이에 다른 태스크가
+    끼어들지 못합니다. 구현에 네트워크 호출이나 flush를 넣으면 이 근거가
+    깨지고 음성 루프까지 막힙니다.
+    """
+
+    def begin_connection(
+        self,
+        *,
+        cooking_session_id: str,
+        user_id: str,
+        recipe_title: str,
+        total_steps: int,
+    ) -> None:
+        """한 WebSocket 연결에 해당하는 추적을 엽니다.
+
+        식별자는 검증된 원본을 그대로 받고, 되돌리기 어려운 값으로 바꾸는
+        책임은 구현에 있습니다. 원본이 외부로 나가면 안 됩니다.
+        """
+        ...
+
+    def begin_utterance(self, *, step_index: int, turn_number: int) -> None:
+        """사용자 발화 하나가 시작됐음을 알립니다.
+
+        입력 전사는 응답 턴 없이도 도착하고, 끼어들기에서는 이 시점이 Provider
+        신호보다 앞섭니다. 그래서 사용자 전사는 응답이 아니라 이 경계에
+        묶입니다.
+        """
+        ...
+
+    def begin_interaction(self, *, interaction_id: UUID) -> None:
+        """응답 턴 하나에 해당하는 generation을 엽니다.
+
+        단계 번호는 인자로 받지 않습니다. 이 호출은 출력 펌프에서 일어나는데
+        그 시점의 최신 진행 상태는 이미 다음 발화의 것일 수 있어, 응답이
+        답하는 발화가 열릴 때 기록해 둔 값을 씁니다.
+        """
+        ...
+
+    def record_transcript(self, transcript: AgentTranscript) -> None:
+        """전사 조각을 방향에 맞는 경계에 누적합니다.
+
+        `finished`가 필요한 이유는 어댑터가 델타를 이미 보냈을 때만 최종
+        텍스트를 비우기 때문입니다. 델타 없이 최종만 오는 발화에서는 전문이
+        그대로 실려 오므로, 둘을 구분하지 않으면 그 발화를 통째로 잃습니다.
+
+        한계: 전사에는 어느 발화의 것인지를 밝히는 상관 값이 없습니다.
+        Provider가 발화 N의 전사를 클라이언트가 발화 N+1을 여는 시점보다
+        늦게 보내면 그 조각은 N+1에 기록됩니다. 지금 가진 데이터로는 구분할
+        방법이 없어 감수하며, Provider가 상관 값을 주면 그때 해소합니다.
+        """
+        ...
+
+    def record_token_usage(self, usage: AgentTokenUsage) -> None:
+        """열려 있는 응답 턴에 사용량을 더합니다.
+
+        Provider가 보내는 값을 증분으로 간주하고 더합니다. 누적치로 밝혀지면
+        구현만 바꾸면 되도록, 해석은 전부 구현 안에 둡니다.
+        """
+        ...
+
+    def record_tool_call(
+        self,
+        *,
+        name: str,
+        arguments: Mapping[str, Any],
+        result: Mapping[str, Any],
+        interaction_id: UUID | None,
+        duration_seconds: float,
+    ) -> None:
+        """끝난 UI 명령 하나를 그 명령을 낸 응답 아래에 남깁니다.
+
+        `interaction_id`는 명령이 실제로 나간 응답이며, 발행 전에 거절된
+        호출은 `None`입니다. "지금 열려 있는 응답"을 대신 쓰면 안 됩니다.
+        명령은 클라이언트 왕복을 기다리는 사이에 끼어들기가 나면 다음 턴이
+        열린 뒤에 끝나고, 그러면 남의 응답에 붙습니다.
+
+        시작과 끝을 나누지 않고 끝난 뒤 한 번만 부릅니다. 명령 실행은
+        클라이언트 왕복이라 await를 사이에 두는데, 그 구간을 포트 호출 두 개로
+        감싸면 사이에 다른 태스크가 끼어들어 "지금 실행 중인 도구" 상태가
+        깨집니다. 대신 걸린 시간을 값으로 받습니다.
+
+        `arguments`는 모델이 만든 신뢰할 수 없는 값이고 계약 검증을 통과하기
+        전일 수도 있습니다(그 실패 자체가 기록할 가치가 있습니다). 구현이
+        크기를 제한해야 합니다.
+
+        `result`는 모델에게 돌려준 값 그대로입니다. 무엇을 묻고 무엇을
+        받았는지가 한 쌍으로 남아야 나중에 원인을 짚을 수 있습니다.
+        """
+        ...
+
+    def end_interaction(self, *, outcome: InteractionOutcome) -> None:
+        """열려 있는 응답 턴을 결과와 함께 닫습니다."""
+        ...
+
+    def end_connection(self, *, outcome: ConnectionOutcome) -> None:
+        """연결 추적을 닫고 남은 발화도 함께 정리합니다."""
+        ...
+
+
+class CookingAssistantTelemetryFactory(Protocol):
+    """연결마다 격리된 관측 인스턴스를 만듭니다."""
+
+    def __call__(self) -> CookingAssistantTelemetry:
+        """이 연결만 사용할 새 관측 인스턴스를 반환합니다."""
+        ...
+
+
+class NullCookingAssistantTelemetry:
+    """추적을 쓰지 않는 배포가 주입하는 아무 일도 하지 않는 구현입니다.
+
+    호출부가 `if telemetry is not None`을 반복하지 않게 해서, 관측 배선이
+    수명주기 코드의 분기를 늘리지 않도록 합니다.
+    """
+
+    def begin_connection(
+        self,
+        *,
+        cooking_session_id: str,
+        user_id: str,
+        recipe_title: str,
+        total_steps: int,
+    ) -> None:
+        """아무것도 하지 않습니다."""
+
+    def begin_utterance(self, *, step_index: int, turn_number: int) -> None:
+        """아무것도 하지 않습니다."""
+
+    def begin_interaction(self, *, interaction_id: UUID) -> None:
+        """아무것도 하지 않습니다."""
+
+    def record_transcript(self, transcript: AgentTranscript) -> None:
+        """아무것도 하지 않습니다."""
+
+    def record_token_usage(self, usage: AgentTokenUsage) -> None:
+        """아무것도 하지 않습니다."""
+
+    def record_tool_call(
+        self,
+        *,
+        name: str,
+        arguments: Mapping[str, Any],
+        result: Mapping[str, Any],
+        interaction_id: UUID | None,
+        duration_seconds: float,
+    ) -> None:
+        """아무것도 하지 않습니다."""
+
+    def end_interaction(self, *, outcome: InteractionOutcome) -> None:
+        """아무것도 하지 않습니다."""
+
+    def end_connection(self, *, outcome: ConnectionOutcome) -> None:
+        """아무것도 하지 않습니다."""
+
+
 __all__ = [
     "AccessTokenVerifier",
     "AgentAudioChunk",
@@ -306,56 +496,20 @@ __all__ = [
     "AgentSessionFactory",
     "AgentSessionStartError",
     "AgentSessionStreamError",
+    "AgentTokenUsage",
     "AgentTranscript",
     "AgentTurnCompleted",
     "AgentTurnInterrupted",
     "AgentTurnStarted",
     "ClientCommandExecutor",
     "ClientCommandSpec",
+    "ConnectionOutcome",
+    "CookingAssistantTelemetry",
+    "CookingAssistantTelemetryFactory",
+    "InteractionOutcome",
+    "NullCookingAssistantTelemetry",
     "RealtimeConnection",
     "SessionBootstrap",
     "SessionBootstrapError",
     "TokenVerificationError",
 ]
-
-
-class CookingAssistantTelemetry(Protocol):
-    """요리 세션의 발화 단위 관측을 외부 추적으로 내보냅니다.
-
-    Langfuse 같은 SDK 타입은 이 경계를 넘지 않습니다. 구현이 없거나 추적이
-    꺼진 배포에서는 아무것도 하지 않는 구현을 주입하므로, 호출부는 추적
-    가능 여부를 신경 쓰지 않습니다.
-
-    모든 메서드는 실패하지 않아야 합니다. 관측이 음성 루프를 막으면 안 됩니다.
-    """
-
-    def begin_connection(
-        self,
-        *,
-        pseudonymous_session_id: str,
-        pseudonymous_user_id: str,
-        recipe_title: str,
-        total_steps: int,
-    ) -> None:
-        """한 WebSocket 연결에 해당하는 추적을 엽니다."""
-        ...
-
-    def begin_interaction(self, *, interaction_id: UUID, step_index: int, turn_number: int) -> None:
-        """발화 하나에 해당하는 generation을 엽니다."""
-        ...
-
-    def record_transcript(self, *, source: Literal["user", "assistant"], text: str) -> None:
-        """열려 있는 발화에 전사 조각을 누적합니다."""
-        ...
-
-    def record_token_usage(self, usage: AgentTokenUsage) -> None:
-        """열려 있는 발화에 사용량 스냅샷을 더합니다."""
-        ...
-
-    def end_interaction(self, *, outcome: Literal["completed", "interrupted"]) -> None:
-        """열려 있는 발화를 결과와 함께 닫습니다."""
-        ...
-
-    def end_connection(self, *, outcome: str) -> None:
-        """연결 추적을 닫고 남은 발화도 함께 정리합니다."""
-        ...

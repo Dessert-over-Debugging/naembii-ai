@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import logging
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, NoReturn
 from uuid import UUID, uuid4
@@ -67,10 +67,15 @@ from .ports import (
     AgentSession,
     AgentSessionError,
     AgentSessionFactory,
+    AgentTokenUsage,
     AgentTranscript,
     AgentTurnCompleted,
     AgentTurnInterrupted,
     AgentTurnStarted,
+    ConnectionOutcome,
+    CookingAssistantTelemetry,
+    CookingAssistantTelemetryFactory,
+    NullCookingAssistantTelemetry,
     RealtimeConnection,
     SessionBootstrap,
     SessionBootstrapError,
@@ -137,6 +142,21 @@ _FRAME_TOO_LARGE: Final = "FRAME_TOO_LARGE"
 # 한 발화의 누적 오디오 상한 초과
 _INPUT_LIMIT_EXCEEDED: Final = "INPUT_LIMIT_EXCEEDED"
 
+# 종료 결정의 error_code를 추적용 결말로 묶습니다. 로그는 원인을 세밀하게
+# 남기지만 추적 화면에서는 유형별로 모아 보는 편이 유용합니다.
+# bootstrap 이전 단계의 코드는 아직 추적이 열리기 전이라 실제로 쓰이지
+# 않지만, 나중에 시작 지점이 앞당겨져도 빠진 값이 없도록 함께 적어 둡니다.
+_OUTCOME_BY_ERROR_CODE: Final[dict[str, ConnectionOutcome]] = {
+    _AUTHORIZATION_MISSING: "protocol_violation",
+    _TOKEN_VERIFICATION_FAILED: "protocol_violation",
+    _CONNECTION_LIMIT_EXCEEDED: "internal_error",
+    _ATTACH_TIMEOUT: "protocol_violation",
+    _PROTOCOL_VIOLATION: "protocol_violation",
+    _SESSION_BOOTSTRAP_FAILED: "internal_error",
+    _AGENT_SESSION_START_FAILED: "agent_failed",
+    _INPUT_LIMIT_EXCEEDED: "protocol_violation",
+}
+
 
 class ConnectionState(StrEnum):
     """요리비서 연결 수명주기의 허용된 상태를 정의합니다."""
@@ -184,12 +204,16 @@ class ConnectionLifecycleHandler:
         session_bootstrap: SessionBootstrap,
         agent_session_factory: AgentSessionFactory,
         registry: ConnectionRegistry,
+        # 인스턴스가 아니라 팩토리를 받습니다. 이 핸들러는 모든 연결이
+        # 공유하므로, 관측 상태를 여기 두면 동시 접속자의 기록이 섞입니다.
+        telemetry_factory: CookingAssistantTelemetryFactory = NullCookingAssistantTelemetry,
     ) -> None:
         self._settings = settings
         self._token_verifier = token_verifier
         self._session_bootstrap = session_bootstrap
         self._agent_session_factory = agent_session_factory
         self._registry = registry
+        self._telemetry_factory = telemetry_factory
 
     async def __call__(self, connection: RealtimeConnection) -> None:
         """연결 하나의 상태 전이와 단일 정리 경로를 실행합니다."""
@@ -200,6 +224,8 @@ class ConnectionLifecycleHandler:
             agent_session_factory=self._agent_session_factory,
             registry=self._registry,
             connection=connection,
+            # 연결별 상태는 전부 flow가 소유하므로 관측도 여기서 만듭니다.
+            telemetry=self._telemetry_factory(),
         )
         # 비동기로 flow 만들기
         await flow.execute()
@@ -216,6 +242,15 @@ class _ConnectionFlow:
     agent_session_factory: AgentSessionFactory
     registry: ConnectionRegistry
     connection: RealtimeConnection
+    # 이 연결만 쓰는 관측입니다. 기본값은 아무 일도 하지 않는 구현이라
+    # 추적을 끈 배포와 대부분의 테스트가 그대로 동작합니다.
+    telemetry: CookingAssistantTelemetry = field(default_factory=NullCookingAssistantTelemetry)
+    # 연결이 어떻게 끝났는지입니다. 종료 경로가 하나뿐이라 결말도 한 곳에서
+    # 읽어야 해서, 각 종료 분기가 이 값을 남기고 정리 단계가 관측에 넘깁니다.
+    outcome: ConnectionOutcome = "internal_error"
+    # 이 연결에서 몇 번째 사용자 발화인지입니다. 관측 화면에서 순서를 읽는
+    # 용도이므로 재접속하면 다시 1부터 셉니다.
+    turn_number: int = 0
     state: ConnectionState = ConnectionState.AWAITING_ATTACH
     correlation_id: str | None = None
     user_id_hash: str | None = None
@@ -272,6 +307,7 @@ class _ConnectionFlow:
             self._apply_close_decision(decision)
         except FrameTooLargeError:
             self.close_code = MESSAGE_TOO_BIG_CLOSE_CODE
+            self.outcome = "protocol_violation"
             self._log_lifecycle(
                 logging.WARNING,
                 error_code=_FRAME_TOO_LARGE,
@@ -280,6 +316,7 @@ class _ConnectionFlow:
         except ValidationError:
             # TODO: 전송 계층과 내부 모델의 검증 실패를 분리해 종료 코드를 정확히 매핑합니다.
             self.close_code = AUTH_OR_PROTOCOL_CLOSE_CODE
+            self.outcome = "protocol_violation"
             self._log_lifecycle(
                 logging.WARNING,
                 error_code=_PROTOCOL_VIOLATION,
@@ -287,6 +324,7 @@ class _ConnectionFlow:
             )
         except (SessionRuntimeFailure, RuntimeClosedError):
             self.close_code = INTERNAL_ERROR_CLOSE_CODE
+            self.outcome = "runtime_failed"
             self._log_lifecycle(
                 logging.ERROR,
                 error_code=_SESSION_RUNTIME_FAILED,
@@ -298,6 +336,7 @@ class _ConnectionFlow:
             # 시작 실패는 _CloseConnection으로 변환되므로 여기 도달하는 것은
             # READY 이후 Provider 스트림 중단뿐입니다.
             self.close_code = INTERNAL_ERROR_CLOSE_CODE
+            self.outcome = "agent_failed"
             self._log_lifecycle(
                 logging.ERROR,
                 error_code=_AGENT_SESSION_FAILED,
@@ -306,6 +345,7 @@ class _ConnectionFlow:
             )
         except WebSocketDisconnect:
             self.should_close_connection = False
+            self.outcome = "client_disconnected"
             self._log_lifecycle(
                 logging.INFO,
                 error_code=_CLIENT_DISCONNECTED,
@@ -313,6 +353,7 @@ class _ConnectionFlow:
             )
         except asyncio.CancelledError:
             self.close_code = INTERNAL_ERROR_CLOSE_CODE
+            self.outcome = "cancelled"
             self._log_lifecycle(
                 logging.INFO,
                 error_code=_CONNECTION_CANCELLED,
@@ -321,6 +362,7 @@ class _ConnectionFlow:
             raise
         except Exception:
             self.close_code = INTERNAL_ERROR_CLOSE_CODE
+            self.outcome = "internal_error"
             self._log_lifecycle(
                 logging.ERROR,
                 error_code=_UNEXPECTED_LIFECYCLE_FAILURE,
@@ -338,6 +380,15 @@ class _ConnectionFlow:
         await self._accept_and_create_runtime()
         attach_event = await self._await_attach()
         prompt_context = await self._bootstrap_prompt_context(principal, attach_event)
+        # 백엔드가 세션 소유권을 확인해 준 뒤에야 추적을 엽니다. 그 전 단계의
+        # 실패(인증·수용량·bootstrap)는 귀속시킬 요리 세션이 없습니다.
+        bootstrap_context = prompt_context.bootstrap_context
+        self.telemetry.begin_connection(
+            cooking_session_id=str(bootstrap_context.session.cooking_session_id),
+            user_id=principal.user_id,
+            recipe_title=bootstrap_context.recipe.name,
+            total_steps=len(bootstrap_context.steps),
+        )
         self._create_client_command_bridge(prompt_context)
         await self._send_session_attached()
         await self._start_agent_session(principal, prompt_context)
@@ -750,6 +801,15 @@ class _ConnectionFlow:
         self.pending_context_update = client_context
         self.user_speaking = True
         self.utterance_bytes = 0
+        # 입력 전사는 응답 턴 없이도 오고, 끼어들기에서는 여기가 Provider
+        # 중단 신호보다 앞섭니다. 그래서 사용자 전사의 귀속 경계는 응답이
+        # 아니라 이 시점입니다. 단계 번호도 여기서 확정해 두어야, 펌프가
+        # 뒤늦게 응답을 열 때 이미 다음 발화의 단계를 읽지 않습니다.
+        self.turn_number += 1
+        self.telemetry.begin_utterance(
+            step_index=client_context.current_step_index,
+            turn_number=self.turn_number,
+        )
         agent_session.start_user_activity()
 
     # NOTE: 현재 설계 기준 -> input_audio.started ~ ended 사이의 상태를
@@ -852,12 +912,20 @@ class _ConnectionFlow:
                         AssistantAudioChunk(data=data[offset : offset + frame_limit])
                     )
             elif isinstance(output, AgentTranscript):
+                # 관측을 먼저 남깁니다. 전송이 실패하면 연결이 끝나는데, 이미
+                # 만들어진 전사는 그 전에 기록되어 있어야 합니다.
+                self.telemetry.record_transcript(output)
                 # 어시스턴트 전사는 진행 중인 응답에 속하므로 같은 태그를 답니다.
                 # 사용자 발화 전사는 응답과 무관하므로 태그하지 않습니다.
                 await runtime.send_event(
                     self._translate_transcript(output),
                     tag=interaction_id if output.source == "assistant" else None,
                 )
+            elif isinstance(output, AgentTokenUsage):
+                # 공개 계약에 없는 관측 전용 출력이라 클라이언트로는 나가지
+                # 않습니다. 어댑터가 사용량을 턴 경계보다 먼저 큐에 넣으므로,
+                # 완료와 같은 이벤트에 실려 온 값도 응답이 닫히기 전에 닿습니다.
+                self.telemetry.record_token_usage(output)
             elif isinstance(output, AgentTurnInterrupted):
                 # 중단된 interaction에는 audio.ended·completed를 보내지 않고,
                 # 아직 나가지 않은 이 턴의 출력(오디오와 응답 이벤트)도
@@ -871,6 +939,7 @@ class _ConnectionFlow:
                 if interaction_id is not None:
                     invalidated_tags.add(interaction_id)
                 runtime.discard_interrupted_output(invalidated_tags=frozenset(invalidated_tags))
+                self.telemetry.end_interaction(outcome="interrupted")
                 self.open_interaction_id = None
                 self.invalidated_interaction_id = None
                 interaction_id = None
@@ -882,13 +951,22 @@ class _ConnectionFlow:
                 # 이벤트를 큐에 넣기 전에 "진행 중" 표시를 내립니다. 이 사이에
                 # 발화가 시작돼도 완료된 턴의 종단 이벤트는 지켜집니다.
                 self.open_interaction_id = None
-                if interaction_id is not None and interaction_id == self.invalidated_interaction_id:
-                    # 이전 대화 삭제 -> gemini 응답 종료 이벤트 -> 이 종료 이벤트를 보내지 않음
+                # 이전 대화 삭제 -> gemini 응답 종료 이벤트 -> 이 종료 이벤트를 보내지 않음
 
-                    # 완료 신호가 무효화보다 늦게 소비된 경우입니다. 시작 이벤트를
-                    # 이미 버렸으므로 이 턴은 중단된 것으로 마감합니다.
+                # 완료 신호가 무효화보다 늦게 소비된 경우입니다. 시작 이벤트를
+                # 이미 버렸으므로 이 턴은 중단된 것으로 마감합니다.
+                completed_after_invalidation = (
+                    interaction_id is not None and interaction_id == self.invalidated_interaction_id
+                )
+                if completed_after_invalidation:
                     interaction_id = None
                 self.invalidated_interaction_id = None
+                # 계약이 중단으로 마감한 턴은 관측에도 중단으로 남깁니다.
+                # Provider 신호만 보고 완료로 적으면 실제로 사용자에게 닿지
+                # 않은 응답이 정상 완료로 기록됩니다.
+                self.telemetry.end_interaction(
+                    outcome="interrupted" if completed_after_invalidation else "completed"
+                )
                 if interaction_id is not None:
                     if audio_started:
                         await runtime.send_event(
@@ -926,6 +1004,9 @@ class _ConnectionFlow:
         직후 아직 같은 응답이 유효할 때만 도구 브리지의 게이트를 엽니다.
         """
         interaction_id = self._open_interaction()
+        # 오디오만 온 방어 경로도 이 함수를 지나므로, 응답이 열리는 모든
+        # 길이 한 곳에서 관측됩니다.
+        self.telemetry.begin_interaction(interaction_id=interaction_id)
         await runtime.send_event(
             ResponseStartedEvent(
                 type="response.started",
@@ -966,6 +1047,12 @@ class _ConnectionFlow:
         """단계의 종료 결정을 연결 상태에 반영하고 필요한 로그만 남깁니다."""
         self.close_code = decision.close_code
         self.closed_reason = decision.closed_reason
+        # error_code가 없는 종료는 클라이언트 요청 또는 정상 마감입니다.
+        self.outcome = (
+            "completed"
+            if decision.error_code is None
+            else _OUTCOME_BY_ERROR_CODE.get(decision.error_code, "internal_error")
+        )
         if decision.error_code is not None:
             self._log_lifecycle(
                 decision.log_level,
@@ -1034,6 +1121,10 @@ class _ConnectionFlow:
                 except (SessionRuntimeFailure, RuntimeClosedError):
                     self.close_code = INTERNAL_ERROR_CLOSE_CODE
                     flush_runtime = False
+                    # 여기까지 왔다면 종료 요청 자체는 정상이었지만
+                    # `assistant.closed`가 클라이언트에 닿지 못했습니다.
+                    # 결말을 "completed"로 두면 관측이 사실과 달라집니다.
+                    self.outcome = "runtime_failed"
                     self._log_lifecycle(
                         logging.ERROR,
                         error_code=_SESSION_RUNTIME_FAILED,
@@ -1055,6 +1146,10 @@ class _ConnectionFlow:
                         exc_info=True,
                     )
         finally:
+            # 출력 펌프가 끝난 뒤라 마지막 전사·사용량까지 반영된 상태입니다.
+            # 포트가 동기라 취소 지점이 없으므로, 아래 await보다 먼저 불러야
+            # 종료 중 재취소가 나도 추적이 닫힙니다.
+            self.telemetry.end_connection(outcome=self.outcome)
             try:
                 # 정리 중 재취소돼도 독립 close 작업을 다시 호출해 중단 전환을 보장합니다.
                 if self.runtime is not None:

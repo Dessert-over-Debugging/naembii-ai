@@ -19,6 +19,7 @@ from naembii_ai.modules.cooking_assistant.adapters import (
     IdentityPseudonymizer,
     JwksSigningKeyResolver,
     JwtAccessTokenVerifier,
+    LangfuseTelemetryFactory,
 )
 from naembii_ai.modules.cooking_assistant.agent.command_descriptions import (
     CLIENT_COMMAND_DESCRIPTIONS,
@@ -29,6 +30,10 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol import (
 )
 from naembii_ai.modules.cooking_assistant.api.v1.tool_catalog import (
     build_client_command_specs,
+)
+from naembii_ai.modules.cooking_assistant.application.ports import (
+    CookingAssistantTelemetryFactory,
+    NullCookingAssistantTelemetry,
 )
 
 
@@ -46,6 +51,27 @@ def _build_identity_pseudonymizer(settings: Settings) -> IdentityPseudonymizer |
     return lambda value: pseudonymize(value, key=key, environment=settings.environment)
 
 
+def _build_telemetry_factory(
+    settings: Settings,
+    telemetry: LangfuseTelemetry | None,
+    identity_pseudonymizer: IdentityPseudonymizer | None,
+) -> CookingAssistantTelemetryFactory:
+    """추적 클라이언트와 가명화가 모두 준비됐을 때만 실제 기록기를 씁니다.
+
+    초기화가 실패한 배포는 클라이언트가 없고, 가명화 없이 기록하면 원본 제품
+    식별자가 국외로 나갑니다. 둘 중 하나라도 없으면 기록하지 않습니다.
+    """
+    if telemetry is None or identity_pseudonymizer is None:
+        return NullCookingAssistantTelemetry
+    return LangfuseTelemetryFactory(
+        client=telemetry.client,
+        settings=settings.observability.langfuse,
+        pseudonymize=identity_pseudonymizer,
+        # 모델을 바꾸면 단가도 달라지므로 실행 중인 값을 그대로 넘깁니다.
+        model=settings.agent.model,
+    )
+
+
 def _create_app_with(settings: Settings) -> FastAPI:
     """검증된 설정 하나로 실어댑터와 서비스 앱을 조립합니다."""
     # 어댑터를 만들기 전에 구성해야 조립 중 발생한 로그도 JSON으로 남습니다.
@@ -59,6 +85,9 @@ def _create_app_with(settings: Settings) -> FastAPI:
         settings.observability.langfuse,
         environment=settings.environment,
     )
+
+    # ADK 자동 span과 우리가 만드는 추적이 같은 가명을 쓰도록 한 번만 만듭니다.
+    identity_pseudonymizer = _build_identity_pseudonymizer(settings)
 
     token_verifier = JwtAccessTokenVerifier(
         settings.auth,
@@ -74,7 +103,7 @@ def _create_app_with(settings: Settings) -> FastAPI:
         # 명령 이름·인자 스키마는 공개 계약이, 모델용 설명은 에이전트가 소유하므로
         # 둘을 조립 시점에만 합쳐 어댑터와 계약이 서로를 모르게 유지합니다.
         client_command_specs=build_client_command_specs(CLIENT_COMMAND_DESCRIPTIONS),
-        identity_pseudonymizer=_build_identity_pseudonymizer(settings),
+        identity_pseudonymizer=identity_pseudonymizer,
     )
     # 연결 drain 이후 어댑터가 소유한 HTTP 클라이언트를 닫고, 추적은 마지막에
     # 내보냅니다. 종료 중 발생한 span까지 담기려면 순서가 뒤여야 합니다.
@@ -87,6 +116,7 @@ def _create_app_with(settings: Settings) -> FastAPI:
             token_verifier=token_verifier,
             session_bootstrap=session_bootstrap,
             agent_session_factory=agent_session_factory,
+            telemetry_factory=_build_telemetry_factory(settings, telemetry, identity_pseudonymizer),
         ),
         shutdown_hooks=tuple(shutdown_hooks),
     )

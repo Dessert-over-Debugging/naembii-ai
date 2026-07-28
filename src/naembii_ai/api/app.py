@@ -24,6 +24,8 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AccessTokenVerifier,
     AgentSessionFactory,
+    CookingAssistantTelemetryFactory,
+    NullCookingAssistantTelemetry,
     SessionBootstrap,
 )
 from naembii_ai.modules.cooking_assistant.application.registry import ConnectionRegistry
@@ -62,6 +64,9 @@ class CookingAssistantAdapters:
     token_verifier: AccessTokenVerifier
     session_bootstrap: SessionBootstrap
     agent_session_factory: AgentSessionFactory
+    # 추적은 선택 기능이라 꺼 둔 배포는 아무 일도 하지 않는 구현을 씁니다.
+    # 연결마다 새 인스턴스여야 해서 인스턴스가 아닌 팩토리를 받습니다.
+    telemetry_factory: CookingAssistantTelemetryFactory = NullCookingAssistantTelemetry
 
 
 def create_app(
@@ -84,6 +89,7 @@ def create_app(
             session_bootstrap=adapters.session_bootstrap,
             agent_session_factory=adapters.agent_session_factory,
             registry=registry,
+            telemetry_factory=adapters.telemetry_factory,
         )
         setattr(app.state, _REGISTRY_STATE_KEY, registry)
         configure_connection_handler(

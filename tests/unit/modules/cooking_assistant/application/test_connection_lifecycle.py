@@ -54,11 +54,13 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentOutput,
     AgentSessionError,
     AgentSessionStreamError,
+    AgentTokenUsage,
     AgentTranscript,
     AgentTurnCompleted,
     AgentTurnInterrupted,
     AgentTurnStarted,
     ClientCommandExecutor,
+    NullCookingAssistantTelemetry,
     SessionBootstrapError,
 )
 from naembii_ai.modules.cooking_assistant.application.registry import (
@@ -413,6 +415,61 @@ def create_attach_event() -> SessionAttachEvent:
     )
 
 
+class RecordingTelemetry:
+    """포트 호출을 도착 순서대로 기록하는 연결별 관측입니다."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+
+    def begin_connection(
+        self,
+        *,
+        cooking_session_id: str,
+        user_id: str,
+        recipe_title: str,
+        total_steps: int,
+    ) -> None:
+        self.calls.append(("begin_connection", (cooking_session_id, recipe_title, total_steps)))
+
+    def begin_utterance(self, *, step_index: int, turn_number: int) -> None:
+        self.calls.append(("begin_utterance", (step_index, turn_number)))
+
+    def begin_interaction(self, *, interaction_id: UUID) -> None:
+        self.calls.append(("begin_interaction", interaction_id))
+
+    def record_transcript(self, transcript: AgentTranscript) -> None:
+        self.calls.append(("record_transcript", (transcript.source, transcript.text)))
+
+    def record_token_usage(self, usage: AgentTokenUsage) -> None:
+        self.calls.append(("record_token_usage", usage.total_tokens))
+
+    def end_interaction(self, *, outcome: str) -> None:
+        self.calls.append(("end_interaction", outcome))
+
+    def end_connection(self, *, outcome: str) -> None:
+        self.calls.append(("end_connection", outcome))
+
+    def names(self) -> list[str]:
+        """기록된 호출 이름만 순서대로 반환합니다."""
+        return [name for name, _ in self.calls]
+
+    def values(self, name: str) -> list[object]:
+        """이름이 같은 호출의 인자만 순서대로 반환합니다."""
+        return [value for recorded, value in self.calls if recorded == name]
+
+
+class RecordingTelemetryFactory:
+    """연결마다 새 인스턴스를 만들고 만들어진 것을 모두 보관합니다."""
+
+    def __init__(self) -> None:
+        self.created: list[RecordingTelemetry] = []
+
+    def __call__(self) -> RecordingTelemetry:
+        telemetry = RecordingTelemetry()
+        self.created.append(telemetry)
+        return telemetry
+
+
 def create_handler(
     *,
     bootstrap: StubBootstrap,
@@ -421,6 +478,7 @@ def create_handler(
     outbound_queue_capacity: int = 2,
     max_binary_frame_bytes: int = 1024,
     max_utterance_bytes: int = 1024,
+    telemetry_factory: RecordingTelemetryFactory | None = None,
 ) -> ConnectionLifecycleHandler:
     """작은 운영 제한으로 연결 처리기를 구성합니다."""
     return ConnectionLifecycleHandler(
@@ -441,6 +499,7 @@ def create_handler(
         session_bootstrap=bootstrap,
         agent_session_factory=factory,
         registry=registry,
+        telemetry_factory=telemetry_factory or NullCookingAssistantTelemetry,
     )
 
 
@@ -838,6 +897,7 @@ async def start_ready_connection(
     max_utterance_bytes: int = 1024,
     factory: StubAgentSessionFactory | None = None,
     blocked_event_type: str | None = None,
+    telemetry_factory: RecordingTelemetryFactory | None = None,
 ) -> tuple[StubConnection, StubAgentSessionFactory, ConnectionRegistry, asyncio.Task[None]]:
     """READY 상태까지 진입한 연결과 관련 객체를 준비합니다."""
     registry = ConnectionRegistry(max_connections=2, max_connections_per_principal=1)
@@ -851,6 +911,7 @@ async def start_ready_connection(
         outbound_queue_capacity=outbound_queue_capacity,
         max_binary_frame_bytes=max_binary_frame_bytes,
         max_utterance_bytes=max_utterance_bytes,
+        telemetry_factory=telemetry_factory,
     )
     handler_task = asyncio.create_task(handler(connection))
     await asyncio.wait_for(connection.ready.wait(), timeout=1.0)
@@ -1860,3 +1921,187 @@ async def test_authorization_failure_logs_before_identifiers_exist(
     assert failure["diagnostic_message"] == "Authorization header was missing."
     assert failure["correlation_id"] is None
     assert failure["state"] == "AWAITING_ATTACH"
+
+
+async def test_each_connection_gets_its_own_telemetry_instance() -> None:
+    # 핸들러는 모든 연결이 공유하므로, 관측 상태를 핸들러에 두면 동시 접속자의
+    # 기록이 서로 섞입니다. 연결마다 새로 만들어지는지가 그 방지책입니다.
+    telemetry_factory = RecordingTelemetryFactory()
+    registry = ConnectionRegistry(max_connections=4, max_connections_per_principal=2)
+    handler = create_handler(
+        bootstrap=StubBootstrap(),
+        factory=StubAgentSessionFactory(),
+        registry=registry,
+        outbound_queue_capacity=8,
+        telemetry_factory=telemetry_factory,
+    )
+
+    connections = [StubConnection([create_attach_event()]) for _ in range(2)]
+    tasks = [asyncio.create_task(handler(connection)) for connection in connections]
+    for connection in connections:
+        await asyncio.wait_for(connection.ready.wait(), timeout=1.0)
+
+    # 두 연결이 살아 있는 동안 서로 다른 전사를 흘려보냅니다. 관측 상태를
+    # 공유하면 여기서 상대의 발화가 섞여 들어옵니다.
+    agent_factory = handler._agent_session_factory
+    assert isinstance(agent_factory, StubAgentSessionFactory)
+    first_session, second_session = agent_factory.sessions
+    await first_session.output_feed.put(
+        AgentTranscript(source="user", text="첫 번째 연결", finished=True)
+    )
+    await second_session.output_feed.put(
+        AgentTranscript(source="user", text="두 번째 연결", finished=True)
+    )
+    await asyncio.wait_for(first_session.output_feed.join(), timeout=1.0)
+    await asyncio.wait_for(second_session.output_feed.join(), timeout=1.0)
+
+    for connection, session in zip(connections, (first_session, second_session), strict=True):
+        connection.push_event(create_close_event())
+        await session.output_feed.put(None)
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=1.0)
+
+    first, second = telemetry_factory.created
+    assert first is not second
+    assert first.values("record_transcript") == [("user", "첫 번째 연결")]
+    assert second.values("record_transcript") == [("user", "두 번째 연결")]
+
+
+async def test_utterance_and_response_boundaries_reach_telemetry_in_order() -> None:
+    # 사용자 발화가 응답보다 먼저 열려야 사용자 전사가 응답이 아니라 발화에
+    # 묶입니다. 그 순서를 배선이 지키는지 확인합니다.
+    telemetry_factory = RecordingTelemetryFactory()
+    connection, factory, registry, handler_task = await start_ready_connection(
+        telemetry_factory=telemetry_factory,
+    )
+    del registry
+    session = factory.sessions[0]
+
+    connection.push_event(create_utterance_started_event(step_index=3))
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+    await session.output_feed.put(AgentTranscript(source="user", text="다음", finished=True))
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(
+        AgentTokenUsage(
+            prompt_tokens=8,
+            response_tokens=2,
+            total_tokens=10,
+            cached_tokens=None,
+            thoughts_tokens=None,
+            tool_use_prompt_tokens=None,
+            prompt_tokens_by_modality={},
+            response_tokens_by_modality={},
+        )
+    )
+    await session.output_feed.put(AgentTurnCompleted())
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+
+    connection.push_event(create_close_event())
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    telemetry = telemetry_factory.created[0]
+    assert telemetry.names() == [
+        "begin_connection",
+        "begin_utterance",
+        "record_transcript",
+        "begin_interaction",
+        "record_token_usage",
+        "end_interaction",
+        "end_connection",
+    ]
+    assert telemetry.values("begin_utterance") == [(3, 1)]
+    assert telemetry.values("record_token_usage") == [10]
+    assert telemetry.values("end_interaction") == ["completed"]
+    assert telemetry.values("end_connection") == ["completed"]
+
+
+async def test_interrupted_turn_is_recorded_as_interrupted() -> None:
+    telemetry_factory = RecordingTelemetryFactory()
+    connection, factory, registry, handler_task = await start_ready_connection(
+        telemetry_factory=telemetry_factory,
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentTurnInterrupted())
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+
+    connection.push_event(create_close_event())
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert telemetry_factory.created[0].values("end_interaction") == ["interrupted"]
+
+
+async def test_completion_after_invalidation_is_recorded_as_interrupted() -> None:
+    # 계약상 이 턴은 종단 이벤트 없이 폐기되어 사용자에게 닿지 않습니다.
+    # Provider 신호만 보고 완료로 적으면 실제로 들리지 않은 응답이 정상 완료로
+    # 남습니다.
+    telemetry_factory = RecordingTelemetryFactory()
+    connection, factory, registry, handler_task = await start_ready_connection(
+        blocked_event_type="response.started",
+        telemetry_factory=telemetry_factory,
+    )
+    del registry
+    session = factory.sessions[0]
+
+    await session.output_feed.put(AgentTurnStarted())
+    await asyncio.wait_for(connection.send_started.wait(), timeout=1.0)
+    await session.output_feed.put(AgentAudioChunk(data=b"\x01"))
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+
+    connection.push_event(create_utterance_started_event())
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+
+    # 무효화 이후에 완료 신호가 소비됩니다.
+    await session.output_feed.put(AgentTurnCompleted())
+    await asyncio.wait_for(session.output_feed.join(), timeout=1.0)
+    connection.release_send.set()
+
+    connection.push_event(create_close_event())
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    event_types = [event.type for event in connection.sent_events]
+    assert "response.completed" not in event_types
+    # 공개 이벤트와 관측이 같은 판정을 써야 합니다.
+    assert telemetry_factory.created[0].values("end_interaction") == ["interrupted"]
+
+
+async def test_client_disconnect_is_recorded_as_its_own_outcome() -> None:
+    telemetry_factory = RecordingTelemetryFactory()
+    connection, factory, registry, handler_task = await start_ready_connection(
+        telemetry_factory=telemetry_factory,
+    )
+    del registry, factory
+
+    # 클라이언트가 종료 이벤트 없이 소켓을 끊은 경우입니다.
+    connection.fail_receive_with = WebSocketDisconnect(code=1001)
+    connection.push_event(create_utterance_ended_event())
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    assert telemetry_factory.created[0].values("end_connection") == ["client_disconnected"]
+
+
+async def test_failure_to_deliver_assistant_closed_is_not_recorded_as_completed() -> None:
+    # 종료 요청 자체는 정상이었지만 `assistant.closed`가 클라이언트에 닿지
+    # 못한 경우입니다. 결말을 "completed"로 남기면 관측이 사실과 달라져,
+    # 실제로 끊긴 세션이 정상 종료로 집계됩니다.
+    telemetry_factory = RecordingTelemetryFactory()
+    connection = StubConnection(
+        [create_attach_event(), create_close_event()],
+        fail_send_event_type="assistant.closed",
+    )
+    handler = create_handler(
+        bootstrap=StubBootstrap(),
+        factory=StubAgentSessionFactory(),
+        registry=ConnectionRegistry(max_connections=2, max_connections_per_principal=1),
+        outbound_queue_capacity=8,
+        telemetry_factory=telemetry_factory,
+    )
+
+    await asyncio.wait_for(handler(connection), timeout=1.0)
+
+    assert connection.close_codes == [INTERNAL_ERROR_CLOSE_CODE]
+    assert telemetry_factory.created[0].values("end_connection") == ["runtime_failed"]

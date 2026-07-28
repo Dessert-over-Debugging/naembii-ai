@@ -11,6 +11,10 @@ from .jwt_token_verifier import (
     JwtAccessTokenVerifier,
     SigningKeyResolver,
 )
+from .langfuse_observability import (
+    LangfuseCookingAssistantTelemetry,
+    LangfuseTelemetryFactory,
+)
 
 __all__ = [
     "AdkAgentSession",
@@ -19,5 +23,7 @@ __all__ = [
     "IdentityPseudonymizer",
     "JwksSigningKeyResolver",
     "JwtAccessTokenVerifier",
+    "LangfuseCookingAssistantTelemetry",
+    "LangfuseTelemetryFactory",
     "SigningKeyResolver",
 ]
