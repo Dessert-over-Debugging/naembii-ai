@@ -51,6 +51,7 @@ _TOOL_SUCCEEDED = "SUCCEEDED"
 # 도구 인자에 거는 상한입니다. 모델이 만든 값이고 계약 검증을 통과하기 전일 수도
 # 있어, 한 연결이 내보내는 양을 여기서 묶습니다. 환경마다 달라질 값이 아니라
 # 이식 가능한 가드레일이므로 설정이 아니라 코드에 둡니다.
+# NOTE: upper bound를 설정한 이유는 모델 출력으로 어떤 값이 들어올지 모르기 때문이다.
 _MAX_TOOL_ARGUMENT_KEYS = 16
 _MAX_TOOL_ARGUMENT_CHARS = 200
 # 콘텐츠 스위치를 내려도 나가는 표식(status·error_code)의 상한입니다. 계약이
@@ -79,6 +80,7 @@ _USAGE_MODALITY_BUCKETS = {
 }
 # 모달리티를 알 수 없는 토큰이 모이는 곳입니다. 버리면 총량이 어긋나므로
 # 반드시 어딘가에는 남겨야 합니다.
+# NOTE: 7.28 기준 Langfuse 비용 측정 0원 , 기록만 함
 _USAGE_OTHER_BUCKET = "other"
 
 # 사용량 항목 이름 규칙의 판입니다. 배포 전후로 이름이 달라지므로, 화면과

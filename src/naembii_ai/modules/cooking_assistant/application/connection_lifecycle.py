@@ -534,6 +534,8 @@ class _ConnectionFlow:
             ),
             timeout_seconds=self.settings.client_command_timeout_seconds,
             max_pending_commands=self.settings.max_pending_client_commands,
+            # 브리지와 관측은 둘 다 이 연결만의 것이라 그대로 넘깁니다.
+            telemetry=self.telemetry,
         )
 
     async def _send_session_attached(self) -> None:

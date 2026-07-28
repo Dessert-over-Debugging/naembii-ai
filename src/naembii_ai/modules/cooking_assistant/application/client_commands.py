@@ -8,6 +8,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -20,6 +21,7 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.client_events import T
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.server_events import ToolCallEvent
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.tool_events import ToolCallPayload
 
+from .ports import CookingAssistantTelemetry, NullCookingAssistantTelemetry
 from .session_runtime import SessionRuntime, SessionRuntimeError
 
 logger = get_logger(__name__)
@@ -68,6 +70,19 @@ class _Cancelled:
     error_code: str
 
 
+@dataclass(frozen=True, slots=True)
+class _CommandOutcome:
+    """모델에 돌려줄 결과와, 그 명령이 어느 응답에서 나갔는지입니다.
+
+    발행 전에 거절된 호출에는 응답이 없습니다. 발행된 뒤 늦게 끝난 호출은
+    그사이 응답이 바뀌었을 수 있어, 지금 열린 응답이 아니라 이 값으로
+    귀속시켜야 남의 응답에 붙지 않습니다.
+    """
+
+    result: Mapping[str, Any]
+    interaction_id: UUID | None = None
+
+
 @dataclass(slots=True)
 class _PendingCommand:
     """발행된 명령 하나의 대기 상태입니다."""
@@ -86,12 +101,16 @@ class ClientCommandBridge:
         allowed_step_indexes: frozenset[int],
         timeout_seconds: float,
         max_pending_commands: int,
+        # 이 브리지와 같은 연결에 속한 관측입니다. 추적을 끈 배포는 아무 일도
+        # 하지 않는 구현이 들어옵니다.
+        telemetry: CookingAssistantTelemetry | None = None,
     ) -> None:
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if max_pending_commands <= 0:
             raise ValueError("max_pending_commands must be positive")
 
+        self._telemetry = telemetry or NullCookingAssistantTelemetry()
         self._runtime = runtime
         self._allowed_step_indexes = allowed_step_indexes
         self._timeout_seconds = timeout_seconds
@@ -143,11 +162,39 @@ class ClientCommandBridge:
         name: str,
         arguments: Mapping[str, Any],
     ) -> Mapping[str, Any]:
+        """명령을 실행하고 그 결과를 관측에 남긴 뒤 모델에 돌려줍니다.
+
+        거절·시간 초과·끼어들기 취소까지 모든 결말이 아래 한 메서드의 반환으로
+        모이므로, 관측도 여기 한 곳에서 남깁니다.
+        """
+        started_at = time.monotonic()
+        # 계약상 이 호출은 예외를 던지지 않고 실패도 값으로 표현합니다. 결말이
+        # 값으로 나온 경우에만 기록하며, 종료 중 취소는 연결 결말이 설명합니다.
+        outcome = await self._execute(call_id=call_id, name=name, arguments=arguments)
+        self._telemetry.record_tool_call(
+            name=name,
+            arguments=arguments,
+            result=outcome.result,
+            # 어느 응답에서 나간 명령인지입니다. 왕복 중에 끼어들기가 나면 지금
+            # 열린 응답은 이미 다음 턴이라, 이 값 없이 기록하면 남의 응답에
+            # 붙습니다.
+            interaction_id=outcome.interaction_id,
+            duration_seconds=time.monotonic() - started_at,
+        )
+        return outcome.result
+
+    async def _execute(
+        self,
+        *,
+        call_id: str | None,
+        name: str,
+        arguments: Mapping[str, Any],
+    ) -> "_CommandOutcome":
         """명령을 클라이언트에 위임하고 모델이 읽을 결과를 반환합니다."""
         if self._closing:
             # 종료가 시작되면 관측 기록을 비우므로, 그 뒤의 호출이 근거 부족으로
             # 오인되지 않도록 종료 사유를 먼저 돌려줍니다.
-            return self._failure(_ASSISTANT_CLOSING, command_name=name)
+            return _CommandOutcome(self._failure(_ASSISTANT_CLOSING, command_name=name))
         observed_utterance_generation = (
             self._observed_utterance_generations.pop(call_id, None) if call_id else None
         )
@@ -155,26 +202,26 @@ class ClientCommandBridge:
             # 관측 기록이 없으면 이 호출이 어느 발화에 속하는지 확정할 수 없습니다.
             # 설계가 스트림 관측 순서를 유일한 인과 근거로 삼으므로, 근거 없는
             # 호출은 현재 세대로 가정하지 않고 발행 자체를 막습니다.
-            return self._failure(_UNVERIFIED_CALL_ORIGIN, command_name=name)
+            return _CommandOutcome(self._failure(_UNVERIFIED_CALL_ORIGIN, command_name=name))
 
         rejection = self._rejection_reason(observed_utterance_generation)
         if rejection is not None:
-            return self._failure(rejection, command_name=name)
+            return _CommandOutcome(self._failure(rejection, command_name=name))
 
         try:
             payload = self._build_call_payload(name=name, arguments=arguments)
         except ValidationError:
             # 모델 출력은 신뢰하지 않습니다. 계약을 벗어난 호출은 발행하지 않고
             # 실패만 돌려주어 모델이 스스로 정정하게 합니다.
-            return self._failure(_INVALID_ARGUMENTS, command_name=name)
+            return _CommandOutcome(self._failure(_INVALID_ARGUMENTS, command_name=name))
 
         step_rejection = self._reject_unknown_step(payload)
         if step_rejection is not None:
-            return self._failure(step_rejection, command_name=name)
+            return _CommandOutcome(self._failure(step_rejection, command_name=name))
 
         # 게이트를 기다리는 명령까지 세어야 여러 도구가 동시에 한도를 넘지 않습니다.
         if len(self._pending) + self._reserved >= self._max_pending_commands:
-            return self._failure(_TOO_MANY_PENDING_COMMANDS, command_name=name)
+            return _CommandOutcome(self._failure(_TOO_MANY_PENDING_COMMANDS, command_name=name))
 
         return await self._publish_and_wait(payload, observed_utterance_generation)
 
@@ -251,11 +298,14 @@ class ClientCommandBridge:
         self,
         payload: ToolCallPayload,
         observed_utterance_generation: int,
-    ) -> Mapping[str, Any]:
+    ) -> "_CommandOutcome":
         """게이트 통과(response.started 전송) 후 명령을 발행하고
         하나의 마감 안에서 결과를 기다립니다.
         """
         command_id = payload.command_id
+        # 이 명령이 실제로 나간 응답입니다. 게이트를 통과한 뒤에만 정해지며,
+        # 결과가 늦게 와도 이 값으로 원래 응답에 귀속시킵니다.
+        issued_under: UUID | None = None
         pending = _PendingCommand(
             command_id=command_id,
             result=asyncio.get_running_loop().create_future(),
@@ -272,17 +322,22 @@ class ClientCommandBridge:
                 async with asyncio.timeout(self._timeout_seconds):
                     gate = await self._await_interaction_open()
                     if isinstance(gate, _Cancelled):
-                        return self._failure(gate.error_code, command_name=payload.name)
+                        return _CommandOutcome(
+                            self._failure(gate.error_code, command_name=payload.name)
+                        )
                     # 게이트를 기다리는 사이에 상태가 바뀌었을 수 있어 다시 확인합니다.
                     rejection = self._rejection_reason(observed_utterance_generation)
                     if rejection is not None:
-                        return self._failure(rejection, command_name=payload.name)
+                        return _CommandOutcome(self._failure(rejection, command_name=payload.name))
                     if gate != self._open_interaction_id:
                         # started 전송한 후, 그 응답이 끝났거나 다른 응답으로 바뀐
                         # 경우입니다(gate != interaction_id). 계약 순서를 지킬 수
                         # 없으므로 발행하지 않습니다.
-                        return self._failure(_RESPONSE_CLOSED, command_name=payload.name)
+                        return _CommandOutcome(
+                            self._failure(_RESPONSE_CLOSED, command_name=payload.name)
+                        )
 
+                    issued_under = gate
                     self._pending[command_id] = pending
                     # 큐 삽입을 "시도한" 시점부터 회수 대상입니다.
                     enqueued = True
@@ -292,7 +347,10 @@ class ClientCommandBridge:
                             tag=command_id,
                         )
                     except SessionRuntimeError:
-                        return self._failure(_COMMAND_TRANSPORT_FAILED, command_name=payload.name)
+                        return _CommandOutcome(
+                            self._failure(_COMMAND_TRANSPORT_FAILED, command_name=payload.name),
+                            issued_under,
+                        )
 
                     outcome = await pending.result
                     delivered = True
@@ -306,7 +364,9 @@ class ClientCommandBridge:
                     and not pending.result.cancelled()  # 결과가 취소되지 않음
                 )
                 if not won_by_result:
-                    return self._failure(_CLIENT_TIMEOUT, command_name=payload.name)
+                    return _CommandOutcome(
+                        self._failure(_CLIENT_TIMEOUT, command_name=payload.name), issued_under
+                    )
                 outcome = pending.result.result()
                 delivered = True
         finally:
@@ -319,8 +379,10 @@ class ClientCommandBridge:
                 self._runtime.recall_queued_events(tags=frozenset({command_id}))
 
         if isinstance(outcome, _Cancelled):
-            return self._failure(outcome.error_code, command_name=payload.name)
-        return self._success(outcome)
+            return _CommandOutcome(
+                self._failure(outcome.error_code, command_name=payload.name), issued_under
+            )
+        return _CommandOutcome(self._success(outcome), issued_under)
 
     async def _await_interaction_open(self) -> UUID | _Cancelled:
         """`response.started`가 앞서 나갔음이 확인될 때까지 기다립니다."""

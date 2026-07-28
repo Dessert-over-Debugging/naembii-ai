@@ -1,6 +1,7 @@
 """모델 UI 명령을 클라이언트 실행으로 위임하는 브리지 동작을 확인합니다."""
 
 import asyncio
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -81,18 +82,49 @@ def create_runtime(connection: StubConnection) -> SessionRuntime:
     )
 
 
+class RecordingToolTelemetry:
+    """도구 호출 기록만 붙잡아 두는 관측입니다."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
+        self.interaction_ids: list[UUID | None] = []
+        self.durations: list[float] = []
+
+    def record_tool_call(
+        self,
+        *,
+        name: str,
+        arguments: Mapping[str, Any],
+        result: Mapping[str, Any],
+        interaction_id: UUID | None,
+        duration_seconds: float,
+    ) -> None:
+        self.calls.append((name, dict(arguments), dict(result)))
+        self.interaction_ids.append(interaction_id)
+        self.durations.append(duration_seconds)
+
+    def __getattr__(self, _name: str) -> Any:
+        """이 테스트가 쓰지 않는 포트 메서드는 아무 일도 하지 않습니다."""
+        return lambda *args, **kwargs: None
+
+    def error_codes(self) -> list[str | None]:
+        return [result.get("error_code") for _name, _args, result in self.calls]
+
+
 def create_bridge(
     runtime: SessionRuntime,
     *,
     allowed_step_indexes: frozenset[int] = frozenset({0, 1, 2}),
     timeout_seconds: float = 0.5,
     max_pending_commands: int = 2,
+    telemetry: RecordingToolTelemetry | None = None,
 ) -> ClientCommandBridge:
     return ClientCommandBridge(
         runtime=runtime,
         allowed_step_indexes=allowed_step_indexes,
         timeout_seconds=timeout_seconds,
         max_pending_commands=max_pending_commands,
+        telemetry=telemetry,
     )
 
 
@@ -621,3 +653,221 @@ async def test_client_failure_result_is_passed_through_with_its_state() -> None:
     assert outcome["error_code"] == "TIMER_NOT_FOUND"
     assert outcome["client_state"]["current_step_index"] == 3
     await runtime.close(flush=False)
+
+
+async def test_successful_command_is_recorded_with_its_arguments_and_result() -> None:
+    # 이름만으로는 진단이 되지 않습니다. 무엇을 요청했고 무엇을 돌려받았는지가
+    # 한 쌍으로 남아야 나중에 원인을 짚을 수 있습니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, telemetry=telemetry)
+    bridge.notify_interaction_open(uuid4())
+    bridge.observe_pending_calls(["call-1"])
+
+    task = asyncio.create_task(
+        bridge.execute(call_id="call-1", name="player.seek", arguments={"position_ms": 42000})
+    )
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id, step_index=2))
+    await asyncio.wait_for(task, timeout=1.0)
+
+    # 정확히 한 번만 기록되어야 합니다(중복 기록 회귀 방지).
+    assert len(telemetry.calls) == 1
+    (name, arguments, result) = telemetry.calls[0]
+    assert name == "player.seek"
+    assert arguments == {"position_ms": 42000}
+    assert result["status"] == "SUCCEEDED"
+    assert result["client_state"] is not None
+    assert telemetry.durations[0] >= 0.0
+    await runtime.close(flush=False)
+
+
+async def test_rejections_before_publication_are_still_recorded() -> None:
+    # 거절 사유는 지금까지 로그에만 있어 대화와 끊겨 있었습니다. 발행 전에
+    # 막힌 호출일수록 프롬프트·도구 정책 문제라 관측에 남아야 합니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, allowed_step_indexes=frozenset({0, 2}), telemetry=telemetry)
+    bridge.notify_interaction_open(uuid4())
+
+    # 관측 근거가 없는 호출
+    await asyncio.wait_for(
+        bridge.execute(call_id="unknown", name="player.play", arguments={}), timeout=1.0
+    )
+    # 계약을 벗어난 인자
+    bridge.observe_pending_calls(["call-1"])
+    await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.seek", arguments={"position_ms": -5}),
+        timeout=1.0,
+    )
+    # 레시피에 없는 단계
+    bridge.observe_pending_calls(["call-2"])
+    await asyncio.wait_for(
+        bridge.execute(call_id="call-2", name="cooking.step.go_to", arguments={"step_index": 1}),
+        timeout=1.0,
+    )
+
+    assert telemetry.error_codes() == [
+        "UNVERIFIED_CALL_ORIGIN",
+        "INVALID_ARGUMENTS",
+        "STEP_NOT_IN_RECIPE",
+    ]
+    # 발행되지 않았다는 사실 자체는 그대로여야 합니다.
+    assert connection.sent_events == []
+    await runtime.close(flush=False)
+
+
+async def test_barge_in_cancelled_command_is_recorded_with_its_reason() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, telemetry=telemetry)
+    bridge.notify_interaction_open(uuid4())
+    bridge.observe_pending_calls(["call-1"])
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await wait_for_tool_call(connection)
+    bridge.begin_utterance(response_in_progress=True)
+    await asyncio.wait_for(task, timeout=1.0)
+
+    assert telemetry.error_codes() == ["INTERRUPTED_BY_USER"]
+    await runtime.close(flush=False)
+
+
+async def test_external_cancellation_records_nothing() -> None:
+    # 종료 중 취소는 결과 값이 없습니다. 없는 결말을 지어내지 않고, 그 사정은
+    # 연결 결말이 설명합니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, telemetry=telemetry)
+    bridge.notify_interaction_open(uuid4())
+    bridge.observe_pending_calls(["call-1"])
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await wait_for_tool_call(connection)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert telemetry.calls == []
+    await runtime.close(flush=False)
+
+
+async def test_timeout_is_recorded_with_the_response_that_issued_it() -> None:
+    # 시간 초과는 발행된 뒤에 끝나므로 어느 응답이 낸 명령인지가 남아야 합니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, timeout_seconds=0.05, telemetry=telemetry)
+    interaction_id = uuid4()
+    bridge.notify_interaction_open(interaction_id)
+    bridge.observe_pending_calls(["call-1"])
+
+    await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.play", arguments={}), timeout=1.0
+    )
+
+    assert len(telemetry.calls) == 1
+    assert telemetry.error_codes() == ["CLIENT_TIMEOUT"]
+    assert telemetry.interaction_ids == [interaction_id]
+    await runtime.close(flush=False)
+
+
+async def test_pending_limit_and_closing_rejections_are_recorded() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, max_pending_commands=1, telemetry=telemetry)
+    bridge.notify_interaction_open(uuid4())
+
+    bridge.observe_pending_calls(["call-1", "call-2"])
+    holding = asyncio.create_task(
+        bridge.execute(call_id="call-1", name="player.play", arguments={})
+    )
+    await wait_for_tool_call(connection)
+    # 자리를 이미 다 쓴 상태에서 들어온 두 번째 명령입니다.
+    await asyncio.wait_for(
+        bridge.execute(call_id="call-2", name="player.pause", arguments={}), timeout=1.0
+    )
+    bridge.close()
+    await asyncio.wait_for(holding, timeout=1.0)
+
+    # 종료가 시작된 뒤 도착한 호출입니다.
+    bridge.observe_pending_calls(["call-3"])
+    await asyncio.wait_for(
+        bridge.execute(call_id="call-3", name="player.play", arguments={}), timeout=1.0
+    )
+
+    assert telemetry.error_codes() == [
+        "TOO_MANY_PENDING_COMMANDS",
+        "ASSISTANT_CLOSING",
+        "ASSISTANT_CLOSING",
+    ]
+    await runtime.close(flush=False)
+
+
+async def test_rejection_before_publication_has_no_issuing_response() -> None:
+    # 발행되지 않은 호출은 어떤 응답에도 속하지 않습니다. 여기에 응답을 붙이면
+    # 관측에서 나가지도 않은 명령이 그 응답의 것으로 읽힙니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, telemetry=telemetry)
+    bridge.notify_interaction_open(uuid4())
+    bridge.observe_pending_calls(["call-1"])
+
+    await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.seek", arguments={"position_ms": -1}),
+        timeout=1.0,
+    )
+
+    assert telemetry.error_codes() == ["INVALID_ARGUMENTS"]
+    assert telemetry.interaction_ids == [None]
+    await runtime.close(flush=False)
+
+
+async def test_response_closed_rejection_carries_no_issuing_response() -> None:
+    # 게이트는 통과했지만 그 응답이 이미 끝나 발행되지 않은 경우입니다.
+    # 나가지도 않은 명령에 응답을 붙이면 관측에서 그 응답의 것으로 읽힙니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, telemetry=telemetry)
+    bridge.observe_pending_calls(["call-1"])
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
+    await asyncio.sleep(0)
+    bridge.notify_interaction_open(uuid4())
+    bridge.notify_response_completed()
+    await asyncio.wait_for(task, timeout=1.0)
+
+    assert len(telemetry.calls) == 1
+    assert telemetry.error_codes() == ["RESPONSE_CLOSED"]
+    assert telemetry.interaction_ids == [None]
+    await runtime.close(flush=False)
+
+
+async def test_transport_failure_keeps_the_issuing_response() -> None:
+    # 전송 실패는 이미 그 응답에 귀속된 뒤에 일어납니다. 발행 시도까지 갔으므로
+    # 어느 응답이 낸 명령인지가 남아야 원인을 짚을 수 있습니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    telemetry = RecordingToolTelemetry()
+    bridge = create_bridge(runtime, telemetry=telemetry)
+    bridge.observe_pending_calls(["call-1"])
+    interaction_id = uuid4()
+    bridge.notify_interaction_open(interaction_id)
+    # 종료가 시작된 런타임은 새 이벤트를 받지 않습니다.
+    await runtime.close(flush=False)
+
+    await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.play", arguments={}),
+        timeout=1.0,
+    )
+
+    assert len(telemetry.calls) == 1
+    assert telemetry.error_codes() == ["COMMAND_TRANSPORT_FAILED"]
+    assert telemetry.interaction_ids == [interaction_id]
