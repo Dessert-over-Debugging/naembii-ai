@@ -1671,3 +1671,85 @@ async def test_missing_usage_fields_stay_absent_instead_of_becoming_zero() -> No
     assert usage.prompt_tokens == 10
     assert usage.response_tokens is None
     assert usage.prompt_tokens_by_modality == {}
+
+
+async def test_usage_carried_with_the_first_audio_lands_after_the_turn_opens() -> None:
+    """한 이벤트가 첫 오디오와 사용량을 함께 실어 오는 경우입니다.
+
+    사용량을 턴 시작보다 먼저 내보내면 소비자에게는 아직 열리지 않은 턴의
+    사용량이 되어, 어느 응답이 쓴 것인지 알 수 없게 됩니다.
+    """
+    event = audio_event()
+    event.usage_metadata = FakeUsageMetadata(prompt_token_count=12, candidates_token_count=4)
+    builder = FakeRuntimeBuilder(runner=FakeLiveRunner(events_to_emit=[event]))
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 3)
+    await session.close()
+
+    assert [type(output) for output in outputs] == [
+        AgentTurnStarted,
+        AgentAudioChunk,
+        AgentTokenUsage,
+    ]
+
+
+async def test_usage_carried_with_turn_completion_lands_before_the_turn_closes() -> None:
+    """완료와 같은 이벤트에 실린 사용량은 턴이 닫히기 전에 도착해야 합니다."""
+    opening = audio_event()
+    closing = FakeAdkEvent(
+        turn_complete=True,
+        usage_metadata=FakeUsageMetadata(prompt_token_count=3, candidates_token_count=9),
+    )
+    builder = FakeRuntimeBuilder(runner=FakeLiveRunner(events_to_emit=[opening, closing]))
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 4)
+    await session.close()
+
+    assert [type(output) for output in outputs] == [
+        AgentTurnStarted,
+        AgentAudioChunk,
+        AgentTokenUsage,
+        AgentTurnCompleted,
+    ]
+
+
+async def test_usage_carried_with_an_interrupt_lands_before_the_turn_is_cut() -> None:
+    """중단된 턴도 토큰은 이미 썼으므로 그 턴의 몫으로 남아야 합니다.
+
+    전사를 버리는 결정과 사용량 회계는 별개입니다. 중단 신호 뒤에 내보내면
+    닫힌 턴 뒤에 도착해 어느 응답의 것인지 알 수 없게 됩니다.
+    """
+    opening = audio_event()
+    cutting = FakeAdkEvent(
+        interrupted=True,
+        usage_metadata=FakeUsageMetadata(prompt_token_count=7, candidates_token_count=2),
+    )
+    builder = FakeRuntimeBuilder(runner=FakeLiveRunner(events_to_emit=[opening, cutting]))
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 4)
+    await session.close()
+
+    assert [type(output) for output in outputs] == [
+        AgentTurnStarted,
+        AgentAudioChunk,
+        AgentTokenUsage,
+        AgentTurnInterrupted,
+    ]

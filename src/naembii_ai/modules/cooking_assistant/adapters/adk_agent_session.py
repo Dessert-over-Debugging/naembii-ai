@@ -552,9 +552,8 @@ class AdkAgentSession:
         # 사용량만 담긴 이벤트가 따로 옵니다. 내용도 턴 경계도 없어서 아래
         # 처리를 그대로 통과하지만, 그러면 조용히 버려집니다. ADK는 live
         # 경로에서 사용량을 span에 남기지 않으므로 여기서 꺼내야 합니다.
+        # 꺼내기만 하고 큐에는 턴 경계를 정한 뒤에 넣습니다(아래 참고).
         usage = self._extract_token_usage(event)
-        if usage is not None and not self._enqueue_output(usage):
-            return False
         interrupted = bool(getattr(event, "interrupted", None))
         if interrupted:
             # 계약상 중단된 턴은 종단 이벤트 없이 폐기합니다. 같은 이벤트에
@@ -565,6 +564,11 @@ class AdkAgentSession:
             # 턴이 닫히면 그 턴의 중복 판별 근거도 함께 버립니다.
             self._seen_function_call_ids.clear()
             if self._turn_open:
+                # 중단된 턴도 토큰은 이미 썼습니다. 이 턴이 닫히기 전에 넣어야
+                # 그 몫으로 남습니다(전사를 버리는 것과 사용량 회계는 별개입니다).
+                if usage is not None and not self._enqueue_output(usage):
+                    return False
+                usage = None
                 self._turn_open = False
                 if not self._enqueue_output(AgentTurnInterrupted()):
                     return False
@@ -618,6 +622,12 @@ class AdkAgentSession:
                         return False
                 if not self._enqueue_output(AgentAudioChunk(data=data)):
                     return False
+        # 사용량은 턴 시작 뒤, 턴 완료 앞에 넣습니다. 한 이벤트가 첫 오디오와
+        # 사용량을 함께 실어 오는 경우가 있어, 앞에 넣으면 아직 열리지 않은
+        # 턴의 사용량이 되어 어느 응답의 것인지 알 수 없게 됩니다.
+        # (중단 경로는 위에서 이미 넣고 usage를 비웠습니다.)
+        if usage is not None and not self._enqueue_output(usage):
+            return False
         if not self._forward_transcripts(event):
             return False
         if bool(getattr(event, "turn_complete", None)) and not interrupted and self._turn_open:
