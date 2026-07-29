@@ -22,6 +22,15 @@ from pydantic_settings import (
 )
 
 NonEmptyString = Annotated[str, Field(min_length=1)]
+# 비밀값은 "빠졌는지"만 봐서는 부족합니다. 빈 문자열도 값이라 검증을 통과하는데,
+# 그 상태로 서비스가 뜨면 잘못된 설정이 장애가 아니라 조용한 오작동이 됩니다.
+NonEmptySecret = Annotated[SecretStr, Field(min_length=1)]
+# 요리 세션·사용자 식별자를 가리는 HMAC 키입니다. 빈 키로도 HMAC은 그럴듯한
+# 값을 뱉기 때문에, 되돌리기 어렵다는 전제가 깨진 줄 모른 채 원본이 국외로
+# 나갑니다. 지금은 그 사고만 막는 하한이며, 이 길이가 전수 대입을 막아 주지는
+# 않습니다 — 실제 강도 확보는 T-027에서 다룹니다.
+_MIN_PSEUDONYM_KEY_CHARS = 5
+PseudonymKey = Annotated[SecretStr, Field(min_length=_MIN_PSEUDONYM_KEY_CHARS)]
 
 
 class AppEnvironment(StrEnum):
@@ -161,7 +170,7 @@ class LangfuseSettings(_ConfigurationModel):
 
     enabled: bool = False
     public_key: NonEmptyString | None = None
-    secret_key: SecretStr | None = None
+    secret_key: NonEmptySecret | None = None
     # 리전마다 주소가 다르므로(일본 리전은 별도 호스트) 명시적으로 받습니다.
     base_url: HttpUrl | None = None
     # 전사를 외부로 내보낼지입니다. 켜고 끄는 값이 아니라 명시적 선택으로
@@ -169,7 +178,7 @@ class LangfuseSettings(_ConfigurationModel):
     transcript_export_enabled: bool | None = None
     # 요리 세션 식별자를 가명화하는 HMAC 키입니다. 원본 제품 식별자를
     # 국외로 보내지 않으면서 같은 세션을 하나로 묶기 위해 필요합니다.
-    session_pseudonym_key: SecretStr | None = None
+    session_pseudonym_key: PseudonymKey | None = None
     # 추적을 기록할 비율입니다. trace 단위로 적용되므로, 재접속이 있는 세션의
     # 총비용을 보려면 1.0이어야 합니다. 완전 비활성화는 enabled=False로 합니다.
     sample_rate: Annotated[float, Field(gt=0.0, le=1.0)] = 1.0
@@ -177,8 +186,8 @@ class LangfuseSettings(_ConfigurationModel):
     # Langfuse가 오래 죽어 있어도 연결별 메모리가 자라지 않게 합니다.
     max_transcript_chars_per_interaction: PositiveInt = 4000
     max_usage_snapshots_per_interaction: PositiveInt = 32
-    # 종료 시 남은 추적을 내보내는 데 쓰는 상한입니다. exporter 쪽이 더 짧아야
-    # 스레드를 중단하지 못하는 shutdown이 먼저 끝나지 않습니다.
+    # 종료 시 남은 추적을 내보내는 데 쓰는 상한입니다.
+    # NOTE: SDK가 정수 초만 받아, 1.0 미만은 무시되고 기본값 5초로 대체됩니다.
     export_timeout_seconds: PositiveFloat = 3.0
     shutdown_timeout_seconds: PositiveFloat = 5.0
 

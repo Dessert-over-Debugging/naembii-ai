@@ -337,7 +337,7 @@ class ClientCommandBridge:
                             self._failure(_RESPONSE_CLOSED, command_name=payload.name)
                         )
 
-                    issued_under = gate
+                    issued_under = gate  # 실제로 나간 응답을 기록 !
                     self._pending[command_id] = pending
                     # 큐 삽입을 "시도한" 시점부터 회수 대상입니다.
                     enqueued = True

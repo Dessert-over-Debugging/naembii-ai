@@ -56,7 +56,7 @@ def create_telemetry(
         secret_key=SecretStr("secret"),
         base_url="http://127.0.0.1:1",
         transcript_export_enabled=transcript_export_enabled,
-        session_pseudonym_key=SecretStr("pseudonym-key"),
+        session_pseudonym_key=SecretStr("k" * 32),
         max_transcript_chars_per_interaction=max_transcript_chars,
         max_usage_snapshots_per_interaction=max_usage_snapshots,
     )

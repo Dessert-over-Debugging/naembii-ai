@@ -99,6 +99,8 @@ class LangfuseTelemetry:
                 host=str(settings.base_url).rstrip("/"),
                 environment=environment.value,
                 sample_rate=settings.sample_rate,
+                # NOTE: SDK가 정수 초만 받습니다. 1.0 미만은 0이 되어 무시되고
+                # SDK 기본값 5초로 대체됩니다(설정 쪽에도 같은 주의를 적어 뒀습니다).
                 timeout=int(settings.export_timeout_seconds),
             )
         except Exception:
@@ -126,8 +128,6 @@ class LangfuseTelemetry:
                 await asyncio.to_thread(self._client.shutdown)
         except Exception:
             # 종료 경로라 어떤 실패도(시간 초과 포함) 나머지 정리를 막으면 안 됩니다.
-            # to_thread에 건 상한은 이미 도는 스레드를 멈추지는 못하므로,
-            # exporter 쪽 상한이 이 값보다 짧아야 실제로 먼저 끝납니다.
             log_event(
                 logger,
                 logging.WARNING,

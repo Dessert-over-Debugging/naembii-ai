@@ -91,10 +91,8 @@ SENSITIVE_DEPENDENCY_LOGGERS: tuple[str, ...] = (
 
 # 서드파티 로그 본문을 대신하는 문구입니다. 본문에는 오디오·전사·예외 repr이
 # 그대로 실릴 수 있고 서식과 데이터를 구분할 수 없어, 통째로 버립니다.
-
-"""
-failed to send 사용자가 말한 원본 전사 with handle resume-secret <- 이런 로그를 외부로 나가는걸 막음
-"""
+# 예: "failed to send 사용자가 말한 원본 전사 with handle resume-secret" 같은
+# 로그가 그대로 외부로 나가는 것을 막습니다.
 _FOREIGN_MESSAGE_WITHHELD = "<foreign log body withheld>"
 
 # 로그를 우리 것으로 신뢰하는 로거 이름의 뿌리입니다.

@@ -59,9 +59,11 @@ _MAX_TOOL_ARGUMENT_CHARS = 200
 _MAX_TOOL_LABEL_CHARS = 64
 # 형태를 지키며 따라 들어가는 중첩 깊이입니다. 계약이 만드는 중첩은 실행 후
 # 클라이언트 상태 한 겹뿐이라, 그 아래는 제한된 표현으로 바꿉니다.
+# NOTE: 딕셔너리 구조에서 depth를 2까지만 가져감
 _MAX_TOOL_DEPTH = 2
 # 한 번의 기록이 옮기는 전체 항목 수입니다. 층별 상한만 두면 중첩마다 곱해져
 # 전체 크기가 커지므로, 층을 가로지르는 예산을 따로 둡니다.
+# NOTE: 딕셔너리 별로 state,context,a,b,.. 이런 값을 48까지만 기록함
 _MAX_TOOL_TOTAL_ENTRIES = 48
 # 숫자로 남길 정수의 크기 상한입니다. 파이썬은 아주 큰 정수를 문자열로 바꿀 때
 # 기본 한도를 넘으면 예외를 내므로, 문자열로 만들기 전에 비트로 먼저 잽니다.
@@ -108,6 +110,7 @@ def _never_fails(
 ) -> Callable[Concatenate["LangfuseCookingAssistantTelemetry", _P], None]:
     """포트의 "실패하지 않는다" 계약을 한 곳에서 강제합니다.
 
+    NOTE: 실패한다고 끝내면, 요리 세션이 종료될 수 있기 때문에 요리 비서 기능이 중요하다
     한 번 깨진 뒤에는 다시 시도하지 않습니다. 같은 실패가 발화마다 반복되면
     로그만 채우고, 이미 어긋난 추적은 뒤늦게 고쳐지지 않기 때문입니다.
     """
@@ -214,6 +217,8 @@ class _Interaction:
     # 이 응답이 답하고 있는 발화입니다. 참조를 붙잡아 두어야 그사이에 다음
     # 발화가 시작돼도 입력이 바뀌지 않습니다.
     utterance: _Utterance | None
+    # NOTE: 참조로 안잡는 경우 : 끼어들기 하는 경우, 새 질문이 옛 답변 칸으로
+    # 들어가기 때문에 참조로 엮어놔야함
     transcript: _TranscriptBuffer
     # 증분으로 간주해 더한 사용량입니다.
     usage: dict[str, int] = field(default_factory=dict)

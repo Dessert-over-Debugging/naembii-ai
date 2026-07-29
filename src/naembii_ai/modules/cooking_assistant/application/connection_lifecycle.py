@@ -225,6 +225,7 @@ class ConnectionLifecycleHandler:
             registry=self._registry,
             connection=connection,
             # 연결별 상태는 전부 flow가 소유하므로 관측도 여기서 만듭니다.
+            # 연결마다 새 객체 생성 ! , 서로 공유하지 않아야함
             telemetry=self._telemetry_factory(),
         )
         # 비동기로 flow 만들기
