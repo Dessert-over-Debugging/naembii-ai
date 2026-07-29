@@ -43,6 +43,10 @@ dev = [
     "pytest-asyncio>=0.25.0,<2.0.0",
     # 테스트 커버리지 측정과 CI 품질 기준에 사용합니다.
     "pytest-cov>=6.0.0,<8.0.0",
+    # Langfuse 어댑터가 실제로 만든 span 속성을 in-memory exporter로 검사합니다.
+    # 추적 기록은 SDK가 무엇을 실어 보내는지가 계약이라, 호출 횟수만 세면
+    # 값이 어긋나는 회귀를 잡지 못합니다.
+    "opentelemetry-sdk>=1.30.0,<2.0.0",
     # 실제 Backend 호출 없이 httpx 기반 내부 API 계약을 테스트합니다.
     "respx>=0.22.0,<1.0.0",
     # formatter, linter, import 정렬을 하나의 빠른 도구로 처리합니다.

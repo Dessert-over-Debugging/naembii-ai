@@ -6,21 +6,23 @@ ports의 Protocol과 AgentSessionError 계층만 노출합니다.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Literal, NoReturn, Protocol
+from typing import Any, Literal, NoReturn, Protocol, TypeAlias
 
 from google.adk.agents import Agent, LiveRequestQueue
 from google.adk.agents.live_request_queue import LiveRequest
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
+from google.adk.telemetry import ContentCapturingMode, TelemetryConfig
 from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
 from naembii_ai.config import AgentSettings
+from naembii_ai.core.logging import get_logger, log_event
 from naembii_ai.modules.cooking_assistant.agent import (
     build_system_instruction,
     render_client_context_update,
@@ -32,6 +34,7 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionError,
     AgentSessionStartError,
     AgentSessionStreamError,
+    AgentTokenUsage,
     AgentTranscript,
     AgentTurnCompleted,
     AgentTurnInterrupted,
@@ -45,7 +48,11 @@ from naembii_ai.modules.cooking_assistant.domain import (
     VerifiedPrincipal,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
+
+# 제품 식별자를 외부 추적에 실어도 되는 가명으로 바꾸는 함수입니다.
+# 구현(HMAC 키·환경)은 조립 시점이 소유하고 어댑터는 호출만 합니다.
+IdentityPseudonymizer: TypeAlias = Callable[[str], str]
 
 # ADK 세션 저장소와 Runner에서 이 capability를 구분하는 내부 이름입니다.
 _ADK_APP_NAME = "cooking_assistant"
@@ -293,6 +300,11 @@ def _build_run_config(settings: AgentSettings) -> RunConfig:
             if settings.context_window_compression_enabled
             else None
         ),
+        # ADK는 프롬프트·응답 본문을 span에 담는 것이 기본값(ON)입니다. 추적을
+        # 내보내는 순간 전사와 프롬프트가 그대로 외부로 나가므로 항상 끕니다.
+        # 설정으로 열지 않는 이유는, 켤 수 있는 스위치는 언젠가 켜지기
+        # 때문입니다. 우리가 고른 내용만 명시적으로 기록합니다.
+        telemetry=TelemetryConfig(capture_message_content=ContentCapturingMode.NO_CONTENT),
     )
 
 
@@ -458,6 +470,7 @@ class AdkAgentSession:
         self._record_failure(
             AgentSessionStreamError("live input queue overflow"),
             error_type="LiveInputQueueOverflow",
+            diagnostic_message="Provider input queue was full; the session cannot keep up.",
         )
 
     async def wait_for_failure(self) -> NoReturn:
@@ -520,6 +533,8 @@ class AdkAgentSession:
                 self._record_failure(
                     AgentSessionStreamError("agent event stream failed"),
                     error_type=type(error).__name__,
+                    diagnostic_message="Provider event stream raised an unexpected exception.",
+                    exc_info=True,
                 )
                 return
             # 종료 요청 없이 스트림이 끝나면 Provider가 먼저 연결을 닫은 것입니다.
@@ -527,12 +542,18 @@ class AdkAgentSession:
                 self._record_failure(
                     AgentSessionStreamError("agent event stream ended unexpectedly"),
                     error_type="StreamEndedUnexpectedly",
+                    diagnostic_message="Provider closed the event stream before a close request.",
                 )
         finally:
             self._end_output_stream()  # 이벤트 소비하고 나서, 클라이언트로 전송
 
     def _forward_outputs(self, event: object) -> bool:
         """이벤트의 오디오·전사·턴 경계를 큐로 옮기고 계속 소비할지 반환합니다."""
+        # 사용량만 담긴 이벤트가 따로 옵니다. 내용도 턴 경계도 없어서 아래
+        # 처리를 그대로 통과하지만, 그러면 조용히 버려집니다. ADK는 live
+        # 경로에서 사용량을 span에 남기지 않으므로 여기서 꺼내야 합니다.
+        # 꺼내기만 하고 큐에는 턴 경계를 정한 뒤에 넣습니다(아래 참고).
+        usage = self._extract_token_usage(event)
         interrupted = bool(getattr(event, "interrupted", None))
         if interrupted:
             # 계약상 중단된 턴은 종단 이벤트 없이 폐기합니다. 같은 이벤트에
@@ -543,6 +564,11 @@ class AdkAgentSession:
             # 턴이 닫히면 그 턴의 중복 판별 근거도 함께 버립니다.
             self._seen_function_call_ids.clear()
             if self._turn_open:
+                # 중단된 턴도 토큰은 이미 썼습니다. 이 턴이 닫히기 전에 넣어야
+                # 그 몫으로 남습니다(전사를 버리는 것과 사용량 회계는 별개입니다).
+                if usage is not None and not self._enqueue_output(usage):
+                    return False
+                usage = None
                 self._turn_open = False
                 if not self._enqueue_output(AgentTurnInterrupted()):
                     return False
@@ -554,6 +580,7 @@ class AdkAgentSession:
                 self._record_failure(
                     AgentSessionStreamError("unexpected provider audio format"),
                     error_type="ProviderAudioFormatMismatch",
+                    diagnostic_message="Provider audio did not match the contracted PCM format.",
                 )
                 return False
             call_ids = self._new_function_call_ids(event)
@@ -567,6 +594,7 @@ class AdkAgentSession:
                 self._record_failure(
                     AgentSessionStreamError("too many function calls in one turn"),
                     error_type="FunctionCallDeduplicationOverflow",
+                    diagnostic_message="One turn exceeded the function-call deduplication limit.",
                 )
                 return False
             if call_ids:
@@ -594,6 +622,12 @@ class AdkAgentSession:
                         return False
                 if not self._enqueue_output(AgentAudioChunk(data=data)):
                     return False
+        # 사용량은 턴 시작 뒤, 턴 완료 앞에 넣습니다. 한 이벤트가 첫 오디오와
+        # 사용량을 함께 실어 오는 경우가 있어, 앞에 넣으면 아직 열리지 않은
+        # 턴의 사용량이 되어 어느 응답의 것인지 알 수 없게 됩니다.
+        # (중단 경로는 위에서 이미 넣고 usage를 비웠습니다.)
+        if usage is not None and not self._enqueue_output(usage):
+            return False
         if not self._forward_transcripts(event):
             return False
         if bool(getattr(event, "turn_complete", None)) and not interrupted and self._turn_open:
@@ -604,6 +638,46 @@ class AdkAgentSession:
             if not self._enqueue_output(AgentTurnCompleted()):
                 return False
         return True
+
+    @staticmethod
+    def _extract_token_usage(event: object) -> AgentTokenUsage | None:
+        """이벤트에 실린 Provider 사용량을 SDK 무관 형태로 옮깁니다.
+
+        값의 의미(누적인지 증분인지)는 해석하지 않고 관측한 그대로 넘깁니다.
+        모델 출력은 신뢰하지 않으므로 형태를 방어적으로 읽습니다.
+        """
+        usage = getattr(event, "usage_metadata", None)
+        if usage is None:
+            return None
+
+        def count(name: str) -> int | None:
+            value = getattr(usage, name, None)
+            return value if isinstance(value, int) else None
+
+        def by_modality(name: str) -> dict[str, int]:
+            details = getattr(usage, name, None)
+            if not isinstance(details, list):
+                return {}
+            counts: dict[str, int] = {}
+            for detail in details:
+                modality = getattr(detail, "modality", None)
+                token_count = getattr(detail, "token_count", None)
+                if modality is None or not isinstance(token_count, int):
+                    continue
+                key = getattr(modality, "value", None) or str(modality)
+                counts[str(key)] = token_count
+            return counts
+
+        return AgentTokenUsage(
+            prompt_tokens=count("prompt_token_count"),
+            response_tokens=count("candidates_token_count"),
+            total_tokens=count("total_token_count"),
+            cached_tokens=count("cached_content_token_count"),
+            thoughts_tokens=count("thoughts_token_count"),
+            tool_use_prompt_tokens=count("tool_use_prompt_token_count"),
+            prompt_tokens_by_modality=by_modality("prompt_tokens_details"),
+            response_tokens_by_modality=by_modality("candidates_tokens_details"),
+        )
 
     def _extract_audio_chunks(self, event: object) -> list[bytes] | None:
         """이벤트에서 계약 형식의 오디오 조각을 꺼내고, 형식 위반이면 None입니다."""
@@ -707,6 +781,7 @@ class AdkAgentSession:
             self._record_failure(
                 AgentSessionStreamError("agent output queue overflow"),
                 error_type="AgentOutputQueueOverflow",
+                diagnostic_message="Output queue was full; the client consumer stalled.",
             )
             return False
         self._outputs.put_nowait(output)
@@ -718,14 +793,25 @@ class AdkAgentSession:
         with suppress(asyncio.QueueFull):
             self._outputs.put_nowait(_OUTPUT_STREAM_END)
 
-    def _record_failure(self, failure: AgentSessionError, *, error_type: str) -> None:
-        # 원문 메시지는 남기지 않고 실패 유형만 관측합니다.
-        logger.error(
+    def _record_failure(
+        self,
+        failure: AgentSessionError,
+        *,
+        error_type: str,
+        diagnostic_message: str,
+        # 예상하지 못한 예외를 잡은 자리에서만 켭니다. 큐 초과나 형식 위반처럼
+        # 이미 알고 있는 조건에는 요약을 남기지 않습니다.
+        exc_info: bool = False,
+    ) -> None:
+        # 원문 메시지는 남기지 않고 실패 유형과 발생 위치만 관측합니다.
+        log_event(
+            logger,
+            logging.ERROR,
             "cooking_assistant_agent_stream",
-            extra={
-                "error_code": _AGENT_STREAM_FAILED,
-                "error_type": error_type,
-            },
+            error_code=_AGENT_STREAM_FAILED,
+            diagnostic_message=diagnostic_message,
+            error_type=error_type,
+            exc_info=exc_info,
         )
         if not self._failure.done():
             self._failure.set_result(failure)
@@ -747,6 +833,9 @@ class AdkAgentSessionFactory:
         output_audio_sample_rate_hz: int,
         client_command_specs: Sequence[ClientCommandSpec] = (),
         runtime_builder: AdkRuntimeBuilder | None = None,
+        # ADK가 span에 싣는 식별자를 가명으로 바꾸기 위한 재료입니다. 없으면
+        # 원본을 그대로 쓰던 기존 동작을 유지합니다(추적 미사용 배포).
+        identity_pseudonymizer: IdentityPseudonymizer | None = None,
     ) -> None:
         if not supports_realtime_text_context(agent_settings.model):
             # 발화마다 진행 상태를 넣는 경로가 이 모델에서 어떻게 전송될지
@@ -759,6 +848,7 @@ class AdkAgentSessionFactory:
         self._output_audio_sample_rate_hz = output_audio_sample_rate_hz
         # 도구 카탈로그도 같은 이유로 주입받습니다(이름·인자 스키마는 공개 계약 소유).
         self._client_command_specs = tuple(client_command_specs)
+        self._identity_pseudonymizer = identity_pseudonymizer
         self._runtime_builder = runtime_builder or _build_adk_runtime
 
     async def start(
@@ -775,8 +865,16 @@ class AdkAgentSessionFactory:
             for spec in self._client_command_specs
         ]
         # 연결별 세션 저장소라 충돌은 없지만, 검증된 제품 세션과의 추적 일관성을
-        # 위해 cooking_session_id를 ADK 세션 ID로 사용합니다.
-        adk_session_id = str(prompt_context.bootstrap_context.session.cooking_session_id)
+        # 위해 cooking_session_id에서 파생한 값을 ADK 세션 ID로 사용합니다.
+        #
+        # ADK는 이 두 식별자를 자동 span 속성에 그대로 싣습니다. 추적을 외부로
+        # 내보내는 배포에서는 원본 제품 식별자가 함께 나가므로, 같은 세션을
+        # 하나로 묶는 성질은 유지하면서 되돌리기 어려운 가명으로 바꿉니다.
+        # (`NO_CONTENT`는 본문만 막고 식별자 속성은 막지 않습니다.)
+        pseudonymizer = self._identity_pseudonymizer
+        raw_session_id = str(prompt_context.bootstrap_context.session.cooking_session_id)
+        adk_session_id = pseudonymizer(raw_session_id) if pseudonymizer else raw_session_id
+        adk_user_id = pseudonymizer(principal.user_id) if pseudonymizer else principal.user_id
         bundle: AdkRuntimeBundle | None = None
         try:
             bundle = self._runtime_builder(
@@ -786,7 +884,7 @@ class AdkAgentSessionFactory:
             )
             await bundle.session_service.create_session(
                 app_name=_ADK_APP_NAME,
-                user_id=principal.user_id,
+                user_id=adk_user_id,
                 session_id=adk_session_id,
             )
             live_request_queue = _BoundedLiveRequestQueue(
@@ -794,7 +892,7 @@ class AdkAgentSessionFactory:
             )
             event_stream = bundle.runner.run_live(
                 # 최종적으로 각 요리마다 Gemini 실행
-                user_id=principal.user_id,
+                user_id=adk_user_id,
                 session_id=adk_session_id,
                 live_request_queue=live_request_queue,
                 run_config=_build_run_config(self._settings),
@@ -856,12 +954,14 @@ class AdkAgentSessionFactory:
             raise
         except Exception as error:
             # 시작 실패가 원래 오류로 보고되도록 정리 실패는 관측만 합니다.
-            logger.error(
+            log_event(
+                logger,
+                logging.ERROR,
                 "cooking_assistant_agent_start_cleanup",
-                extra={
-                    "error_code": _AGENT_START_CLEANUP_FAILED,
-                    "error_type": type(error).__name__,
-                },
+                error_code=_AGENT_START_CLEANUP_FAILED,
+                diagnostic_message="Runner cleanup failed after the session start failure.",
+                error_type=type(error).__name__,
+                exc_info=True,
             )
 
 

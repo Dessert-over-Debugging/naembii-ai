@@ -1,7 +1,7 @@
 """ADK 에이전트 세션 어댑터의 시작·정리·오류 변환을 확인합니다."""
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -10,6 +10,7 @@ import pytest
 from google.adk.agents import LiveRequestQueue
 from google.adk.agents.run_config import RunConfig
 from google.adk.models.gemini_llm_connection import GeminiLlmConnection
+from google.adk.telemetry import ContentCapturingMode
 from google.adk.tools.base_tool import BaseTool
 from google.genai import types
 
@@ -33,6 +34,7 @@ from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentSessionCloseError,
     AgentSessionStartError,
     AgentSessionStreamError,
+    AgentTokenUsage,
     AgentTranscript,
     AgentTurnCompleted,
     AgentTurnInterrupted,
@@ -147,12 +149,46 @@ class FakeAdkEvent:
         content: FakeContent | None = None,
         turn_complete: bool | None = None,
         interrupted: bool | None = None,
+        usage_metadata: object | None = None,
     ) -> None:
         self.input_transcription = input_transcription
         self.output_transcription = output_transcription
         self.content = content
         self.turn_complete = turn_complete
         self.interrupted = interrupted
+        self.usage_metadata = usage_metadata
+
+
+class FakeModalityTokenCount:
+    """usage_metadata의 모달리티별 분해 항목과 같은 속성 모양입니다."""
+
+    def __init__(self, modality: str, token_count: int) -> None:
+        self.modality = modality
+        self.token_count = token_count
+
+
+class FakeUsageMetadata:
+    """Provider가 보고하는 사용량과 같은 속성 모양입니다."""
+
+    def __init__(
+        self,
+        *,
+        prompt_token_count: int | None = None,
+        candidates_token_count: int | None = None,
+        total_token_count: int | None = None,
+        prompt_tokens_details: list[FakeModalityTokenCount] | None = None,
+        candidates_tokens_details: list[FakeModalityTokenCount] | None = None,
+    ) -> None:
+        self.prompt_token_count = prompt_token_count
+        self.candidates_token_count = candidates_token_count
+        self.total_token_count = total_token_count
+        self.prompt_tokens_details = prompt_tokens_details
+        self.candidates_tokens_details = candidates_tokens_details
+
+
+def usage_event(**kwargs: object) -> FakeAdkEvent:
+    """사용량만 담긴 이벤트를 만듭니다(내용도 턴 경계도 없습니다)."""
+    return FakeAdkEvent(usage_metadata=FakeUsageMetadata(**kwargs))  # type: ignore[arg-type]
 
 
 def audio_event(
@@ -398,6 +434,7 @@ def create_factory(
     settings: AgentSettings | None = None,
     *,
     runtime_builder: FakeRuntimeBuilder,
+    identity_pseudonymizer: Callable[[str], str] | None = None,
 ) -> AdkAgentSessionFactory:
     """공개 오디오 계약 값이 주입된 팩토리를 만듭니다."""
     return AdkAgentSessionFactory(
@@ -405,6 +442,7 @@ def create_factory(
         input_audio_mime_type="audio/pcm;rate=16000",
         output_audio_sample_rate_hz=24_000,
         runtime_builder=runtime_builder,
+        identity_pseudonymizer=identity_pseudonymizer,
     )
 
 
@@ -1521,3 +1559,197 @@ async def test_too_many_function_calls_in_one_turn_fails_the_session() -> None:
 
     # 상한을 넘긴 뒤로는 더 관측하지 않습니다.
     assert sum(len(observed) for observed in commands.observed) <= 128
+
+
+async def test_run_config_never_captures_message_content() -> None:
+    """추적에 프롬프트·응답 본문이 실리지 않아야 합니다.
+
+    ADK는 이 값을 주지 않으면 본문을 span에 담는 것이 기본값이라, 추적을
+    내보내는 순간 전사와 프롬프트가 그대로 외부로 나갑니다.
+    """
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    await session.close()
+
+    run_config = builder.runner.run_live_calls[0]["run_config"]
+    assert run_config.telemetry is not None
+    assert run_config.telemetry.capture_message_content is ContentCapturingMode.NO_CONTENT
+
+
+async def test_identity_pseudonymizer_replaces_product_identifiers() -> None:
+    """ADK가 span에 싣는 식별자는 원본이 아니라 가명이어야 합니다."""
+    builder = FakeRuntimeBuilder()
+    factory = create_factory(
+        runtime_builder=builder,
+        identity_pseudonymizer=lambda value: f"pseudo-{len(value)}",
+    )
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    await session.close()
+
+    (session_call,) = builder.session_service.calls
+    run_call = builder.runner.run_live_calls[0]
+    principal = create_principal()
+    assert session_call["user_id"] == f"pseudo-{len(principal.user_id)}"
+    assert session_call["session_id"] == f"pseudo-{len(COOKING_SESSION_ID)}"
+    # live 실행도 같은 가명을 써야 두 경로의 span이 한 세션으로 묶입니다.
+    assert run_call["user_id"] == session_call["user_id"]
+    assert run_call["session_id"] == session_call["session_id"]
+    assert "verified-user" not in {session_call["user_id"], run_call["user_id"]}
+    assert COOKING_SESSION_ID not in {session_call["session_id"], run_call["session_id"]}
+
+
+async def test_usage_only_event_becomes_a_typed_token_usage_output() -> None:
+    """사용량만 담긴 이벤트가 조용히 버려지지 않아야 합니다.
+
+    ADK는 live 경로에서 사용량을 span에 남기지 않으므로, 이 이벤트를 흘려
+    보내면 세션별 토큰 집계 근거가 아예 사라집니다.
+    """
+    builder = FakeRuntimeBuilder(
+        runner=FakeLiveRunner(
+            events_to_emit=[
+                usage_event(
+                    prompt_token_count=1240,
+                    candidates_token_count=320,
+                    total_token_count=1560,
+                    prompt_tokens_details=[
+                        FakeModalityTokenCount("AUDIO", 1100),
+                        FakeModalityTokenCount("TEXT", 140),
+                    ],
+                    candidates_tokens_details=[FakeModalityTokenCount("AUDIO", 320)],
+                )
+            ]
+        )
+    )
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 1)
+    await session.close()
+
+    (usage,) = outputs
+    assert isinstance(usage, AgentTokenUsage)
+    assert usage.prompt_tokens == 1240
+    assert usage.response_tokens == 320
+    assert usage.total_tokens == 1560
+    # 음성은 단가가 달라 모달리티 분해를 잃으면 비용을 나눌 수 없습니다.
+    assert usage.prompt_tokens_by_modality == {"AUDIO": 1100, "TEXT": 140}
+    assert usage.response_tokens_by_modality == {"AUDIO": 320}
+
+
+async def test_missing_usage_fields_stay_absent_instead_of_becoming_zero() -> None:
+    """보고되지 않은 항목과 0은 구분되어야 합니다."""
+    builder = FakeRuntimeBuilder(
+        runner=FakeLiveRunner(events_to_emit=[usage_event(prompt_token_count=10)])
+    )
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 1)
+    await session.close()
+
+    (usage,) = outputs
+    assert isinstance(usage, AgentTokenUsage)
+    assert usage.prompt_tokens == 10
+    assert usage.response_tokens is None
+    assert usage.prompt_tokens_by_modality == {}
+
+
+async def test_usage_carried_with_the_first_audio_lands_after_the_turn_opens() -> None:
+    """한 이벤트가 첫 오디오와 사용량을 함께 실어 오는 경우입니다.
+
+    사용량을 턴 시작보다 먼저 내보내면 소비자에게는 아직 열리지 않은 턴의
+    사용량이 되어, 어느 응답이 쓴 것인지 알 수 없게 됩니다.
+    """
+    event = audio_event()
+    event.usage_metadata = FakeUsageMetadata(prompt_token_count=12, candidates_token_count=4)
+    builder = FakeRuntimeBuilder(runner=FakeLiveRunner(events_to_emit=[event]))
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 3)
+    await session.close()
+
+    assert [type(output) for output in outputs] == [
+        AgentTurnStarted,
+        AgentAudioChunk,
+        AgentTokenUsage,
+    ]
+
+
+async def test_usage_carried_with_turn_completion_lands_before_the_turn_closes() -> None:
+    """완료와 같은 이벤트에 실린 사용량은 턴이 닫히기 전에 도착해야 합니다."""
+    opening = audio_event()
+    closing = FakeAdkEvent(
+        turn_complete=True,
+        usage_metadata=FakeUsageMetadata(prompt_token_count=3, candidates_token_count=9),
+    )
+    builder = FakeRuntimeBuilder(runner=FakeLiveRunner(events_to_emit=[opening, closing]))
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 4)
+    await session.close()
+
+    assert [type(output) for output in outputs] == [
+        AgentTurnStarted,
+        AgentAudioChunk,
+        AgentTokenUsage,
+        AgentTurnCompleted,
+    ]
+
+
+async def test_usage_carried_with_an_interrupt_lands_before_the_turn_is_cut() -> None:
+    """중단된 턴도 토큰은 이미 썼으므로 그 턴의 몫으로 남아야 합니다.
+
+    전사를 버리는 결정과 사용량 회계는 별개입니다. 중단 신호 뒤에 내보내면
+    닫힌 턴 뒤에 도착해 어느 응답의 것인지 알 수 없게 됩니다.
+    """
+    opening = audio_event()
+    cutting = FakeAdkEvent(
+        interrupted=True,
+        usage_metadata=FakeUsageMetadata(prompt_token_count=7, candidates_token_count=2),
+    )
+    builder = FakeRuntimeBuilder(runner=FakeLiveRunner(events_to_emit=[opening, cutting]))
+    factory = create_factory(runtime_builder=builder)
+
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+    outputs = await collect_outputs(session, 4)
+    await session.close()
+
+    assert [type(output) for output in outputs] == [
+        AgentTurnStarted,
+        AgentAudioChunk,
+        AgentTokenUsage,
+        AgentTurnInterrupted,
+    ]

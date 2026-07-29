@@ -11,6 +11,7 @@ from fastapi import FastAPI, Response, status
 from pydantic import BaseModel, ConfigDict
 
 from naembii_ai.config import Settings
+from naembii_ai.core.logging import get_logger, log_event
 from naembii_ai.modules.cooking_assistant.api.router import (
     router as cooking_assistant_router,
 )
@@ -23,11 +24,13 @@ from naembii_ai.modules.cooking_assistant.application.connection_lifecycle impor
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AccessTokenVerifier,
     AgentSessionFactory,
+    CookingAssistantTelemetryFactory,
+    NullCookingAssistantTelemetry,
     SessionBootstrap,
 )
 from naembii_ai.modules.cooking_assistant.application.registry import ConnectionRegistry
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 _REGISTRY_STATE_KEY = "cooking_assistant_connection_registry"
 _READINESS_STATE_KEY = "cooking_assistant_ready"
@@ -61,6 +64,9 @@ class CookingAssistantAdapters:
     token_verifier: AccessTokenVerifier
     session_bootstrap: SessionBootstrap
     agent_session_factory: AgentSessionFactory
+    # 추적은 선택 기능이라 꺼 둔 배포는 아무 일도 하지 않는 구현을 씁니다.
+    # 연결마다 새 인스턴스여야 해서 인스턴스가 아닌 팩토리를 받습니다.
+    telemetry_factory: CookingAssistantTelemetryFactory = NullCookingAssistantTelemetry
 
 
 def create_app(
@@ -83,6 +89,7 @@ def create_app(
             session_bootstrap=adapters.session_bootstrap,
             agent_session_factory=adapters.agent_session_factory,
             registry=registry,
+            telemetry_factory=adapters.telemetry_factory,
         )
         setattr(app.state, _REGISTRY_STATE_KEY, registry)
         configure_connection_handler(
@@ -103,9 +110,12 @@ def create_app(
                     await registry.drain()
             except TimeoutError:
                 # 종료 제한을 넘긴 연결은 서버가 남은 ASGI 작업과 함께 취소합니다.
-                logger.error(
+                log_event(
+                    logger,
+                    logging.ERROR,
                     "cooking_assistant_shutdown_drain",
-                    extra={"error_code": "SHUTDOWN_DRAIN_TIMEOUT"},
+                    error_code="SHUTDOWN_DRAIN_TIMEOUT",
+                    diagnostic_message="Connections did not drain within the grace period.",
                 )
             finally:
                 # 연결 정리가 끝난 뒤에만 어댑터 공유 자원을 닫습니다.
@@ -115,9 +125,13 @@ def create_app(
                         async with asyncio.timeout(settings.realtime.shutdown_grace_seconds):
                             await shutdown_hook()
                     except Exception:
-                        logger.error(
+                        log_event(
+                            logger,
+                            logging.ERROR,
                             "cooking_assistant_shutdown_hook",
-                            extra={"error_code": "SHUTDOWN_HOOK_FAILED"},
+                            error_code="SHUTDOWN_HOOK_FAILED",
+                            diagnostic_message="Adapter shutdown hook raised or timed out.",
+                            exc_info=True,
                         )
 
     app = FastAPI(lifespan=lifespan)

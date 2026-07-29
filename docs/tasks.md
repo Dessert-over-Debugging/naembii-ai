@@ -5,13 +5,11 @@
 
 ## Now
 
-- (없음)
+- [ ] T-026 Langfuse 연결(전사·토큰 사용량 내보내기) — owner: claude, branch: feat/structured-logging-and-tracing
 
 ## Next
-- [ ] T-026 Langfuse 연결(무내용 ADK 추적 내보내기) — `langfuse` 4.14.1과 opentelemetry 1.42.1이 이미 의존성으로 설치돼 있으나 import하는 코드는 0곳. ADK의 `google.adk.telemetry.tracer`가 import 시점에 ProxyTracer라서(실측 확인) 기동 중 Langfuse가 실제 TracerProvider를 설치하면 ADK span이 그대로 흘러감 — 수동 계측 불필요. 콘텐츠는 코드 불변 정책으로 차단: ADK의 `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS`가 기본 ON이고 Langfuse의 `LANGFUSE_MEDIA_UPLOAD_ENABLED`도 기본 True라, 그냥 붙이면 프롬프트·전사·오디오가 외부로 나감(AGENTS.md 위반). T-011 선행 필요, blocked-by: T-011
 - [ ] T-025 설정 소유권 정리 — `config.yaml` 제거, 값마다 소유자를 하나로. 근거: `config.yaml`은 이미지에 복사되므로(deploy/Dockerfile) 코드 기본값과 릴리스 주기가 같아 별도 계층이 유연성을 주지 못하고, 지금 fail-closed가 거꾸로임 — 프레임·큐·타임아웃 12개는 이미지가 항상 채워 줘 "필수"가 형식적이고, 정작 보편 기본값이 없어야 할 `max_connections`는 100 fallback으로 fail open. 정리 기준: 이식 가능한 가드레일 → 코드 기본값, 보편 정답 없는 값(자격증명·엔드포인트·모델·environment·max_connections) → 기본값 없는 필수, 환경마다 실제로 다른 값만 → 배포 오버라이드. 파급: config.py 12개 필드, config.yaml 삭제, Dockerfile COPY, config.local.yaml 템플릿 2곳(docs/runbooks/local-run.md·tests/README.md), tests/unit/test_config.py. 코덱스 자문 후 결정 (2026-07-26)
 - [ ] T-024 하네스 서명키를 배포 주입(Secrets Manager)으로 전환 — kid 지문화는 완료되어 재시작 자체는 스스로 복구되지만, 키가 여전히 Task 메모리에 있어 Task가 둘 이상이면 한쪽이 발급한 토큰을 다른 쪽이 검증하지 못함. desiredCount를 늘리기 전 선행 필요, adr: docs/adr/0002-internal-test-deployment-on-ecs.md
-- [ ] T-011 구조화 로깅 인프라 — core structlog 셋업(JSON stdout·레벨 설정 연동·redaction 프로세서), 연결 스코프 문맥 바인딩(bind/contextvars)으로 수명주기 `_log` 반복 제거, `_CloseConnection`의 진단 메시지를 redaction 후 로그에 포함. FastAPI+structlog 표준 구성 관례 준수
 - [ ] T-012 에이전트 프롬프트 평가 시나리오 구축(정상·모호·위험 요청, 레시피 텍스트 주입 시도, 도구 실패·클라이언트 명령 실패) — 사용자 결정(2026-07-25)으로 T-008 선행 조건 해제, 사용자가 별도 평가 파이프라인 구축 예정
 
 ## Later
@@ -21,8 +19,11 @@
 - [ ] T-017 준비 단계 전체에서 종료 요청 관측 — T-015가 업스트림 대기 구간을 해결했지만 backend bootstrap 호출 구간(최대 request_timeout_seconds)은 여전히 `assistant.close`·연결 해제를 관측하지 못함. 같은 race 패턴을 bootstrap에도 적용할지 결정
 - [ ] T-016 ADK 세션 메모리 성장 대응 — ADK 2.5.0이 입력 오디오를 세션 내내 무제한 리스트에 캐시하고(`flows/llm_flows/audio_cache_manager.py`의 `input_realtime_cache`), `send_content`로 넣는 텍스트도 `append_event`로 세션 이벤트 목록에 계속 쌓임(`base_llm_flow.py`의 live 요청 처리). 후자는 발화마다 약 48자로 오디오·응답 이벤트에 비해 미미하지만 상한이 없다는 성질은 같음. SDK 업그레이드 추적 또는 live 연결 주기적 갱신 정책으로 세션 메모리 상한 확보
 - [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain)
+- [ ] T-027 가명화 HMAC 키의 최소 길이 상향 제안 — 지금 하한은 5자이며 실수로 비워 둔 값만 막습니다. 5자 키는 원본↔가명 쌍이 하나만 알려져도 전수 대입으로 복구되고, 키가 복구되면 그 키로 만든 Langfuse의 모든 가명이 함께 되짚힙니다(요리 세션·사용자 식별자). 실사용자 데이터가 들어가기 전에 32자 이상으로 올리거나, 로컬·테스트와 배포 환경을 나눠 배포에만 강한 하한을 두는 안을 검토(선례: 진단 로그의 환경별 분기). 사용자 결정으로 지금은 빈 값 차단만 적용 (2026-07-29)
 
 ## Done
+
+- [x] T-011 구조화 로깅 인프라 — core/logging.py(JSON·redaction·안전한 예외 요약·연결 문맥), 종료 진단 문구 16곳, 서드파티 본문 차단, 코덱스 3라운드 전건 반영, 236 tests — 2026-07-27
 
 - [x] T-023 iOS mock 레시피와 하네스 fixture 대조 — 클라이언트 팀 실기기 테스트 통과로 대조가 결과로 확인됨 — 2026-07-27
 
