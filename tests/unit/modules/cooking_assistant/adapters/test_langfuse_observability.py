@@ -246,25 +246,55 @@ def test_interrupted_response_keeps_the_outcome_but_drops_its_text() -> None:
     assert attribute(generation, _INPUT) == "계속 말해줘"
 
 
-def test_token_usage_is_summed_as_increments_and_raw_snapshots_are_kept() -> None:
-    """사용량은 증분으로 더하고, 원본 스냅샷은 대조용으로 따로 남깁니다."""
-    telemetry, client, exporter = create_telemetry("usage-sum")
+def test_only_the_increase_since_the_last_reading_is_charged() -> None:
+    """Provider 값은 이번 턴이 쓴 양이 아니라 세션 문맥의 크기입니다.
+
+    수도 계량기와 같아서, 새로 쓴 양은 숫자가 아니라 직전 검침과의 차이입니다.
+    그대로 더하면 같은 대화 이력을 턴마다 다시 세게 됩니다(실측 2.76배).
+    """
+    telemetry, client, exporter = create_telemetry("usage-meter")
     open_connection(telemetry)
     telemetry.begin_utterance(step_index=0, turn_number=1)
     telemetry.begin_interaction(interaction_id=uuid4())
     telemetry.record_token_usage(usage(prompt=10, response=4))
-    telemetry.record_token_usage(usage(prompt=2, response=6))
+    telemetry.record_token_usage(usage(prompt=30, response=6))
     telemetry.end_interaction(outcome="completed")
     telemetry.end_connection(outcome="completed")
     client.flush()
 
     generation = generations(exporter)[0]
-    # 모달리티 분해가 없는 스냅샷이라 전부 미분류로 갑니다.
-    assert attribute(generation, _USAGE) == '{"input_other": 12, "output_other": 10}'
-    # 증분이라는 가정이 맞는지는 이 원본 값으로만 확인할 수 있습니다.
+    # 입력은 계량기라 10 + (30-10) = 30.
+    # 출력은 턴별 값이라 그대로 4 + 6 = 10 (여기에 계량기를 대면 값이 깎입니다).
+    assert json.loads(attribute(generation, _USAGE)) == {"input_other": 30, "output_other": 10}
+    # 원본 계량기 값은 대조 근거라 해석하지 않고 그대로 남깁니다.
     snapshots = attribute(generation, "langfuse.observation.metadata.usage_snapshots")
     assert '"prompt": 10' in snapshots
-    assert '"prompt": 2' in snapshots
+    assert '"prompt": 30' in snapshots
+
+
+def test_a_shrinking_meter_charges_nothing_and_lowers_the_baseline() -> None:
+    """컨텍스트 압축이 걸리면 계량기가 뒤로 갑니다.
+
+    음수를 기록하면 총량이 어긋나므로 0으로 두되, 기준선은 새 값으로 낮춰야
+    다음 차이가 그 지점부터 계산됩니다.
+    """
+    telemetry, client, exporter = create_telemetry("usage-compression")
+    open_connection(telemetry)
+    telemetry.begin_utterance(step_index=0, turn_number=1)
+    telemetry.begin_interaction(interaction_id=uuid4())
+    telemetry.record_token_usage(usage(prompt=100, prompt_by_modality={"TEXT": 100}))
+    # 총량이 줄면서 분해도 사라집니다. 항목별로 재면 미분류가 0에서 새로 40
+    # 오른 것처럼 보여 이중으로 잡힙니다 — 원본 수치로 재야 0이 됩니다.
+    telemetry.record_token_usage(usage(prompt=40))
+    telemetry.record_token_usage(usage(prompt=60))
+    telemetry.end_interaction(outcome="completed")
+    telemetry.end_connection(outcome="completed")
+    client.flush()
+
+    generation = generations(exporter)[0]
+    # 100 + 0(압축) + (60-40) = 120. 기준선을 낮추지 않으면 마지막이 0이 되고,
+    # 항목별로 쟀다면 압축 뒤 미분류가 40 더 붙어 160이 됐을 것입니다.
+    assert json.loads(attribute(generation, _USAGE)) == {"input_text": 100, "input_other": 20}
 
 
 def test_negative_usage_values_are_ignored() -> None:
@@ -278,12 +308,13 @@ def test_negative_usage_values_are_ignored() -> None:
     telemetry.begin_utterance(step_index=0, turn_number=1)
     telemetry.begin_interaction(interaction_id=uuid4())
     telemetry.record_token_usage(usage(prompt=5, response=1))
-    telemetry.record_token_usage(usage(prompt=-100, response=1))
+    telemetry.record_token_usage(usage(prompt=-100, response=3))
     telemetry.end_interaction(outcome="completed")
     telemetry.end_connection(outcome="completed")
     client.flush()
 
-    assert attribute(generations(exporter)[0], _USAGE) == '{"input_other": 5, "output_other": 2}'
+    # prompt는 음수라 항목 자체가 없고, 출력은 계량하지 않으므로 1 + 3 = 4입니다.
+    assert attribute(generations(exporter)[0], _USAGE) == '{"input_other": 5, "output_other": 4}'
 
 
 def test_usage_snapshot_count_is_capped_without_losing_the_total() -> None:
@@ -292,14 +323,16 @@ def test_usage_snapshot_count_is_capped_without_losing_the_total() -> None:
     open_connection(telemetry)
     telemetry.begin_utterance(step_index=0, turn_number=1)
     telemetry.begin_interaction(interaction_id=uuid4())
-    for _ in range(5):
-        telemetry.record_token_usage(usage(prompt=1, response=1))
+    for reading in range(1, 6):
+        telemetry.record_token_usage(usage(prompt=reading, response=reading))
     telemetry.end_interaction(outcome="completed")
     telemetry.end_connection(outcome="completed")
     client.flush()
 
     generation = generations(exporter)[0]
-    assert attribute(generation, _USAGE) == '{"input_other": 5, "output_other": 5}'
+    # 입력 계량기는 1→5로 올라 5, 출력은 턴별이라 1+2+3+4+5 = 15입니다.
+    # (스냅샷 보관은 2개까지지만 합계는 잘리지 않습니다.)
+    assert attribute(generation, _USAGE) == '{"input_other": 5, "output_other": 15}'
     assert attribute(generation, "langfuse.observation.metadata.usage_snapshots_truncated") is True
 
 
@@ -1024,34 +1057,39 @@ def test_usage_is_split_into_disjoint_leaves() -> None:
 
 
 def test_sparse_and_invalid_usage_counters_are_dropped_not_guessed() -> None:
-    """분해가 없으면 미분류로, 총량이 없으면 분해 그대로, 0·음수는 제외."""
-    telemetry, client, exporter = create_telemetry("usage-sparse")
-    open_connection(telemetry)
+    """분해가 없으면 미분류로, 총량이 없으면 분해 그대로, 0·음수는 제외.
 
+    두 경우를 각각 다른 연결로 둡니다. 계량기는 연결 단위라, 한 연결에 이어
+    붙이면 앞 사례의 검침값이 뒤 사례의 기준선이 되어 서로 간섭합니다.
+    """
     # 총량만 있고 분해가 없는 경우
-    telemetry.begin_utterance(step_index=0, turn_number=1)
-    first = uuid4()
-    telemetry.begin_interaction(interaction_id=first)
-    telemetry.record_token_usage(usage(prompt=100, response=0, thoughts=0))
-    telemetry.end_interaction(outcome="completed")
+    first, first_client, first_exporter = create_telemetry("usage-sparse-no-details")
+    open_connection(first)
+    first.begin_utterance(step_index=0, turn_number=1)
+    first.begin_interaction(interaction_id=uuid4())
+    first.record_token_usage(usage(prompt=100, response=0, thoughts=0))
+    first.end_interaction(outcome="completed")
+    first.end_connection(outcome="completed")
+    first_client.flush()
 
     # 총량이 없고 분해만 있는 경우
-    telemetry.begin_utterance(step_index=1, turn_number=2)
-    telemetry.begin_interaction(interaction_id=uuid4())
-    telemetry.record_token_usage(
+    second, second_client, second_exporter = create_telemetry("usage-sparse-no-parent")
+    open_connection(second)
+    second.begin_utterance(step_index=1, turn_number=1)
+    second.begin_interaction(interaction_id=uuid4())
+    second.record_token_usage(
         usage(
             prompt_by_modality={"TEXT": 30, "AUDIO": -5, "HOLOGRAM": 12},
             response_by_modality={"TEXT": 7},
         )
     )
-    telemetry.end_interaction(outcome="completed")
-    telemetry.end_connection(outcome="completed")
-    client.flush()
+    second.end_interaction(outcome="completed")
+    second.end_connection(outcome="completed")
+    second_client.flush()
 
-    without_details, without_parent = generations(exporter)
-    assert json.loads(attribute(without_details, _USAGE)) == {"input_other": 100}
+    assert json.loads(attribute(generations(first_exporter)[0], _USAGE)) == {"input_other": 100}
     # 음수 모달리티는 없는 것으로 보고, 0짜리 항목은 만들지 않습니다.
-    assert json.loads(attribute(without_parent, _USAGE)) == {
+    assert json.loads(attribute(generations(second_exporter)[0], _USAGE)) == {
         "input_text": 30,
         # 총량이 없어도 모르는 모달리티는 미분류로 살아남습니다.
         "input_other": 12,
@@ -1072,7 +1110,7 @@ def test_modality_parts_over_the_reported_total_fall_back_to_the_total() -> None
     telemetry.begin_interaction(interaction_id=uuid4())
     telemetry.record_token_usage(usage(prompt=100, prompt_by_modality={"TEXT": 90, "HOLOGRAM": 20}))
     # 뒤이어 정상 스냅샷이 와도 한 번 생긴 표식은 지워지면 안 됩니다.
-    telemetry.record_token_usage(usage(prompt=10, prompt_by_modality={"TEXT": 10}))
+    telemetry.record_token_usage(usage(prompt=110, prompt_by_modality={"TEXT": 100}))
     telemetry.end_interaction(outcome="completed")
     telemetry.end_connection(outcome="completed")
     client.flush()
@@ -1093,7 +1131,8 @@ def test_snapshots_with_and_without_a_breakdown_never_collide() -> None:
     telemetry.begin_utterance(step_index=0, turn_number=1)
     telemetry.begin_interaction(interaction_id=uuid4())
     telemetry.record_token_usage(usage(prompt=100, prompt_by_modality={"TEXT": 100}))
-    telemetry.record_token_usage(usage(prompt=50))
+    # 계량기가 150으로 올랐고 이번엔 분해가 없습니다 → 늘어난 50이 미분류로.
+    telemetry.record_token_usage(usage(prompt=150))
     telemetry.end_interaction(outcome="completed")
     telemetry.end_connection(outcome="completed")
     client.flush()
@@ -1132,3 +1171,25 @@ def test_unattributed_usage_uses_the_same_leaf_shape() -> None:
         is True
     )
     assert attribute(connection, "langfuse.observation.metadata.usage_schema_version") == 2
+
+
+def test_output_is_not_metered_across_turns() -> None:
+    """출력은 그 턴이 새로 만든 말이라 누적되지 않습니다.
+
+    실측에서 응답 토큰이 75 → 50으로 내려갑니다. 입력과 같은 계량기를 대면
+    내려간 턴이 0으로 잡혀 합계가 376에서 151로 깎입니다.
+    """
+    telemetry, client, exporter = create_telemetry("output-not-metered")
+    open_connection(telemetry)
+    for turn, (prompt, response) in enumerate(((1000, 75), (1200, 50), (1400, 62)), start=1):
+        telemetry.begin_utterance(step_index=0, turn_number=turn)
+        telemetry.begin_interaction(interaction_id=uuid4())
+        telemetry.record_token_usage(usage(prompt=prompt, response=response))
+        telemetry.end_interaction(outcome="completed")
+    telemetry.end_connection(outcome="completed")
+    client.flush()
+
+    recorded = [json.loads(attribute(g, _USAGE)) for g in generations(exporter)]
+    # 입력은 계량기: 1000, 200, 200. 출력은 턴별 그대로: 75, 50, 62.
+    assert [r["input_other"] for r in recorded] == [1000, 200, 200]
+    assert [r["output_other"] for r in recorded] == [75, 50, 62]

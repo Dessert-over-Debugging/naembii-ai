@@ -393,10 +393,11 @@ class CookingAssistantTelemetry(Protocol):
         ...
 
     def record_token_usage(self, usage: AgentTokenUsage) -> None:
-        """열려 있는 응답 턴에 사용량을 더합니다.
+        """열려 있는 응답 턴에 사용량을 기록합니다.
 
-        Provider가 보내는 값을 증분으로 간주하고 더합니다. 누적치로 밝혀지면
-        구현만 바꾸면 되도록, 해석은 전부 구현 안에 둡니다.
+        Provider가 보내는 값은 이번 턴이 쓴 양이 아니라 지금 세션에 들어 있는
+        문맥의 크기입니다(실측). 그대로 더하면 같은 대화 이력을 턴마다 다시
+        세게 되므로, 해석은 전부 구현 안에 둡니다.
         """
         ...
 

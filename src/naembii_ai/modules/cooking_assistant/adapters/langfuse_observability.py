@@ -270,6 +270,10 @@ class LangfuseCookingAssistantTelemetry:
         self._connection_snapshots: list[Mapping[str, Any]] = []
         self._connection_snapshots_truncated = False
         self._connection_usage_discrepancy = False
+        # 입력 쪽 직전 검침값입니다. Provider 값이 세션에 쌓인 문맥의 크기라서,
+        # 이번 턴이 새로 쓴 양을 알려면 직전과 비교해야 합니다. 연결 하나가 곧
+        # 하나의 세션 문맥이므로 발화가 아니라 여기에 둡니다.
+        self._metered_input: dict[str, int] = {}
         self._interaction_count = 0
         self._interrupted_count = 0
 
@@ -370,10 +374,22 @@ class LangfuseCookingAssistantTelemetry:
 
     @_never_fails
     def record_token_usage(self, usage: AgentTokenUsage) -> None:
-        """사용량을 증분으로 간주해 열려 있는 응답에 더합니다."""
+        """입력은 계량기로, 출력은 턴별 값으로 읽어 열려 있는 응답에 답니다.
+
+        두 쪽의 성질이 다릅니다(실측). **입력**은 대화 이력이 세션에 쌓여 있는
+        크기라 매 턴 다시 보고되므로, 그대로 더하면 같은 이력을 턴마다 다시
+        세게 됩니다(2.76배). 수도 계량기처럼 직전 검침과의 차이만 씁니다.
+        **출력**은 그 턴이 새로 만든 말이라 누적되지 않습니다 — 관측값이
+        75 → 50으로 내려가는 것이 그 증거이고, 여기에 계량기를 대면
+        376을 151로 깎습니다.
+
+        계량은 항목별이 아니라 Provider가 준 원본 수치에 겁니다. 항목별로 재면
+        분해가 있다 없다 하는 사이에 같은 토큰이 다른 항목에서 새로 오른 것처럼
+        보여 이중으로 잡힙니다.
+        """
         interaction = self._interaction
         target = interaction.usage if interaction is not None else self._connection_usage
-        leaves, discrepancy = _usage_leaves(usage)
+        leaves, discrepancy = _usage_leaves(self._meter_input(usage))
         for key, value in leaves.items():
             target[key] = target.get(key, 0) + value
         # 분해가 총량을 넘긴 적이 있으면 그 사실을 붙잡아 둡니다. 원본
@@ -530,6 +546,39 @@ class LangfuseCookingAssistantTelemetry:
         if self._connection_usage_discrepancy:
             metadata["unattributed_usage_modality_discrepancy"] = True
         return metadata or None
+
+    def _meter_input(self, usage: AgentTokenUsage) -> AgentTokenUsage:
+        """입력 쪽 수치만 직전 검침과의 차이로 바꿔 돌려줍니다.
+
+        컨텍스트 압축이 걸리면 계량기가 뒤로 갑니다. 음수를 기록하면 총량이
+        어긋나므로 0으로 두되, 기준선은 새 값으로 낮춰 다음 차이가 그 지점부터
+        계산되게 합니다.
+        """
+
+        def spent(key: str, value: int | None) -> int | None:
+            if value is None or value < 0:
+                return value
+            previous = self._metered_input.get(key, 0)
+            self._metered_input[key] = value
+            return max(0, value - previous)
+
+        return AgentTokenUsage(
+            prompt_tokens=spent("prompt", usage.prompt_tokens),
+            # 도구 스키마도 프롬프트에 실려 함께 누적됩니다.
+            tool_use_prompt_tokens=spent("tool", usage.tool_use_prompt_tokens),
+            prompt_tokens_by_modality={
+                label: measured
+                for label, count in usage.prompt_tokens_by_modality.items()
+                if (measured := spent(f"prompt:{label}", count)) is not None
+            },
+            # 출력은 턴별 값이라 그대로 둡니다.
+            response_tokens=usage.response_tokens,
+            thoughts_tokens=usage.thoughts_tokens,
+            response_tokens_by_modality=usage.response_tokens_by_modality,
+            # 캐시는 비용 항목을 만들지 않지만 원본 스냅샷에는 그대로 남습니다.
+            cached_tokens=usage.cached_tokens,
+            total_tokens=usage.total_tokens,
+        )
 
     def _close_interaction(self, *, outcome: InteractionOutcome) -> None:
         """열린 generation이 있으면 결과를 적고 닫습니다."""
