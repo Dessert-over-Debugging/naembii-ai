@@ -26,7 +26,9 @@ specific to this service:
 
 ## Prerequisites
 
-- `docker` (with buildx), `aws` CLI v2, `git`, `python3`.
+- `docker` (with buildx), `aws` CLI v2, `git`, `python3`, and `uv`
+  (`deploy/build-image` runs under `uv run`, so a host without it fails before
+  the script's own checks can report anything useful).
 - AWS credentials with permission to use ECR, ECS, ELBv2, IAM, Secrets Manager,
   CloudWatch Logs, CloudWatch alarms (`cloudwatch:PutMetricAlarm`), and SNS
   (topic creation and subscription).
@@ -44,7 +46,6 @@ Set the shell variables the commands below reuse:
 export AWS_REGION=ap-northeast-2
 export AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 export PROJECT=naembii-ai-internal-test
-export ECR_URI="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${PROJECT}"
 export AGENT_MODEL=gemini-3.1-flash-live-preview
 export TESTER_CIDR=203.0.113.10/32   # replace with the testers' egress IP
 ```
@@ -382,29 +383,48 @@ only accepts traffic from the load balancer.
 Run this on the first deploy (from step 8 above) and on every later one.
 
 ```bash
+# Builds the internal-test stage, runs the repository checks, and pushes to ECR
+# under the commit SHA. Run it from the repository root.
+./deploy/build-image internal-test --push
+
 export IMAGE_TAG="$(git rev-parse --short HEAD)"
+```
 
-aws ecr get-login-password --region "$AWS_REGION" \
-  | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+`deploy/build-image` owns the build because three of its details are easy to get
+wrong by hand and fail in ways that do not name their cause:
 
-# Run from the repository root: the Dockerfile lives under deploy/, but the
-# build context is the root (that is where COPY paths and .dockerignore apply).
-# The task definition asks for ARM64; build for it explicitly rather than
-# relying on the build host. --provenance=false keeps the push a plain image
-# manifest instead of an index, which ECS resolves without surprises.
-docker buildx build \
-  --file deploy/Dockerfile \
-  --platform linux/arm64 \
-  --provenance=false \
-  --tag "${ECR_URI}:${IMAGE_TAG}" \
-  --push .
+- **`--target internal-test` is not optional.** `deploy/Dockerfile` builds two
+  images, and the one without `--target` is `production` — which has no harness,
+  so the task would start and then fail every handshake at JWKS resolution. The
+  script always passes the target.
+- **The platform comes from `deploy/ecs/task-definition.json`**, not from the
+  build host. An architecture mismatch fails at container start with an exec
+  format error.
+- **The tag is the commit SHA and the worktree must be clean.** ECR tags are
+  immutable, so a tag that does not describe the pushed bits cannot be corrected
+  later — only abandoned.
 
+Then register a task definition revision against that tag:
+
+```bash
 # Render the committed template. Missing variables fail here rather than
 # producing a task definition with a literal "${...}" in it.
 python3 -c 'import os,string,sys; sys.stdout.write(string.Template(sys.stdin.read()).substitute(os.environ))' \
   < deploy/ecs/task-definition.json > /tmp/task-definition.rendered.json
 
 aws ecs register-task-definition --cli-input-json file:///tmp/task-definition.rendered.json
+```
+
+Registering and rolling out stay manual and separate from the build. A rollout
+ends every live session and wakes a service that is deliberately scaled to zero
+between tests, so its timing follows the testers' schedule rather than a commit.
+
+To check that an image builds without touching AWS at all — no credentials, no
+push, no immutable tag consumed:
+
+```bash
+./deploy/build-image internal-test          # or: production
+./deploy/build-image production --allow-dirty   # uncommitted work, local only
 ```
 
 On the first deploy, stop here and go back to step 8 to create the service.
