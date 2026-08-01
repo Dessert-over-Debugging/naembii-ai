@@ -159,11 +159,7 @@ def create_settings(
     """외부 연결이 필요 없는 완전한 테스트 설정을 만듭니다."""
     return Settings(
         environment=AppEnvironment.TEST,
-        auth=AuthSettings(
-            issuer="https://auth.example.test",
-            audience="naembii-ai",
-            jwks_url="https://auth.example.test/.well-known/jwks.json",
-        ),
+        auth=AuthSettings(jwt_secret="unused-test-value-0123456789abcdef"),
         backend=BackendSettings(
             base_url="https://backend.example.test",
             service_credential="unused-test-value",

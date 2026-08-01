@@ -4,8 +4,9 @@
 `adk web`처럼 브라우저에서 요리비서 서버와 음성 왕복을 눈으로 확인하는
 수동 테스트 도구입니다. 실제 백엔드·인증 서버 없이 로컬에서 다음을 대신합니다.
 
-- JWKS 발급(/jwks.json)과 RS256 access token 발행 — 키는 프로세스 시작 시
-  메모리에서 생성하며 어디에도 저장하지 않습니다.
+- Backend와 같은 모양(HS256 서명, sub·role·iat·exp claim)의 access token 발행 —
+  서명 비밀은 HARNESS_JWT_SECRET으로 주입하며 AI 서버의 auth.jwt_secret과
+  같아야 검증을 통과합니다.
 - 레시피·홈 목업 API(/mock/v1/*) — DB가 아직 없으므로 mock_recipes.json을
   앱 백엔드가 내려주는 데이터처럼 제공합니다. 실제 백엔드 계약이 아니라
   클라이언트 개발용 로컬 픽스처이며, 경로와 필드는 합의 후 교체합니다.
@@ -21,7 +22,6 @@ pytest 대상이 아니며(파일명이 test_*가 아님) 자동 테스트에서
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import os
 import secrets
@@ -34,8 +34,6 @@ from uuid import UUID, uuid5
 import jwt
 import uvicorn
 import websockets
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Header, HTTPException, Response, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -46,15 +44,22 @@ HARNESS_PORT = int(os.environ.get("HARNESS_PORT", "8800"))
 # 붙어야 할 때만 0.0.0.0으로 바꿉니다(로컬 개발 네트워크 한정).
 HARNESS_HOST = os.environ.get("HARNESS_HOST", "127.0.0.1")
 AI_SERVER_WS_URL = os.environ.get("HARNESS_AI_SERVER_WS_URL", "ws://127.0.0.1:8000/v1/ai/realtime")
-ISSUER = os.environ.get("HARNESS_ISSUER", "http://127.0.0.1:8800")
-AUDIENCE = os.environ.get("HARNESS_AUDIENCE", "naembii-ai")
 TOKEN_TTL_SECONDS = int(os.environ.get("HARNESS_TOKEN_TTL_SECONDS", "3600"))
+# Backend의 사용자용 JWT_SECRET을 대신하는 HS256 서명 비밀입니다. AI 서버의
+# auth.jwt_secret과 같은 값이어야 하며, 기본값은 로컬 개발 전용입니다.
+# 배포는 Secrets Manager로 두 컨테이너에 같은 값을 주입합니다 — 주입을 잊으면
+# AI 서버가 이 기본값을 신뢰하지 않으므로 인증이 눈에 보이게 실패합니다.
+HARNESS_JWT_SECRET = os.environ.get("HARNESS_JWT_SECRET", "local-harness-jwt-secret-for-dev-only")
+if len(HARNESS_JWT_SECRET) < 32:
+    # AI 서버·Backend(jjwt)와 같은 하한입니다. 짧은 비밀로도 서명은 그럴듯하게
+    # 되므로, 잘못 주입된 약한 키가 조용히 굴러가지 않게 기동을 막습니다.
+    raise RuntimeError("HARNESS_JWT_SECRET은 32자 이상이어야 합니다")
 # 토큰 발급 API를 여는 공유 키입니다. 배포 환경이 주입하며, 비어 있으면 그
 # 엔드포인트를 아예 닫습니다(로컬은 /proxy를 쓰므로 키가 필요 없습니다).
 TEST_ACCESS_KEY = os.environ.get("HARNESS_TEST_ACCESS_KEY", "")
 # 1분 동안 발급할 수 있는 토큰 수입니다. 서명은 이벤트 루프에서 동기로 돌고
 # 발급된 토큰은 유료 모델 세션을 열 수 있으므로, 폭주하는 클라이언트 하나가
-# JWKS·bootstrap 처리를 굶기거나 비용을 밀어올리지 못하게 막습니다.
+# 목업·bootstrap 처리를 굶기거나 비용을 밀어올리지 못하게 막습니다.
 TOKEN_RATE_LIMIT_PER_MINUTE = int(os.environ.get("HARNESS_TOKEN_RATE_LIMIT_PER_MINUTE", "30"))
 if not 1 <= TOKEN_RATE_LIMIT_PER_MINUTE <= 600:
     # 0 이하면 아무도 토큰을 못 받고, 지나치게 크면 상한이 없는 것과 같습니다.
@@ -71,29 +76,6 @@ COOKING_SESSION_ID = "01926abc-1234-7890-abcd-123456789001"
 _MOCK_DATA_PATH = Path(__file__).parent / "mock_recipes.json"
 # 같은 레시피가 재시작 후에도 같은 요리 세션 ID를 갖도록 고정한 이름공간입니다.
 _SESSION_ID_NAMESPACE = UUID("6f1b1f5c-9b7a-4a52-9a2f-0f9a2c7c51d0")
-
-# 시작 시 메모리에서만 생성하는 서명 키입니다. 절대 파일로 저장하지 않습니다.
-_PRIVATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-
-
-def _key_id_for(private_key: rsa.RSAPrivateKey) -> str:
-    """공개 키 지문에서 kid를 만듭니다 — 키가 바뀌면 kid도 반드시 바뀝니다.
-
-    고정 kid를 쓰면 하네스를 재시작했을 때 조용히 깨집니다. AI 서버는 kid별
-    공개 키를 만료 없는 캐시에 들고 있어서, 같은 kid로 다른 키가 오면 새 토큰을
-    계속 옛 키로 검증하려다 실패합니다. kid가 달라지면 캐시에 없는 값이라
-    JWKS를 다시 가져오므로 재시작만으로 스스로 복구됩니다.
-    """
-    public_der = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.DER,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    # 지문 전체를 씁니다. 앞부분만 자르면 서로 다른 키가 같은 kid를 가질 확률이
-    # 생기고, 그게 바로 이 함수가 없애려는 실패(같은 kid·다른 키)입니다.
-    return f"harness-{hashlib.sha256(public_der).hexdigest()}"
-
-
-KEY_ID = _key_id_for(_PRIVATE_KEY)
 
 
 def _validate_catalog(catalog: dict[str, Any]) -> None:
@@ -212,9 +194,17 @@ def _reserve_issue_slot() -> bool:
     return True
 
 
-def _principal_for(installation_id: str) -> str:
-    """설치 식별자를 토큰에 그대로 담지 않고 안정적인 가명으로 바꿉니다.
+# Backend가 사용자 UUID를 sub로 발급하듯, 설치 식별자를 UUID 가명으로 바꿀 때
+# 쓰는 고정 이름공간입니다. 재시작해도 같은 기기는 같은 UUID를 받습니다.
+_PRINCIPAL_NAMESPACE = UUID("a7c8f0d2-4b1e-4b7a-9c3d-2f6e8a1b5c94")
+# 브라우저 프록시 연결이 공유하는 로컬 전용 사용자 UUID입니다.
+_PROXY_USER_ID = str(uuid5(_PRINCIPAL_NAMESPACE, "local-harness-proxy-user"))
 
+
+def _principal_for(installation_id: str) -> str:
+    """설치 식별자를 토큰에 그대로 담지 않고 안정적인 UUID 가명으로 바꿉니다.
+
+    AI 서버가 sub를 사용자 UUID로 검증하므로 가명도 UUID 형태여야 합니다.
     같은 기기는 재요청해도 같은 값이 나옵니다. AI 서버가 사용자별 동시 연결 수를
     이 값으로 세므로, 요청마다 새 값을 주면 그 셈이 의미를 잃습니다.
 
@@ -223,25 +213,21 @@ def _principal_for(installation_id: str) -> str:
     전체 연결 수(max_connections)이고, 사용자별 제한은 테스터끼리의 협조 장치일
     뿐입니다. 실제 인증 서버가 생기면 이 함수는 통째로 사라집니다.
     """
-    digest = hashlib.sha256(installation_id.encode("utf-8")).hexdigest()[:16]
-    return f"internal-test:{digest}"
+    return str(uuid5(_PRINCIPAL_NAMESPACE, installation_id))
 
 
 def _mint_access_token(user_id: str) -> str:
-    """AI 서버의 검증 규칙(iss·aud·sub·exp·token_type)을 통과하는 토큰을 만듭니다."""
+    """Backend access token과 같은 모양(sub·role·iat·exp, HS256)의 토큰을 만듭니다."""
     now = int(time.time())
     return jwt.encode(
         {
-            "iss": ISSUER,
-            "aud": AUDIENCE,
             "sub": user_id,
-            "exp": now + TOKEN_TTL_SECONDS,
+            "role": "MEMBER",
             "iat": now,
-            "token_type": "access",
+            "exp": now + TOKEN_TTL_SECONDS,
         },
-        _PRIVATE_KEY,
-        algorithm="RS256",
-        headers={"kid": KEY_ID},
+        HARNESS_JWT_SECRET,
+        algorithm="HS256",
     )
 
 
@@ -294,20 +280,8 @@ async def issue_access_token(
 
 @app.get("/healthz")
 async def healthz() -> JSONResponse:
-    """하네스가 요청을 받을 수 있는지만 알립니다.
-
-    로드밸런서와 컨테이너 상태 확인이 서명 키 배포 경로(/jwks.json)를 대신
-    두드리지 않도록 따로 둡니다.
-    """
+    """하네스가 요청을 받을 수 있는지만 알립니다."""
     return JSONResponse({"status": "ok"})
-
-
-@app.get("/jwks.json")
-async def jwks() -> JSONResponse:
-    """AI 서버의 JwksSigningKeyResolver가 조회하는 공개 키 목록입니다."""
-    public_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(_PRIVATE_KEY.public_key()))
-    public_jwk.update({"kid": KEY_ID, "alg": "RS256", "use": "sig"})
-    return JSONResponse({"keys": [public_jwk]})
 
 
 @app.get("/mock/v1/catalog")
@@ -406,7 +380,7 @@ async def proxy(browser_ws: WebSocket) -> None:
     Authorization 헤더를 붙여 대신 연결합니다.
     """
     await browser_ws.accept()
-    token = _mint_access_token(user_id="local-harness-user")
+    token = _mint_access_token(user_id=_PROXY_USER_ID)
     # AI 서버가 알려준 종료 코드를 그대로 내려보내야 클라이언트가 원인을 구분할 수 있습니다.
     upstream_close_code = 1000
     try:

@@ -56,7 +56,6 @@ _SENSITIVE_KEY_EXCEPTIONS: frozenset[str] = frozenset(
         "transcript_truncated",
         "audio_chunk_count",
         "audio_bytes",
-        "token_type_claim",
     }
 )
 

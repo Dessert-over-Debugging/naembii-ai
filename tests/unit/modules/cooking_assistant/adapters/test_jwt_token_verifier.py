@@ -1,151 +1,61 @@
-"""JWT Access Token 검증 어댑터의 인증 경계를 확인합니다."""
+"""JWT Access Token 검증 어댑터의 인증 경계를 확인합니다.
 
-import base64
-import hashlib
-import hmac
-import json
-import threading
+토큰 모양은 Backend 계약을 따릅니다: HS256 공유 비밀 서명,
+claim은 sub(사용자 UUID)·role·iat·exp이며 iss·aud·token_type은 없습니다.
+"""
+
+import time
 from datetime import UTC, datetime
 
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric.rsa import (
-    RSAPrivateKey,
-    RSAPublicKey,
-    generate_private_key,
-)
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-from jwt import PyJWK
+from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
 
 from naembii_ai.config import AuthSettings
 from naembii_ai.modules.cooking_assistant.adapters.jwt_token_verifier import (
     JwtAccessTokenVerifier,
-    VerificationKey,
 )
 from naembii_ai.modules.cooking_assistant.application.ports import (
     TokenVerificationError,
 )
 from naembii_ai.modules.cooking_assistant.domain.session_context import VerifiedPrincipal
 
-ISSUER = "https://auth.example.test"
-AUDIENCE = "naembii-ai"
-SUBJECT = "test-subject"
+# Backend와 공유하는 사용자용 서명 비밀을 대신하는 테스트 값입니다.
+# 32바이트 미만이면 PyJWT가 RFC 7518 권고 위반 경고를 내므로 그 이상으로 둡니다.
+USER_JWT_SECRET = "test-user-jwt-secret-0123456789abcdef"
+# Backend가 관리자 토큰에만 쓰는 별도 키를 대신하는 테스트 값입니다.
+ADMIN_JWT_SECRET = "test-admin-jwt-secret-0123456789abcdef"
+SUBJECT = "3f2c8a54-9d1e-4c6b-8a52-7b1f9e2d4c60"
+ISSUED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 VALID_EXPIRATION = datetime(2100, 1, 1, tzinfo=UTC)
 EXPIRED_AT = datetime(2000, 1, 1, tzinfo=UTC)
 
 
-class StubSigningKeyResolver:
-    """테스트가 지정한 공개 키만 반환합니다."""
-
-    def __init__(self, verification_key: VerificationKey) -> None:
-        self._verification_key = verification_key
-
-    def resolve(self, token: str) -> VerificationKey:
-        del token
-        return self._verification_key
-
-
-class FailingSigningKeyResolver:
-    """키 조회 실패를 재현합니다."""
-
-    def resolve(self, token: str) -> PyJWK:
-        del token
-        raise LookupError("signing key unavailable")
-
-
-class ThreadRecordingSigningKeyResolver(StubSigningKeyResolver):
-    """키 조회가 실행된 스레드를 기록합니다."""
-
-    def __init__(self, verification_key: VerificationKey) -> None:
-        super().__init__(verification_key)
-        self.thread_id: int | None = None
-
-    def resolve(self, token: str) -> VerificationKey:
-        self.thread_id = threading.get_ident()
-        return super().resolve(token)
-
-
-@pytest.fixture
-def rsa_key_pair() -> tuple[RSAPrivateKey, RSAPublicKey]:
-    private_key = generate_private_key(public_exponent=65537, key_size=2048)
-    return private_key, private_key.public_key()
-
-
-def create_auth_settings() -> AuthSettings:
-    """운영 인증 계약과 같은 테스트 설정을 만듭니다."""
-    return AuthSettings(
-        issuer=ISSUER,
-        audience=AUDIENCE,
-        jwks_url="https://auth.example.test/.well-known/jwks.json",
-    )
+def create_verifier() -> JwtAccessTokenVerifier:
+    """운영 인증 계약과 같은 설정으로 검증기를 만듭니다."""
+    return JwtAccessTokenVerifier(AuthSettings(jwt_secret=USER_JWT_SECRET))
 
 
 def create_claims() -> dict[str, object]:
-    """유효한 토큰에 필요한 최소 claim을 만듭니다."""
+    """Backend가 발급하는 access token과 같은 claim 집합을 만듭니다."""
     return {
-        "exp": VALID_EXPIRATION,
-        "iss": ISSUER,
-        "aud": AUDIENCE,
         "sub": SUBJECT,
-        "token_type": "access",
+        "role": "MEMBER",
+        "iat": ISSUED_AT,
+        "exp": VALID_EXPIRATION,
     }
 
 
-def encode_rs256_token(
-    private_key: RSAPrivateKey,
+def encode_hs256_token(
     claims: dict[str, object],
+    secret: str = USER_JWT_SECRET,
 ) -> str:
-    """고정된 테스트 키 식별자로 RS256 토큰을 만듭니다."""
-    return jwt.encode(
-        claims,
-        private_key,
-        algorithm="RS256",
-        headers={"kid": "test-key"},
-    )
+    """Backend와 같은 방식(HS256, kid 없음)으로 토큰을 만듭니다.
 
-
-def encode_hs256_token_with_public_key_pem(
-    public_key: RSAPublicKey,
-    claims: dict[str, object],
-) -> str:
-    """공개 키를 HMAC 비밀값으로 오용한 혼동 공격 토큰을 만듭니다."""
-    public_key_pem = public_key.public_bytes(
-        encoding=Encoding.PEM,
-        format=PublicFormat.SubjectPublicKeyInfo,
-    )
-    header = {"alg": "HS256", "kid": "test-key", "typ": "JWT"}
-    encoded_header = _base64url_encode(
-        json.dumps(header, separators=(",", ":"), sort_keys=True).encode()
-    )
-    encoded_claims = _base64url_encode(
-        json.dumps(
-            claims,
-            default=_encode_datetime,
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode()
-    )
-    signing_input = b".".join((encoded_header, encoded_claims))
-    signature = hmac.new(public_key_pem, signing_input, hashlib.sha256).digest()
-    return b".".join((encoded_header, encoded_claims, _base64url_encode(signature))).decode()
-
-
-def _encode_datetime(value: object) -> int:
-    if isinstance(value, datetime):
-        return int(value.timestamp())
-    raise TypeError("unsupported claim value")
-
-
-def _base64url_encode(value: bytes) -> bytes:
-    return base64.urlsafe_b64encode(value).rstrip(b"=")
-
-
-def create_verifier(verification_key: VerificationKey) -> JwtAccessTokenVerifier:
-    """지정한 키만 신뢰하는 검증기를 만듭니다."""
-    return JwtAccessTokenVerifier(
-        create_auth_settings(),
-        StubSigningKeyResolver(verification_key),
-    )
+    PyJWT encode는 claim 형식을 검사하지 않으므로(문자열 아닌 sub, 숫자 아닌
+    iat도 그대로 실림) 오형식 토큰도 이 헬퍼로 만듭니다.
+    """
+    return jwt.encode(claims, secret, algorithm="HS256")
 
 
 async def assert_rejected_without_token_leak(
@@ -161,196 +71,183 @@ async def assert_rejected_without_token_leak(
         pytest.fail("인증 오류 메시지에 보호할 입력이 포함되었습니다.")
 
 
-async def test_valid_token_returns_verified_principal(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    token = encode_rs256_token(private_key, create_claims())
-    verifier = create_verifier(public_key)
+async def test_valid_member_token_returns_verified_principal() -> None:
+    token = encode_hs256_token(create_claims())
 
-    principal = await verifier.verify(f"Bearer {token}")
+    principal = await create_verifier().verify(f"Bearer {token}")
 
     assert principal == VerifiedPrincipal(user_id=SUBJECT)
 
 
-async def test_token_signed_by_different_key_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    _, trusted_public_key = rsa_key_pair
-    untrusted_private_key = generate_private_key(public_exponent=65537, key_size=2048)
-    token = encode_rs256_token(untrusted_private_key, create_claims())
-
-    await assert_rejected_without_token_leak(
-        create_verifier(trusted_public_key),
-        f"Bearer {token}",
-        token,
-    )
-
-
-async def test_expired_token_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
+async def test_valid_guest_token_is_accepted() -> None:
     claims = create_claims()
-    claims["exp"] = EXPIRED_AT
-    token = encode_rs256_token(private_key, claims)
+    claims["role"] = "GUEST"
+    token = encode_hs256_token(claims)
 
-    await assert_rejected_without_token_leak(
-        create_verifier(public_key),
-        f"Bearer {token}",
-        token,
-    )
-
-
-async def test_token_with_wrong_issuer_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    claims = create_claims()
-    claims["iss"] = "https://different-issuer.example.test"
-    token = encode_rs256_token(private_key, claims)
-
-    await assert_rejected_without_token_leak(
-        create_verifier(public_key),
-        f"Bearer {token}",
-        token,
-    )
-
-
-async def test_token_with_wrong_audience_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    claims = create_claims()
-    claims["aud"] = "different-audience"
-    token = encode_rs256_token(private_key, claims)
-
-    await assert_rejected_without_token_leak(
-        create_verifier(public_key),
-        f"Bearer {token}",
-        token,
-    )
-
-
-async def test_hs256_public_key_confusion_token_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    _, public_key = rsa_key_pair
-    token = encode_hs256_token_with_public_key_pem(public_key, create_claims())
-
-    await assert_rejected_without_token_leak(
-        create_verifier(public_key),
-        f"Bearer {token}",
-        token,
-    )
-
-
-async def test_token_without_subject_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    claims = create_claims()
-    del claims["sub"]
-    token = encode_rs256_token(private_key, claims)
-
-    await assert_rejected_without_token_leak(
-        create_verifier(public_key),
-        f"Bearer {token}",
-        token,
-    )
-
-
-async def test_refresh_token_type_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    claims = create_claims()
-    claims["token_type"] = "refresh"
-    token = encode_rs256_token(private_key, claims)
-
-    await assert_rejected_without_token_leak(
-        create_verifier(public_key),
-        f"Bearer {token}",
-        token,
-    )
-
-
-async def test_authorization_header_without_bearer_scheme_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    token = encode_rs256_token(private_key, create_claims())
-
-    await assert_rejected_without_token_leak(
-        create_verifier(public_key),
-        token,
-        token,
-    )
-
-
-async def test_authorization_header_with_empty_token_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    _, public_key = rsa_key_pair
-    authorization_header = "Bearer "
-
-    await assert_rejected_without_token_leak(
-        create_verifier(public_key),
-        authorization_header,
-        authorization_header,
-    )
-
-
-async def test_lowercase_bearer_scheme_is_accepted(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    token = encode_rs256_token(private_key, create_claims())
-
-    principal = await create_verifier(public_key).verify(f"bearer {token}")
+    principal = await create_verifier().verify(f"Bearer {token}")
 
     assert principal.user_id == SUBJECT
 
 
-async def test_authorization_header_with_multiple_tokens_is_rejected(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    token = encode_rs256_token(private_key, create_claims())
+async def test_expired_token_is_rejected() -> None:
+    claims = create_claims()
+    claims["exp"] = EXPIRED_AT
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_token_signed_with_different_secret_is_rejected() -> None:
+    token = encode_hs256_token(create_claims(), secret="other-user-jwt-secret-0123456789abcdef")
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_admin_role_signed_with_user_secret_is_rejected() -> None:
+    # Backend도 사용자 키로 서명된 ADMIN role을 거부합니다. 서명이 유효해도
+    # role만으로 관리자 권한이 생기면 안 됩니다.
+    claims = create_claims()
+    claims["role"] = "ADMIN"
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_admin_token_signed_with_admin_secret_is_rejected() -> None:
+    # 이 서비스는 관리자용 키를 아예 받지 않으므로 서명 단계에서 거부됩니다.
+    claims = create_claims()
+    claims["role"] = "ADMIN"
+    token = encode_hs256_token(claims, secret=ADMIN_JWT_SECRET)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_unknown_role_is_rejected() -> None:
+    claims = create_claims()
+    claims["role"] = "SUPERUSER"
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_non_string_role_is_rejected() -> None:
+    claims = create_claims()
+    claims["role"] = 1
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_rs256_signed_token_is_rejected() -> None:
+    # 허용 알고리즘이 HS256 하나뿐이므로 다른 알고리즘은 서명 검증 전에
+    # 거부되어야 합니다(알고리즘 혼동 방지).
+    private_key = generate_private_key(public_exponent=65537, key_size=2048)
+    token = jwt.encode(create_claims(), private_key, algorithm="RS256")
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_unsigned_none_algorithm_token_is_rejected() -> None:
+    token = jwt.encode(create_claims(), key=None, algorithm="none")
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+@pytest.mark.parametrize("missing_claim", ["sub", "role", "iat", "exp"])
+async def test_token_without_required_claim_is_rejected(missing_claim: str) -> None:
+    claims = create_claims()
+    del claims[missing_claim]
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_non_uuid_subject_is_rejected() -> None:
+    claims = create_claims()
+    claims["sub"] = "not-a-uuid"
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_non_string_subject_is_rejected() -> None:
+    claims = create_claims()
+    claims["sub"] = 123
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_malformed_issued_at_is_rejected() -> None:
+    claims = create_claims()
+    claims["iat"] = "not-a-number"
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_extra_claims_outside_backend_contract_are_ignored() -> None:
+    # Backend가 계약에 없는 claim을 추가로 실어도(특히 aud는 PyJWT 기본
+    # 동작이 거부라 함정) 기존 토큰 검증이 통째로 죽으면 안 됩니다.
+    claims = create_claims()
+    claims["iss"] = "https://backend.example.test"
+    claims["aud"] = "some-service"
+    claims["token_type"] = "access"
+    token = encode_hs256_token(claims)
+
+    principal = await create_verifier().verify(f"Bearer {token}")
+
+    assert principal.user_id == SUBJECT
+
+
+async def test_issued_at_within_clock_skew_leeway_is_accepted() -> None:
+    # 발급 서버 시계가 조금 앞서도 신선한 토큰이 거부되면 안 됩니다.
+    claims = create_claims()
+    claims["iat"] = int(time.time()) + 10
+    token = encode_hs256_token(claims)
+
+    principal = await create_verifier().verify(f"Bearer {token}")
+
+    assert principal.user_id == SUBJECT
+
+
+async def test_issued_at_beyond_clock_skew_leeway_is_rejected() -> None:
+    claims = create_claims()
+    claims["iat"] = int(time.time()) + 300
+    token = encode_hs256_token(claims)
+
+    await assert_rejected_without_token_leak(create_verifier(), f"Bearer {token}", token)
+
+
+async def test_authorization_header_without_bearer_scheme_is_rejected() -> None:
+    token = encode_hs256_token(create_claims())
+
+    await assert_rejected_without_token_leak(create_verifier(), token, token)
+
+
+async def test_authorization_header_with_empty_token_is_rejected() -> None:
+    authorization_header = "Bearer "
 
     await assert_rejected_without_token_leak(
-        create_verifier(public_key),
+        create_verifier(),
+        authorization_header,
+        authorization_header,
+    )
+
+
+async def test_lowercase_bearer_scheme_is_accepted() -> None:
+    token = encode_hs256_token(create_claims())
+
+    principal = await create_verifier().verify(f"bearer {token}")
+
+    assert principal.user_id == SUBJECT
+
+
+async def test_authorization_header_with_multiple_tokens_is_rejected() -> None:
+    token = encode_hs256_token(create_claims())
+
+    await assert_rejected_without_token_leak(
+        create_verifier(),
         f"Bearer {token} extra-token",
         token,
     )
-
-
-async def test_signing_key_resolution_failure_is_rejected_without_token_leak(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, _ = rsa_key_pair
-    token = encode_rs256_token(private_key, create_claims())
-    verifier = JwtAccessTokenVerifier(
-        create_auth_settings(),
-        FailingSigningKeyResolver(),
-    )
-
-    await assert_rejected_without_token_leak(
-        verifier,
-        f"Bearer {token}",
-        token,
-    )
-
-
-async def test_key_resolution_runs_outside_event_loop_thread(
-    rsa_key_pair: tuple[RSAPrivateKey, RSAPublicKey],
-) -> None:
-    private_key, public_key = rsa_key_pair
-    token = encode_rs256_token(private_key, create_claims())
-    resolver = ThreadRecordingSigningKeyResolver(public_key)
-    verifier = JwtAccessTokenVerifier(create_auth_settings(), resolver)
-    event_loop_thread_id = threading.get_ident()
-
-    await verifier.verify(f"Bearer {token}")
-
-    assert resolver.thread_id != event_loop_thread_id

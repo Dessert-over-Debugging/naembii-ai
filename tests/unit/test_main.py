@@ -1,7 +1,9 @@
 """프로덕션 엔트리포인트가 실어댑터로 앱을 조립하는지 확인합니다."""
 
+import time
 from pathlib import Path
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -18,9 +20,7 @@ pytestmark = pytest.mark.usefixtures("isolated_logging")
 
 REQUIRED_ENVIRONMENT = {
     "NAEMBII_AI_ENVIRONMENT": "test",
-    "NAEMBII_AI_AUTH__ISSUER": "https://auth.example.test",
-    "NAEMBII_AI_AUTH__AUDIENCE": "naembii-ai",
-    "NAEMBII_AI_AUTH__JWKS_URL": "https://auth.example.test/.well-known/jwks.json",
+    "NAEMBII_AI_AUTH__JWT_SECRET": "test-user-jwt-secret-0123456789abcdef",
     "NAEMBII_AI_BACKEND__BASE_URL": "https://backend.example.test",
     "NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL": "test-service-credential",
     "NAEMBII_AI_BACKEND__CONNECT_TIMEOUT_SECONDS": "1.5",
@@ -77,12 +77,27 @@ def test_production_app_serves_realtime_route_with_real_verifier(
 
     app = create_production_app()
 
-    # 인증 헤더 없는 연결이 1008로 거부되면 라우트 등록과 실제 JWT
-    # 검증기 연결이 네트워크 없이 함께 확인됩니다.
+    # 헤더 없는 거부는 검증기 호출 전에 끝나므로, 조립된 진짜 검증기를
+    # 지나게 하려면 서명은 유효하지만 정책상 거부되는(ADMIN) 토큰이 필요합니다.
+    now = int(time.time())
+    admin_token = jwt.encode(
+        {
+            "sub": "3f2c8a54-9d1e-4c6b-8a52-7b1f9e2d4c60",
+            "role": "ADMIN",
+            "iat": now,
+            "exp": now + 60,
+        },
+        REQUIRED_ENVIRONMENT["NAEMBII_AI_AUTH__JWT_SECRET"],
+        algorithm="HS256",
+    )
+
     with (
         TestClient(app) as client,
         pytest.raises(WebSocketDisconnect) as closed,
-        client.websocket_connect("/v1/ai/realtime"),
+        client.websocket_connect(
+            "/v1/ai/realtime",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        ),
     ):
         pass
 
