@@ -15,6 +15,10 @@
   `.claude/skills/` (see "Agent workflow skills" below). Do not add or broaden
   skills without explicit user approval.
 - Do not create `.env.example` or commit local secrets.
+- For any Docker image, ECR, ECS, ALB, Route 53, SSM, or AWS deployment work,
+  read `deploy/README.md` first. It is the source of truth for environment
+  boundaries, resource names, image promotion, cutover checks, and the current
+  deployment snapshot; update it in the same change when those facts change.
 - Commits: `<type>: <english> (<한국어>)` 한 줄, 작성자는 사용자 단독(AI
   co-author 트레일러 금지), 커밋 메시지에 내부 태스크 ID(T-NNN) 금지 —
   외부인이 읽어도 이해되는 문구만. (세부 규칙은 AGENTS.md)

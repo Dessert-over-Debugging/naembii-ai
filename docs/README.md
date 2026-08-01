@@ -12,3 +12,5 @@
 - [runbooks/](runbooks/) — 운영 절차
   - [Local run](runbooks/local-run.md) — 로컬 실행과 설정 계층(config.yaml + config.local.yaml)
   - [Internal test deploy](runbooks/internal-test-deploy.md) — 내부 테스트용 ECS Fargate 배포 절차
+- [Deployment policy](../deploy/README.md) — 환경 분리, AWS 리소스 이름,
+  이미지 승격, DNS 전환 및 현재 배포 상태의 운영 정본

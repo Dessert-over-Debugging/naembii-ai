@@ -1,0 +1,287 @@
+# Naembii AI 배포 운영 규칙
+
+이 문서는 Naembii AI 서비스의 **환경 분리, AWS 리소스 이름, 이미지 승격,
+DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용할 규칙과 현재 상태는
+이 문서가 소유한다. Dockerfile의 세부 설계 근거는
+[`docs/adr/`](../docs/adr/), internal-test의 전체 구축 절차는
+[`docs/runbooks/internal-test-deploy.md`](../docs/runbooks/internal-test-deploy.md)를
+따른다.
+
+- 적용 리전: `ap-northeast-2` (서울)
+- 현재 AWS 계정: `348425780075`
+- 마지막 실제 상태 확인: `2026-08-01`
+- 비밀값은 이 문서, Git, 이미지, 태스크 정의의 일반 환경변수에 기록하지 않는다.
+- AWS 리소스 생성·변경·삭제와 실제 배포는 사용자 명시 승인 후에만 수행한다.
+
+## 1. 용어부터 분리한다
+
+`production 이미지`와 `production 환경`은 다른 개념이다.
+
+- Docker의 `production` 타깃은 테스트 하네스가 빠진 **배포 가능한 서비스
+  이미지**라는 뜻이다. development와 production 환경이 같은 이미지 digest를
+  사용할 수 있다.
+- `development`와 `production`은 실행 시 주입되는 설정·비밀값과 AWS 리소스가
+  다른 **배포 환경**이다.
+- Docker의 `internal-test` 타깃은 토큰 발급기와 Backend 스텁인 harness를 포함한
+  테스트 전용 이미지다. development나 production으로 승격하지 않는다.
+
+## 2. 환경 계약
+
+| 구분 | 목적 | `NAEMBII_AI_ENVIRONMENT` | 이미지 | AI 주소 | Backend 주소 |
+| --- | --- | --- | --- | --- | --- |
+| local | 개인 개발·디버깅 | `local` | 로컬 소스 또는 `production` 로컬 빌드 | `http://127.0.0.1:8000` | 명시한 로컬 harness 또는 dev Backend |
+| internal-test | iOS/통합 테스트용 harness | 현재 `development` | `naembii-ai-internal-test` 저장소의 `internal-test` 이미지 | canonical: `ai-internal-test.naembii.com` (전환 전에는 기존 `ai-dev` 사용 중) | 같은 Task의 `http://127.0.0.1:8800` harness |
+| development | 실제 dev Backend와 통합하는 공유 개발 서버 | `development` | `naembii-ai` 저장소의 `production` 이미지 | `https://ai-dev.naembii.com` | `https://api-dev.naembii.com` |
+| production | 실제 사용자 트래픽 | `production` | development에서 검증한 **동일 digest** | 미확정; 생성 전 팀 승인 필요 | 미확정; 생성 전 Backend 팀 확인 필요 |
+
+production 도메인은 현재 Route 53에 존재하지 않는다. `ai.naembii.com`이나
+`api.naembii.com`처럼 그럴듯한 이름을 코드나 인프라에 먼저 넣지 말고, 실제
+레코드 생성 전에 팀이 확정한 값을 이 표에 기록한다.
+
+### 로그 가시성
+
+- 서드파티 로그 원문을 남기는 환경은 `local` 하나뿐이다.
+- `development`, `staging`, `production` 및 그 밖의 배포 환경에서는 Uvicorn과
+  의존성 로그 본문을 `<foreign log body withheld>`로 바꾼다.
+- `naembii_ai.*`가 남기는 구조화 로그의 안전한 필드는 배포 환경에서도 유지한다.
+- 배포 진단을 위해 환경을 `local`로 바꾸지 않는다. 필요한 운영 이벤트는
+  애플리케이션 소유의 안전한 구조화 로그로 추가한다.
+
+## 3. 공유하는 것과 분리하는 것
+
+### 환경 간 공유해도 되는 것
+
+- AWS 계정과 서울 리전
+- Route 53 호스팅 영역 `naembii.com`
+- ACM 와일드카드 인증서 `*.naembii.com`
+- harness가 없는 ECR 저장소 `naembii-ai`
+- development에서 검증한 production 이미지의 immutable digest
+
+### 환경마다 반드시 분리할 것
+
+- ECS 클러스터, 서비스 및 태스크 정의 패밀리
+- ALB, 대상 그룹 및 보안 그룹
+- SSM Parameter Store 경로와 실제 값
+- CloudWatch 로그 그룹, 경보 및 보존 정책
+- Route 53 레코드
+- desired count, Auto Scaling, 네트워크 egress 및 배포 정책
+
+같은 ECS 클러스터에 있어야 서비스끼리 통신할 수 있는 것은 아니다. AI는
+`backend.base_url`의 versioned HTTP API로 Backend와 통신한다. 같은 환경의
+네트워크와 인증 계약이 맞으면 되고, 클러스터 공유를 기능 전제로 삼지 않는다.
+
+현재 development는 과거 internal-test 때 만든 VPC와 퍼블릭 서브넷을 재사용한다.
+이름에 `internal-test`가 남아 있지만 ID 기준으로 사용한다. production은 이 임시
+구성을 그대로 복제하지 않는다. 전용 VPC와 기존 VPC의 분리된 subnet 중 무엇을
+쓸지, private egress를 NAT와 VPC endpoint 중 어떻게 구성할지, 그 비용은 얼마인지
+먼저 결정한다. 같은 VPC를 선택하더라도 production subnet과 SG는 분리한다.
+
+## 4. 리소스 이름 규칙
+
+새 리소스는 아래 패턴을 따른다.
+
+| 리소스 | development | production |
+| --- | --- | --- |
+| ECS 클러스터 | `naembii-dev` | `naembii-prod` |
+| AI 서비스 | `naembii-ai-dev` | `naembii-ai-prod` |
+| 태스크 정의 | `naembii-ai-dev` | `naembii-ai-prod` |
+| ALB | `naembii-ai-dev` | `naembii-ai-prod` |
+| 대상 그룹 | `naembii-ai-dev` | `naembii-ai-prod` |
+| ALB 보안 그룹 | `naembii-ai-dev-alb-sg` | `naembii-ai-prod-alb-sg` |
+| Task 보안 그룹 | `naembii-ai-dev-task-sg` | `naembii-ai-prod-task-sg` |
+| 로그 그룹 | `/ecs/naembii-ai-dev` | `/ecs/naembii-ai-prod` |
+| SSM 경로 prefix | `/naembii/dev/` | `/naembii/prod/` |
+
+internal-test는 기존 이름 `naembii-ai-internal-test-*`를 유지한다. 새 dev/prod
+리소스가 internal-test 리소스나 보안 그룹을 참조하지 않게 한다.
+
+## 5. 이미지와 승격 규칙
+
+### 저장소 경계
+
+- `naembii-ai`: harness가 없는 `production` 타깃. development와 production이
+  함께 사용한다.
+- `naembii-ai-internal-test`: harness가 들어 있는 `internal-test` 타깃 전용이다.
+
+두 저장소 모두 immutable 태그와 push 시 이미지 스캔을 유지한다. `latest`를
+배포 기준으로 사용하지 않는다.
+
+### 빌드와 푸시
+
+저장소 루트에서 실행한다.
+
+```bash
+./deploy/build-image production --push
+```
+
+스크립트가 clean worktree, 커밋 SHA 태그, 테스트, ECR 속성 및 ARM64 플랫폼을
+검증한다. 태스크 정의에는 태그보다 ECR digest를 넣어 실행 이미지가 바뀌지 않게
+고정한다.
+
+production 배포는 development에서 검증한 digest를 **다시 빌드하지 않고** 그대로
+사용한다. 다시 빌드하면 같은 소스처럼 보여도 다른 산출물이 될 수 있어 승격 근거가
+사라진다.
+
+## 6. 설정과 비밀값 규칙
+
+애플리케이션은 SSM API를 직접 호출하지 않는다. ECS가 Task 시작 시 execution
+role로 SSM SecureString을 읽어 컨테이너 환경변수로 주입한다.
+
+development에서 사용하는 SSM 이름은 다음과 같다.
+
+| 컨테이너 환경변수 | Parameter Store 이름 | 계약 |
+| --- | --- | --- |
+| `GOOGLE_API_KEY` | `/naembii/dev/google-api-key` | Gemini provider 호출 |
+| `NAEMBII_AI_AUTH__JWT_SECRET` | `/naembii/dev/jwt-secret` | dev Backend의 일반 사용자용 `JWT_SECRET`과 동일; `ADMIN_SECRET` 금지 |
+| `NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL` | `/naembii/dev/ai-service-credential` | AI → Backend 내부 API 전용 Bearer 자격증명 |
+
+production은 같은 이름 구조의 `/naembii/prod/...`를 사용하되 **값은 development와
+분리**한다. JWT secret 회전은 기존 access token을 무효화하므로 Backend와 AI를
+조정 배포한다. service credential도 Backend와 AI 양쪽에 같은 환경의 값을
+주입하되 사용자 JWT secret과 재사용하지 않는다.
+
+일반 설정은 태스크 정의에 명시적으로 넣는다. 현재 development 값은 다음과 같다.
+
+```text
+NAEMBII_AI_ENVIRONMENT=development
+NAEMBII_AI_SERVER__HOST=0.0.0.0
+NAEMBII_AI_SERVER__PORT=8000
+NAEMBII_AI_BACKEND__BASE_URL=https://api-dev.naembii.com
+NAEMBII_AI_AGENT__MODEL=gemini-3.1-flash-live-preview
+NAEMBII_AI_REALTIME__MAX_CONNECTIONS=30
+```
+
+`auth.jwt_secret`은 들어오는 client access JWT를 로컬 검증하고,
+`backend.base_url`과 `backend.service_credential`은 나가는 Backend 내부 API를
+호출한다. 방향이 다르므로 하나를 설정했다고 다른 하나가 대체되지 않는다.
+
+## 7. 2026-08-01 development 배포 기록
+
+### 배포한 산출물
+
+- Git 브랜치/커밋: `dev` / `55ece37`
+- ECR 저장소: `naembii-ai`
+- ECR 태그: `55ece37`
+- 이미지 digest:
+  `sha256:611d7c30de820a590e355ef628502ec9235faf7e6844784711f8b8e8ee20388d`
+- 이미지 타깃: `production` (harness 없음)
+
+### 현재 development 리소스
+
+| 항목 | 값 |
+| --- | --- |
+| VPC | `vpc-0475abc97aae2577b` (`10.0.0.0/16`, legacy internal-test 이름) |
+| 퍼블릭 서브넷 | `subnet-0d801ee1e6201088e` (2a), `subnet-0b6fe9275132f631d` (2b) |
+| ECS 클러스터 | `naembii-dev` |
+| ECS 서비스 | `naembii-ai-dev`, desired count `1` |
+| 태스크 정의 | `naembii-ai-dev:2`, Fargate Linux/ARM64, CPU 1024, memory 2048 |
+| execution role | `naembii-ai-dev-execution-role` |
+| ALB | `naembii-ai-dev` (internet-facing) |
+| 리스너 | HTTP 80 → HTTPS 443 redirect, HTTPS 443 → dev 대상 그룹 |
+| ALB 속성 | idle timeout 3600초, client keepalive 3600초 |
+| 대상 그룹 | `naembii-ai-dev`, IP target, HTTP 8000, health `/readyz` |
+| ALB 보안 그룹 | `naembii-ai-dev-alb-sg` (`sg-06305bd65ab8ba28f`) |
+| Task 보안 그룹 | `naembii-ai-dev-task-sg` (`sg-0044c03f24c3db9e0`), 8000번을 ALB SG에만 허용 |
+| 로그 그룹 | `/ecs/naembii-ai-dev`, 보존 7일 |
+
+현재 VPC에는 NAT Gateway나 필요한 VPC endpoint 세트가 없어 Task의 public IP를
+켜서 ECR, SSM, Google API 및 외부 HTTPS 주소로 egress한다. public IP가 있어도
+Task SG inbound는 ALB SG의 8000번만 허용한다. 이 선택은 development 한정이며
+production 기본값으로 복사하지 않는다.
+
+### 실제 검증 결과
+
+- ECS deployment: `COMPLETED`, failed task `0`
+- Task/container: `RUNNING`, `HEALTHY`
+- ALB target `10.0.16.229:8000`: `healthy`
+- 새 ALB를 도메인 SNI로 직접 호출:
+  - `GET /healthz` → `200`, `{"status":"ok"}`
+  - `GET /readyz` → `200`, `{"status":"ready"}`
+- CloudWatch에는 Uvicorn INFO 로그가 JSON으로 수집된다. 배포 환경의 서드파티
+  원문이 `<foreign log body withheld>`인 것은 실패가 아니라 의도한 redaction이다.
+
+### 아직 완료하지 않은 것
+
+- `ai-dev.naembii.com`은 아직 기존
+  `naembii-ai-internal-test` ALB를 가리킨다.
+- 기존 ALB의 `/internal-test/v1/access-tokens`는 harness 8800으로 전달되므로,
+  레코드를 바로 바꾸면 그 주소를 쓰는 팀원의 테스트가 끊긴다.
+- 먼저 `ai-internal-test.naembii.com`을 기존 ALB에 연결하고 팀원이 테스트 주소를
+  옮긴 뒤, `ai-dev.naembii.com`을 새 `naembii-ai-dev` ALB로 전환한다.
+- 실제 `session.attach` 전체 검증은 Backend가
+  `POST /internal/v1/ai-sessions/bootstrap`과 service credential 검증을 구현한 뒤
+  수행한다. health/readiness 성공만으로 이 계약의 성공을 주장하지 않는다.
+
+## 8. 반복 배포 절차
+
+### A. development에 새 버전 배포
+
+1. 배포할 커밋과 변경 범위를 확정하고 검증을 통과시킨다.
+2. `./deploy/build-image production --push`로 ECR에 올린다.
+3. ECR 태그의 digest와 vulnerability scan 결과를 확인한다.
+4. `naembii-ai-dev` 태스크 정의의 새 revision을 만들고 **digest**를 교체한다.
+5. 일반 설정과 세 SSM 참조를 대조한다. 비밀값 자체는 조회하거나 복사하지 않는다.
+6. ECS 서비스 `naembii-ai-dev`를 새 revision으로 rolling update한다.
+7. deployment circuit breaker와 rollback을 켠다.
+8. 아래 검증을 통과하기 전에는 DNS나 기존 환경을 변경하지 않는다.
+
+### B. 배포 검증 순서
+
+1. ECS: desired/running `1/1`, pending `0`, deployment `COMPLETED`.
+2. Task: `RUNNING/HEALTHY`, 중지 이유와 재시작 없음.
+3. ALB 대상 그룹: target `healthy`.
+4. CloudWatch: 시작 오류, SSM `AccessDenied`, 설정 검증 실패 없음.
+5. HTTPS: `/healthz`와 `/readyz` 모두 200.
+6. WebSocket: TLS handshake, access JWT 검증, `session.attach`.
+7. 전체 기능: `assistant.ready`, 한 번의 음성/도구 왕복, 정상 종료.
+
+1~5는 인프라 배포 완료 조건이고, 6~7은 기능 배포 완료 조건이다. Backend 계약이
+준비되지 않았다면 두 상태를 섞지 말고 기능 검증 대기 사유를 기록한다.
+
+### C. DNS 전환
+
+1. 새 ALB를 DNS 변경 없이 SNI/Host 기준으로 먼저 호출해 검증한다.
+2. 기존 레코드 사용자를 확인하고 필요하면 보존용 서브도메인을 먼저 만든다.
+3. Route 53의 기존 A alias를 새 ALB로 편집한다. 중복 A 레코드를 만들지 않는다.
+4. public DNS가 새 ALB를 반환하는지 확인한다.
+5. 도메인으로 health, readiness, WebSocket을 다시 검증한다.
+6. rollback 기간 동안 이전 ALB와 ECS revision을 삭제하지 않는다.
+
+### D. production 승격
+
+1. development에서 기능 검증까지 통과한 **동일 image digest**를 선택한다.
+2. production 전용 클러스터/ALB/TG/SG/SSM/log group과, 명시적으로 확정한
+   production 네트워크 경계를 사용한다.
+3. production Backend URL, JWT secret 및 service credential을 별도로 확인한다.
+4. desired count, Auto Scaling, alarm, private egress, WAF 및 로그 보존 기간을
+   실제 트래픽 기준으로 확정한다. development 값을 그대로 복사하지 않는다.
+5. production 변경은 별도 사용자 승인과 점검 시간대를 거친다.
+6. canary 또는 rolling 검증 후 production DNS를 전환한다.
+
+## 9. rollback과 정리
+
+- 애플리케이션 rollback: ECS 서비스를 직전의 검증된 task definition revision으로
+  되돌린다. 이미지는 digest로 고정되어 있어야 한다.
+- DNS rollback: 기존 A alias의 이전 ALB 대상을 기록해 두었다가 복원한다.
+- secret 문제: 값을 로그나 문서로 복사하지 않는다. 잘못된 Parameter revision을
+  복구하고 새 Task를 배포한다. JWT secret 변경은 Backend와 조정한다.
+- internal-test 삭제: 팀원이 `ai-dev` 기반 harness URL을 더 이상 사용하지 않고
+  보존 도메인 전환까지 확인한 뒤에만 ALB, 대상 그룹, ECS, SG를 정리한다.
+- 삭제는 대상과 의존성을 읽기 전용으로 재확인하고 사용자 명시 승인 후 수행한다.
+
+## 10. 배포 기록 유지 방식
+
+실제 배포가 끝날 때마다 이 문서의 현재 리소스 표를 최신화하고 아래 형식으로
+짧은 기록을 추가한다.
+
+```text
+YYYY-MM-DD / environment / commit / image digest / task revision
+- 변경 이유:
+- 검증 결과:
+- DNS 변경:
+- 미완료 또는 rollback 기준:
+```
+
+도메인, 환경 경계, 이름 규칙 또는 승격 정책이 바뀌면 이 문서와 관련 ADR·runbook을
+같은 변경에서 함께 갱신한다. 문서의 AWS 상태는 마지막 확인 시점의 snapshot이므로,
+실제 변경 직전에는 AWS를 읽기 전용으로 다시 조회한다.

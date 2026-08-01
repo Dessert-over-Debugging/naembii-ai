@@ -1,5 +1,12 @@
 # Internal test deploy — ECS Fargate
 
+> **Current-state note (2026-08-01):** This runbook preserves the original
+> internal-test construction procedure, including its pre-domain/plaintext
+> assumptions. Do not use it to choose the current environment boundary,
+> domain, or shared resources. Read [`deploy/README.md`](../../deploy/README.md)
+> first; it owns the live development/internal-test split, DNS migration, image
+> promotion rules, and the latest verified AWS snapshot.
+
 Build the internal-test image and run it on ECS so the iOS client can reach the
 cooking assistant. The topology, its constraints, and why each one exists are in
 [ADR 0002](../adr/0002-internal-test-deployment-on-ecs.md); this runbook is the

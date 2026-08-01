@@ -86,3 +86,20 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   1인 운영 도구에 그 기계장치를 넣을 근거가 아직 없습니다.
 - Done: `./test` 350 passed(기존 326 + 신규 24), ruff·mypy 통과.
 - Next: 커밋은 사용자 확인 후. AWS 자동배포는 사용자 검토 중이라 CI 미착수.
+
+## 2026-08-01T20:29:22+0900 production 이미지의 development 실배포와 운영 정본
+
+- Done: 커밋 `55ece37`의 `production` 타깃을 ECR `naembii-ai`에 올리고 digest로
+  고정해 ECS Fargate development 서비스 `naembii-ai-dev`에 배포했습니다. harness가
+  든 `naembii-ai-internal-test` 저장소와 산출물 경계를 유지했습니다.
+- Done: SSM SecureString 3종, 최소 범위 execution role, dev 전용 SG·ALB·대상 그룹,
+  CloudWatch 로그 그룹과 `naembii-ai-dev:2` 태스크 정의를 연결했습니다. 실제 검증은
+  ECS deployment `COMPLETED`, Task/container `RUNNING/HEALTHY`, ALB target `healthy`,
+  새 ALB의 `/healthz`·`/readyz` 200까지 통과했습니다.
+- Decided: 환경 구분, 이름 규칙, 동일 digest의 dev→production 승격, DNS 전환,
+  설정·비밀값 및 검증 절차의 운영 정본을 `deploy/README.md`로 둡니다. Claude의
+  배포 작업도 루트 `CLAUDE.md`가 이 문서를 먼저 읽도록 연결했습니다.
+- Pending: `ai-dev.naembii.com`은 기존 internal-test harness 사용자를 보호하기 위해
+  아직 이전 ALB를 가리킵니다. `ai-internal-test.naembii.com` 보존 주소를 먼저 만들고
+  사용자 전환을 확인한 뒤 새 dev ALB로 바꿉니다. Backend bootstrap 계약이 구현되기
+  전에는 인프라 검증 완료와 전체 기능 검증 완료를 구분합니다.
