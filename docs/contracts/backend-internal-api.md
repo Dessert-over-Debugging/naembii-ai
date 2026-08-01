@@ -52,8 +52,10 @@ user data.
 - The service-identity mechanism behind `serviceBearerAuth` is deployment
   configuration; the concrete issuance/rotation flow is undecided.
   (Owner: backend/infra; status: unresolved)
-- Client access-token claim contract (claim name carrying the token type,
-  e.g. `token_type`; `sub` as the user identifier) is assumed but not yet
-  confirmed by the backend auth team. `AuthSettings.token_type_claim` keeps the
-  claim name configurable until confirmed. (Owner: backend team; status:
-  unresolved)
+- ~~Client access-token claim contract~~ resolved 2026-08-01: the backend
+  signs access JWTs with HS256 (user `JWT_SECRET`) and issues exactly `sub`
+  (user UUID), `role`, `iat`, `exp` — no `iss`, `aud`, `token_type`, or `kid`.
+  Refresh tokens are opaque values and never reach the AI service. The AI
+  service verifies locally with the shared user secret and accepts only
+  `GUEST`/`MEMBER` roles (see the repository `AGENTS.md` security section for
+  the accepted trust-boundary trade-off).

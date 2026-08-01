@@ -67,12 +67,12 @@ WebSocket 하나로 마이크 오디오를 받아 Gemini Live로 흘리고, 응�
   domain/session_context.py  신뢰된 세션 문맥      agent/prompt.py  프롬프트 조립
  ─────────────────────────────────────────────────────────────────────────────
   adapters/                                                            ╷
-    jwt_token_verifier.py   JWKS · alg allowlist · iss/aud/exp/sub     │  외부
+    jwt_token_verifier.py   HS256 공유 비밀 · exp/sub/iat/role 검증    │  외부
     backend_bootstrap.py    POST /internal/v1/ai-sessions/bootstrap     │  연동
     adk_agent_session.py    ADK run_live · LiveRequestQueue            ╵
 ══════════╪═══════════════════════╪══════════════════════╪═══════════════════
           ▼                       ▼                      ▼
-     인증 서버 JWKS          앱 백엔드 내부 API      Google ADK Runtime
+      (로컬 검증)            앱 백엔드 내부 API      Google ADK Runtime
                           (제품 DB는 백엔드만 접근)          └─▶ Gemini Live
 ```
 
@@ -294,7 +294,7 @@ uv run mypy src                     # 타입 (strict 계열 옵션)
 | :--- | :--- |
 | WebSocket v1 정상 흐름 (attach → ready → 턴 → closed) | ✅ 완료 |
 | 실시간 양방향 전사 | ✅ 완료 |
-| JWT 인증 (JWKS · alg allowlist · iss/aud/exp/sub) | ✅ 완료 |
+| JWT 인증 (HS256 공유 비밀 로컬 검증 · exp/sub/iat/role · GUEST/MEMBER만 허용) | ✅ 완료 |
 | 백엔드 bootstrap 연동 | ✅ 완료 |
 | 연결별 격리 · bounded 큐 · 동시 연결 한도 | ✅ 완료 |
 | ADK `run_live` · Gemini Live 음성 왕복 | ✅ 완료 |

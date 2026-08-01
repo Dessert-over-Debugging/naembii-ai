@@ -275,7 +275,7 @@ sequenceDiagram
 
     F->>A: [WSS Handshake] /v1/ai/realtime<br/>Access Token으로 연결 요청
 
-    A->>A: auth.verify<br/>Access Token 서명·알고리즘·발급자·대상·만료 검증<br/>Token sub에서 verified_user_id 추출
+    A->>A: auth.verify<br/>Access Token 서명(HS256 공유 비밀)·알고리즘 검증<br/>필수 claim(exp·sub·iat·role)과 GUEST|MEMBER role 검증<br/>Token sub(사용자 UUID)에서 verified_user_id 추출
 
     A-->>F: [Handshake 완료] WebSocket 연결 승인<br/>HTTP 101
 
