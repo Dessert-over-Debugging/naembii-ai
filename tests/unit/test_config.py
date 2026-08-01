@@ -17,9 +17,7 @@ from naembii_ai.config import (
 # 설정 로딩 테스트에 필요한 환경변수입니다.
 REQUIRED_ENVIRONMENT = {
     "NAEMBII_AI_ENVIRONMENT": "development",
-    "NAEMBII_AI_AUTH__ISSUER": "https://auth.example.test",
-    "NAEMBII_AI_AUTH__AUDIENCE": "naembii-ai",
-    "NAEMBII_AI_AUTH__JWKS_URL": "https://auth.example.test/.well-known/jwks.json",
+    "NAEMBII_AI_AUTH__JWT_SECRET": "test-user-jwt-secret-0123456789abcdef",
     "NAEMBII_AI_BACKEND__BASE_URL": "https://backend.example.test",
     "NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL": "test-service-credential",
     "NAEMBII_AI_BACKEND__CONNECT_TIMEOUT_SECONDS": "1.5",
@@ -75,35 +73,40 @@ def test_settings_fail_when_required_configuration_is_missing(
         Settings(_env_prefix="NAEMBII_AI_MISSING_TEST_")
 
 
-def test_settings_reject_unsecured_jwt_algorithm(
+def test_auth_settings_reject_empty_jwt_secret() -> None:
+    # 빈 비밀로도 HMAC 검증은 그럴듯하게 동작하므로 기동 시점에 걸러야 합니다.
+    with pytest.raises(ValidationError):
+        AuthSettings(jwt_secret="")
+
+
+def test_auth_settings_reject_jwt_secret_shorter_than_backend_minimum() -> None:
+    # Backend(jjwt)는 256비트 미만 키로 기동하지 못합니다. AI만 짧은 비밀로
+    # 뜨면 전수 대입 가능한 키가 조용히 배포되므로 같은 하한을 겁니다.
+    with pytest.raises(ValidationError):
+        AuthSettings(jwt_secret="short-secret")
+
+
+@pytest.mark.parametrize("leeway", ["inf", "301"])
+def test_auth_settings_reject_unbounded_clock_skew_leeway(leeway: str) -> None:
+    # 상한 없는 leeway는 만료 검증을 사실상 끄는 값(무한대 포함)을 허용합니다.
+    with pytest.raises(ValidationError):
+        AuthSettings(
+            jwt_secret="test-user-jwt-secret-0123456789abcdef",
+            clock_skew_leeway_seconds=float(leeway),
+        )
+
+
+def test_auth_jwt_secret_is_not_exposed_in_repr(
     isolated_cwd: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_required_environment(monkeypatch)
-    monkeypatch.setenv("NAEMBII_AI_AUTH__ALGORITHMS", '["none"]')
 
-    with pytest.raises(ValidationError, match="unsecured JWT 'none'"):
-        Settings()
+    settings = Settings()
 
-
-def test_auth_settings_uses_backend_token_type_claim_default() -> None:
-    settings = AuthSettings(
-        issuer="https://auth.example.test",
-        audience="naembii-ai",
-        jwks_url="https://auth.example.test/.well-known/jwks.json",
-    )
-
-    assert settings.token_type_claim == "token_type"
-
-
-def test_auth_settings_uses_jwks_fetch_timeout_default() -> None:
-    settings = AuthSettings(
-        issuer="https://auth.example.test",
-        audience="naembii-ai",
-        jwks_url="https://auth.example.test/.well-known/jwks.json",
-    )
-
-    assert settings.jwks_fetch_timeout_seconds == 5.0
+    secret_value = REQUIRED_ENVIRONMENT["NAEMBII_AI_AUTH__JWT_SECRET"]
+    assert settings.auth.jwt_secret.get_secret_value() == secret_value
+    assert secret_value not in str(settings.auth)
 
 
 def test_local_yaml_deep_merges_over_shared_defaults(
@@ -137,9 +140,7 @@ def test_local_yaml_deep_merges_over_shared_defaults(
             [
                 "environment: local",
                 "auth:",
-                "  issuer: https://auth.example.test",
-                "  audience: naembii-ai",
-                "  jwks_url: https://auth.example.test/.well-known/jwks.json",
+                "  jwt_secret: local-test-jwt-secret-0123456789abcdef",
                 "backend:",
                 "  base_url: https://backend.example.test",
                 "  service_credential: local-dev-credential",

@@ -62,7 +62,7 @@ flowchart LR
     I -->|"REST /mock/v1/*<br/>레시피·홈 데이터"| H
     I -->|"ws /proxy<br/>토큰 불필요"| H
     H -->|"ws /v1/ai/realtime<br/>+ Authorization 헤더 자동 부착"| A
-    A -->|"JWKS 조회 · 세션/레시피 조회"| H
+    A -->|"세션/레시피 조회"| H
     A -->|"음성 스트림"| G
 ```
 
@@ -72,12 +72,13 @@ flowchart LR
 | :--- | :--- | :--- |
 | 레시피·홈 데이터 (DB) | 앱 백엔드 + DB | `GET /mock/v1/*` |
 | 요리 세션 생성 | 앱 백엔드 | `POST /mock/v1/cooking-sessions` |
-| RS256 토큰 발급 + 공개키 목록 | 백엔드 인증 서버 | `GET /jwks.json` |
+| HS256 토큰 발급 (백엔드와 같은 모양) | 백엔드 인증 서버 | `POST /internal-test/v1/access-tokens` |
 | 세션·레시피를 AI 서버에 전달 | 앱 백엔드 내부 API | `POST /internal/v1/ai-sessions/bootstrap` |
 | 핸드셰이크에 `Authorization` 헤더 부착 | (원래는 클라이언트가 직접) | `WS /proxy` |
 
-> 🔑 서명 키는 하네스가 **시작할 때 메모리에서 만들고 어디에도 저장하지 않습니다.**
-> 하네스를 재시작하면 이전 토큰은 전부 무효가 됩니다.
+> 🔑 토큰은 백엔드와 같은 방식(HS256 공유 비밀)으로 서명합니다. 하네스의
+> `HARNESS_JWT_SECRET`과 AI 서버의 `auth.jwt_secret`이 같아야 검증을 통과하며,
+> 로컬 기본값은 둘 다 `local-harness-jwt-secret-for-dev-only`입니다.
 
 ---
 
@@ -88,9 +89,7 @@ iOS 입장에서 "이 값이 왜 필요한가"만 정리했습니다.
 | 설정 키 | 의미 | 로컬에서 왜 이 값인가 |
 | :--- | :--- | :--- |
 | `environment` | 배포 환경 이름 | `local`. 값 자체로 동작이 갈리지는 않지만 필수 필드입니다. |
-| `auth.issuer` | 토큰 발급자 확인용 문자열. 토큰의 `iss`와 **글자 단위로 같아야** 합니다 | 하네스가 발급자 역할이므로 `http://127.0.0.1:8800` |
-| `auth.audience` | 이 토큰이 향한 대상. 토큰의 `aud`와 같아야 합니다 | 하네스 기본값과 맞춘 `naembii-ai` |
-| `auth.jwks_url` | 서버가 **토큰 서명을 검증할 공개키를 가져올 주소** | 하네스가 키를 만들었으니 하네스 주소 |
+| `auth.jwt_secret` | 토큰 서명을 검증하는 **공유 비밀**. 발급자(하네스/백엔드)의 서명 비밀과 같아야 합니다 | 하네스 기본값과 맞춘 `local-harness-jwt-secret-for-dev-only` |
 | `backend.base_url` | 세션·레시피를 물어볼 백엔드 주소 | 하네스의 bootstrap 스텁 |
 | `backend.service_credential` | AI 서버가 백엔드에 자신을 증명하는 값 | 하네스는 검사하지 않으므로 아무 문자열 |
 | `agent.model` | 사용할 Gemini **Live** 모델 ID | Live API 지원 모델만 동작합니다 |
@@ -104,10 +103,9 @@ iOS 입장에서 "이 값이 왜 필요한가"만 정리했습니다.
 environment: local
 
 auth:
-  # 하네스가 발급자·JWKS 역할을 대신합니다. 하네스 기본값과 반드시 일치해야 합니다.
-  issuer: http://127.0.0.1:8800
-  audience: naembii-ai
-  jwks_url: http://127.0.0.1:8800/jwks.json
+  # 하네스가 인증 서버 역할을 대신합니다. 하네스의 HARNESS_JWT_SECRET
+  # 기본값과 반드시 일치해야 합니다.
+  jwt_secret: local-harness-jwt-secret-for-dev-only
 
 backend:
   # 하네스의 bootstrap 스텁을 백엔드로 씁니다.
@@ -151,7 +149,7 @@ GOOGLE_CLOUD_LOCATION=us-central1
 
 ## 3. 실행
 
-터미널 2개를 띄웁니다. 하네스를 먼저 켜세요(AI 서버는 뜨더라도 첫 연결에서 JWKS를 못 찾아 실패합니다).
+터미널 2개를 띄웁니다. 하네스를 먼저 켜세요(AI 서버는 뜨더라도 세션 시작 시 하네스의 bootstrap 스텁을 못 찾아 실패합니다).
 
 ```bash
 # 터미널 ① — 스텁 서버
@@ -414,14 +412,14 @@ task.resume()
 ```
 
 만료(`expires_in`)는 **핸드셰이크 때만** 검사합니다. 이미 열린 연결은 만료돼도
-끊기지 않습니다. 서버가 재시작되면 서명 키가 바뀌어 이전 토큰이 `403`이 되는데,
+끊기지 않습니다. 서명 비밀이 바뀐 배포 직후에는 이전 토큰이 `403`이 되는데,
 위의 3번째 줄이 그 경우입니다. 발급에는 속도 상한(기본 30회/분)이 있어
 연결마다 새로 받으면 `429`에 걸립니다.
 
 > ℹ️ 로컬에서 이 방법을 쓰려면 하네스를 `HARNESS_TEST_ACCESS_KEY=<아무 값>`으로
 > 띄우세요. 설정하지 않으면 토큰 엔드포인트가 닫혀 있습니다(`503`).
 > 백엔드 dev 인증 서버의 진짜 토큰을 쓸 거라면 `config.local.yaml`의
-> `auth.issuer` / `auth.audience` / `auth.jwks_url`을 그 서버 값으로 바꿔야 합니다.
+> `auth.jwt_secret`을 그 서버의 사용자 `JWT_SECRET` 값으로 바꿔야 합니다.
 
 ---
 
@@ -642,7 +640,7 @@ AI가 영상·타이머·단계를 직접 바꾸지는 못합니다. **명령을
 | `assistant.ready`는 오는데 응답이 없음 | 오디오 포맷 불일치 (샘플레이트/엔디안/헤더) | 16 kHz Int16 LE mono, 헤더 없이 보내는지 확인 |
 | AI가 자기 말에 계속 끊김 | 에코 캔슬링 미설정 | `AVAudioSession` mode `.voiceChat` |
 | 소리가 빠르거나 느리게 들림 | 재생 포맷을 24 kHz가 아닌 값으로 만듦 | 출력은 **24 kHz**, 입력은 16 kHz |
-| 하네스 재시작 후 기존 연결 실패 | 서명 키가 새로 생성됨 | **새 토큰을 받아서** 재연결 (AI 서버는 재시작 불필요, 요리 세션 ID도 그대로 유효합니다) |
+| 유효해 보이는 토큰이 계속 `403` | 하네스와 AI 서버의 서명 비밀이 서로 다름 | 하네스 `HARNESS_JWT_SECRET`과 AI 서버 `auth.jwt_secret`이 같은 값인지 확인 |
 | 토큰 요청이 `429` | 발급 속도 상한(기본 30회/분) 초과 | 1분 기다렸다 재시도. 토큰을 매 연결마다 새로 받지 말고 만료 전까지 재사용하세요 |
 
 로그를 볼 때는 AI 서버 터미널의 `error_code`(예: `PROTOCOL_VIOLATION`, `INPUT_LIMIT_EXCEEDED`,

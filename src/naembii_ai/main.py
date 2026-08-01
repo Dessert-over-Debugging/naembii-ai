@@ -17,7 +17,6 @@ from naembii_ai.modules.cooking_assistant.adapters import (
     AdkAgentSessionFactory,
     BackendSessionBootstrap,
     IdentityPseudonymizer,
-    JwksSigningKeyResolver,
     JwtAccessTokenVerifier,
     LangfuseTelemetryFactory,
 )
@@ -89,10 +88,7 @@ def _create_app_with(settings: Settings) -> FastAPI:
     # ADK 자동 span과 우리가 만드는 추적이 같은 가명을 쓰도록 한 번만 만듭니다.
     identity_pseudonymizer = _build_identity_pseudonymizer(settings)
 
-    token_verifier = JwtAccessTokenVerifier(
-        settings.auth,
-        JwksSigningKeyResolver(settings.auth),
-    )
+    token_verifier = JwtAccessTokenVerifier(settings.auth)
     # 백엔드 내부 API를 호출하는 HTTP 클라이언트입니다(서버가 아니라 호출자).
     session_bootstrap = BackendSessionBootstrap.create(settings.backend)
     agent_session_factory = AdkAgentSessionFactory(

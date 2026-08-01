@@ -29,9 +29,9 @@ specific to this service:
 - `docker` (with buildx), `aws` CLI v2, `git`, `python3`, and `uv`
   (`deploy/build-image` runs under `uv run`, so a host without it fails before
   the script's own checks can report anything useful).
-- AWS credentials with permission to use ECR, ECS, ELBv2, IAM, Secrets Manager,
-  CloudWatch Logs, CloudWatch alarms (`cloudwatch:PutMetricAlarm`), and SNS
-  (topic creation and subscription).
+- AWS credentials with permission to use ECR, ECS, ELBv2, IAM, SSM Parameter
+  Store, CloudWatch Logs, CloudWatch alarms (`cloudwatch:PutMetricAlarm`), and
+  SNS (topic creation and subscription).
 - An AI Studio API key for the model.
 - A VPC with at least two public subnets in different availability zones (the
   load balancer requires two; Fargate tasks get public IPs so that outbound
@@ -77,39 +77,63 @@ Retention is deliberately short. Logs must never contain raw audio,
 transcripts, or tokens; a short window limits the damage if something slips
 through.
 
-### 3. Secrets
+### 3. Secrets (SSM Parameter Store)
 
-Write each secret to a file first rather than passing it as an argument — a
+Secret values live in SSM Parameter Store as `SecureString` parameters under
+the default `aws/ssm` key. Decision (2026-08-01): Parameter Store replaces
+Secrets Manager going forward — standard parameters are free and nothing in
+this deployment needs rotation machinery. ECS injects parameters through the
+same `secrets`/`valueFrom` mechanism, so the task-definition template is
+unchanged and the `*_SECRET_ARN` variable names stay; they now hold parameter
+ARNs.
+
+Write each value to a file first rather than passing it as an argument — a
 command-line secret lands in shell history and in the process list.
 
 ```bash
 umask 077
 printf '%s' 'AI-STUDIO-KEY-HERE' > /tmp/google_api_key
-aws secretsmanager create-secret \
-  --name "${PROJECT}/google-api-key" \
-  --secret-string "file:///tmp/google_api_key" --region "$AWS_REGION"
+aws ssm put-parameter \
+  --name "/${PROJECT}/google-api-key" \
+  --type SecureString --value "file:///tmp/google_api_key" --region "$AWS_REGION"
 
 # The harness ignores this value, but the service requires it to start.
 python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > /tmp/backend_cred
-aws secretsmanager create-secret \
-  --name "${PROJECT}/backend-service-credential" \
-  --secret-string "file:///tmp/backend_cred" --region "$AWS_REGION"
+aws ssm put-parameter \
+  --name "/${PROJECT}/backend-service-credential" \
+  --type SecureString --value "file:///tmp/backend_cred" --region "$AWS_REGION"
 
 # The shared key the app sends to obtain a test token. Without it the harness
 # keeps the token endpoint closed, so nobody can connect.
 python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > /tmp/test_key
-aws secretsmanager create-secret \
-  --name "${PROJECT}/test-access-key" \
-  --secret-string "file:///tmp/test_key" --region "$AWS_REGION"
+aws ssm put-parameter \
+  --name "/${PROJECT}/test-access-key" \
+  --type SecureString --value "file:///tmp/test_key" --region "$AWS_REGION"
 
-rm -f /tmp/google_api_key /tmp/backend_cred /tmp/test_key
+# The user JWT signing secret, injected into BOTH containers: the harness signs
+# access tokens with it and the AI server verifies them locally (HS256). One
+# shared parameter is what lets tokens survive task replacement and lets more
+# than one task verify each other's tokens. In a real backend integration this
+# is the backend's user JWT_SECRET — never its ADMIN_SECRET.
+python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > /tmp/user_jwt_secret
+aws ssm put-parameter \
+  --name "/${PROJECT}/user-jwt-secret" \
+  --type SecureString --value "file:///tmp/user_jwt_secret" --region "$AWS_REGION"
 
-export GOOGLE_API_KEY_SECRET_ARN="$(aws secretsmanager describe-secret \
-  --secret-id "${PROJECT}/google-api-key" --region "$AWS_REGION" --query ARN --output text)"
-export BACKEND_SERVICE_CREDENTIAL_SECRET_ARN="$(aws secretsmanager describe-secret \
-  --secret-id "${PROJECT}/backend-service-credential" --region "$AWS_REGION" --query ARN --output text)"
-export HARNESS_TEST_ACCESS_KEY_SECRET_ARN="$(aws secretsmanager describe-secret \
-  --secret-id "${PROJECT}/test-access-key" --region "$AWS_REGION" --query ARN --output text)"
+rm -f /tmp/google_api_key /tmp/backend_cred /tmp/test_key /tmp/user_jwt_secret
+
+export GOOGLE_API_KEY_SECRET_ARN="$(aws ssm get-parameter \
+  --name "/${PROJECT}/google-api-key" --region "$AWS_REGION" \
+  --query Parameter.ARN --output text)"
+export BACKEND_SERVICE_CREDENTIAL_SECRET_ARN="$(aws ssm get-parameter \
+  --name "/${PROJECT}/backend-service-credential" --region "$AWS_REGION" \
+  --query Parameter.ARN --output text)"
+export HARNESS_TEST_ACCESS_KEY_SECRET_ARN="$(aws ssm get-parameter \
+  --name "/${PROJECT}/test-access-key" --region "$AWS_REGION" \
+  --query Parameter.ARN --output text)"
+export USER_JWT_SECRET_ARN="$(aws ssm get-parameter \
+  --name "/${PROJECT}/user-jwt-secret" --region "$AWS_REGION" \
+  --query Parameter.ARN --output text)"
 ```
 
 Read the key back only when you actually need to hand it over, and pass it to
@@ -118,8 +142,8 @@ group chat that outlives the test. Keeping it out of terminal scrollback matters
 because it is the one credential that gates model spend:
 
 ```bash
-aws secretsmanager get-secret-value --secret-id "${PROJECT}/test-access-key" \
-  --query SecretString --output text | pbcopy   # clipboard, not stdout
+aws ssm get-parameter --with-decryption --name "/${PROJECT}/test-access-key" \
+  --query Parameter.Value --output text | pbcopy   # clipboard, not stdout
 ```
 
 ### 4. Execution role
@@ -148,16 +172,20 @@ aws iam attach-role-policy \
   --role-name "${PROJECT}-execution" \
   --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
 
+# ssm:GetParameters is what the ECS agent calls at container start. The
+# default aws/ssm key needs no extra KMS grant; a customer-managed key would
+# also need kms:Decrypt.
 cat > /tmp/secrets-policy.json <<JSON
 {
   "Version": "2012-10-17",
   "Statement": [{
     "Effect": "Allow",
-    "Action": "secretsmanager:GetSecretValue",
+    "Action": "ssm:GetParameters",
     "Resource": [
       "${GOOGLE_API_KEY_SECRET_ARN}",
       "${BACKEND_SERVICE_CREDENTIAL_SECRET_ARN}",
-      "${HARNESS_TEST_ACCESS_KEY_SECRET_ARN}"
+      "${HARNESS_TEST_ACCESS_KEY_SECRET_ARN}",
+      "${USER_JWT_SECRET_ARN}"
     ]
   }]
 }
@@ -285,8 +313,8 @@ for tg in "$TG_AI" "$TG_HARNESS"; do
     --attributes Key=deregistration_delay.timeout_seconds,Value=30
 done
 
-# Everything unrouted is refused, so the mock REST endpoints, the browser
-# proxy, and the JWKS path stay reachable only from inside the task.
+# Everything unrouted is refused, so the mock REST endpoints and the browser
+# proxy stay reachable only from inside the task.
 export LISTENER_ARN="$(aws elbv2 create-listener --load-balancer-arn "$ALB_ARN" \
   --protocol HTTP --port 80 \
   --default-actions 'Type=fixed-response,FixedResponseConfig={StatusCode=404,ContentType=text/plain,MessageBody=not found}' \
@@ -296,7 +324,7 @@ aws elbv2 create-rule --listener-arn "$LISTENER_ARN" --priority 10 \
   --conditions 'Field=path-pattern,Values=/v1/ai/realtime' \
   --actions "Type=forward,TargetGroupArn=${TG_AI}"
 
-# Exactly the token path, not a prefix: the harness also serves JWKS, the
+# Exactly the token path, not a prefix: the harness also serves the
 # bootstrap stub, mock REST, and a browser proxy, and none of those may be
 # reachable from outside the task.
 aws elbv2 create-rule --listener-arn "$LISTENER_ARN" --priority 20 \
@@ -308,8 +336,8 @@ export PUBLIC_BASE_URL="http://$(aws elbv2 describe-load-balancers \
 echo "$PUBLIC_BASE_URL"
 ```
 
-`PUBLIC_BASE_URL` is both the address the client uses and the `iss` claim the
-harness stamps into tokens, so it must not change between the two containers.
+`PUBLIC_BASE_URL` is the address the client uses. Tokens carry no issuer
+claim — the AI server verifies them with the shared `user-jwt-secret` alone.
 
 ### 7. Memory alarm
 
@@ -368,11 +396,11 @@ straight from here to **Verify**. **Roll out** is for later revisions only —
 running it now would force a second, pointless deployment.
 
 `minimumHealthyPercent=0` with `maximumPercent=100` makes replacement
-stop-before-start: the old task is fully gone before the new one starts. That
-costs a downtime window on every deploy and is required here, because the
-harness generates its signing key in memory — two overlapping tasks would mint
-tokens the other task cannot verify. It stops being necessary once T-024 moves
-the key into Secrets Manager.
+stop-before-start: the old task is fully gone before the new one starts. The
+original reason — an in-memory harness signing key that overlapping tasks could
+not share — is gone now that the signing secret is injected from Parameter
+Store, so this setting is only a cost choice (never two paid tasks at once),
+not a correctness requirement.
 
 `assignPublicIp=ENABLED` is what lets the task reach the model provider without
 a NAT gateway. The task is still not directly reachable: its security group
@@ -395,8 +423,8 @@ wrong by hand and fail in ways that do not name their cause:
 
 - **`--target internal-test` is not optional.** `deploy/Dockerfile` builds two
   images, and the one without `--target` is `production` — which has no harness,
-  so the task would start and then fail every handshake at JWKS resolution. The
-  script always passes the target.
+  so nobody could obtain a token or reach the bootstrap stub. The script always
+  passes the target.
 - **The platform comes from `deploy/ecs/task-definition.json`**, not from the
   build host. An architecture mismatch fails at container start with an exec
   format error.
@@ -470,13 +498,13 @@ aws elbv2 describe-target-health --target-group-arn "$TG_HARNESS" \
   --query 'TargetHealthDescriptions[].TargetHealth.State'
 
 # 2. Unrouted paths are refused by the listener, not by the app (expect 404).
-curl -sS -o /dev/null -w '%{http_code}\n' "${PUBLIC_BASE_URL}/jwks.json"
+curl -sS -o /dev/null -w '%{http_code}\n' "${PUBLIC_BASE_URL}/mock/v1/home"
 
 # 3. Token issuing works end to end (expect 200 and a token). The key goes
 #    through the environment, not the command line — arguments are visible to
 #    every process on the host.
-TEST_KEY="$(aws secretsmanager get-secret-value --secret-id "${PROJECT}/test-access-key" \
-  --query SecretString --output text)" \
+TEST_KEY="$(aws ssm get-parameter --with-decryption --name "/${PROJECT}/test-access-key" \
+  --query Parameter.Value --output text)" \
 PUBLIC_BASE_URL="$PUBLIC_BASE_URL" python3 - <<'PY'
 import json, os, urllib.request
 req = urllib.request.Request(
@@ -544,13 +572,14 @@ aws ecs update-service --cluster "$PROJECT" --service "$PROJECT" --desired-count
 aws ecs wait services-stable --cluster "$PROJECT" --services "$PROJECT"
 ```
 
-Starting again gives the task a new public IP and a new harness signing key, so
-every client must request a fresh token — tokens minted before the stop are
-worthless.
+The signing secret comes from Parameter Store, so tokens survive a task
+replacement and remain valid until their own `exp` (15 minutes here). In
+practice a client that waited out a stop/start needs a fresh token anyway —
+the TTL is shorter than any pause worth scaling to zero for.
 
 To remove everything: delete the memory alarm and the SNS topic, then the
 service and cluster, the listener and load balancer, both target groups, the two
-security groups, the log group, the secrets, the execution role, and the ECR
+security groups, the log group, the parameters, the execution role, and the ECR
 repository — in that order. If step 5 created a VPC, delete its route table,
 internet gateway (detach first), subnets, and the VPC last; a VPC will refuse to
 delete while the load balancer's network interfaces still exist, so let the load
@@ -605,20 +634,21 @@ are to miss.
   it off any durable channel, cap the model credential's daily quota, and scale
   to zero between test sessions. This reverses to TLS when the planned domain
   is available.
-- **Secrets are plain environment variables in the task definition**, not
-  Secrets Manager, by decision on 2026-07-27 to shorten the first setup. The
-  model credential is therefore readable by anyone with ECS read access in the
-  account. Acceptable for a short internal test with a dedicated, revocable
-  key; not acceptable if this deployment outlives it. ADR 0002 describes the
-  intended arrangement.
+- **Secret values are SSM `SecureString` parameters under the default
+  `aws/ssm` key**, injected by ECS at container start — they no longer appear
+  in the task definition itself (the 2026-07-27 plain-environment-variable
+  shortcut is retired). Anyone with parameter read access in the account can
+  still read them; scope IAM accordingly.
 - **Remote diagnosis is thin until T-011.** Application logs carry
   `error_code` and `correlation_id` through the logging `extra` field, which the
   current formatter drops, and handshake-time rejections never reach the client
   as a close code. Expect to read logs alongside the tester rather than from
   them alone.
-- **The harness signing key lives in task memory** and is regenerated whenever
-  the task is replaced, so tokens minted before a replacement stop working.
-  Clients recover by requesting a new one; no operator action is needed. Running
-  more than one task would break token verification outright — see T-024.
+- **The token-signing secret is shared symmetric material.** The harness and
+  the AI server hold the same HS256 secret, so anything that can read the
+  `user-jwt-secret` value can mint tokens the AI server accepts. That is the
+  accepted trade-off of mirroring the backend's user-token contract; scope ECS
+  and Parameter Store read access accordingly and rotate the value after the
+  test window.
 - **Long sessions grow task memory** (T-016). Watch the memory metric on the
   first full-length session rather than assuming the limit holds.

@@ -11,7 +11,6 @@ from pydantic import (
     PositiveFloat,
     PositiveInt,
     SecretStr,
-    field_validator,
     model_validator,
 )
 from pydantic_settings import (
@@ -60,26 +59,23 @@ class _ConfigurationModel(BaseModel):
 
 
 class AuthSettings(_ConfigurationModel):
-    """클라이언트 Access Token을 완전히 검증하는 데 필요한 설정입니다."""
+    """클라이언트 Access Token을 완전히 검증하는 데 필요한 설정입니다.
 
-    issuer: NonEmptyString
-    audience: NonEmptyString
-    jwks_url: HttpUrl
-    required_token_type: NonEmptyString = "access"
-    # 백엔드 인증 계약에서 토큰 종류를 담는 claim 이름 — 백엔드와 최종 합의 전 open question
-    token_type_claim: NonEmptyString = "token_type"
-    jwks_fetch_timeout_seconds: PositiveFloat = 5.0
-    algorithms: tuple[NonEmptyString, ...] = ("RS256",)
+    Backend가 HS256으로 서명한 access JWT를 같은 공유 비밀로 로컬 검증합니다.
+    허용 알고리즘은 Backend 계약이 HS256 하나로 고정하고 있어 설정이 아니라
+    검증 어댑터의 코드 불변식입니다.
+    """
 
-    @field_validator("algorithms")
-    @classmethod
-    def validate_algorithm_allowlist(cls, algorithms: tuple[str, ...]) -> tuple[str, ...]:
-        """허용 알고리즘이 비어 있거나 안전하지 않은 `none`이면 거부합니다."""
-        if not algorithms:
-            raise ValueError("at least one JWT algorithm must be allowed")
-        if any(algorithm.casefold() == "none" for algorithm in algorithms):
-            raise ValueError("the unsecured JWT 'none' algorithm is not allowed")
-        return algorithms
+    # Backend의 사용자용 JWT_SECRET과 같은 환경별 값입니다. 관리자용
+    # ADMIN_SECRET은 절대 주입하지 않습니다 — 관리자 토큰은 거부 대상입니다.
+    # 하한 32자는 Backend(jjwt)가 기동을 거부하는 256비트 미만 키와 짝을
+    # 맞춘 것입니다 — 짧은 비밀은 잘못된 설정이므로 여기서도 기동을 막습니다.
+    jwt_secret: Annotated[SecretStr, Field(min_length=32)]
+    # 토큰을 발급한 Backend와 이 프로세스의 시계 차이를 허용하는 폭입니다.
+    # 0이면 발급 직후 토큰의 iat가 1초만 미래여도 거부되어, 시계가 어긋난
+    # 배포에서 신선한 토큰이 전부 실패하는 간헐 장애가 됩니다. 상한이 없으면
+    # 잘못 주입된 큰 값(무한대 포함)이 만료 검증을 무력화하므로 5분으로 막습니다.
+    clock_skew_leeway_seconds: Annotated[float, Field(ge=0, le=300)] = 30.0
 
 
 # 주소와 인증값은 배포 환경에서 환경변수로 주입합니다.

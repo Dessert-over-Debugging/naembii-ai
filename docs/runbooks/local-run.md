@@ -28,10 +28,10 @@ any required value is missing.
 environment: local
 
 auth:
-  # Replace with the backend dev auth server values to verify real tokens.
-  issuer: https://auth.example.test
-  audience: naembii-ai
-  jwks_url: https://auth.example.test/.well-known/jwks.json
+  # The backend's user JWT_SECRET for the target environment. To verify real
+  # backend dev tokens, use that server's value; for the local harness, use
+  # the harness default below ("Browser voice harness").
+  jwt_secret: local-harness-jwt-secret-for-dev-only
 
 backend:
   base_url: https://backend.example.test
@@ -85,7 +85,9 @@ Works with placeholder values and no external dependencies:
 
 Requires real dependencies:
 
-- Token verification: reachable JWKS (`auth.*`) issued by the backend auth.
+- Token verification is local (HS256 shared secret, no network), but accepting
+  a real token requires `auth.jwt_secret` to equal the backend's user
+  `JWT_SECRET` for that environment.
 - `session.attach`: the backend bootstrap API
   (`POST /internal/v1/ai-sessions/bootstrap`) must respond at
   `backend.base_url`.
@@ -98,7 +100,7 @@ Requires real dependencies:
 ## Browser voice harness (manual end-to-end test)
 
 `tests/manual/` contains an `adk web`-style harness: a local stub server
-(JWKS + token minting + mock recipe/home APIs backed by
+(backend-shaped HS256 token minting + mock recipe/home APIs backed by
 `tests/manual/mock_recipes.json` + recipe-aware backend bootstrap + WebSocket
 proxy that adds the `Authorization` header browsers cannot set) plus a browser
 page with a recipe picker, push-to-talk microphone capture (16 kHz PCM), 24 kHz
@@ -119,9 +121,8 @@ ID flow, and the audio format in client terms.
 
    ```yaml
    auth:
-     issuer: http://127.0.0.1:8800
-     audience: naembii-ai
-     jwks_url: http://127.0.0.1:8800/jwks.json
+     # Must equal the harness HARNESS_JWT_SECRET (this is its default).
+     jwt_secret: local-harness-jwt-secret-for-dev-only
    backend:
      base_url: http://127.0.0.1:8800
    ```
@@ -172,9 +173,11 @@ ID flow, and the audio format in client terms.
    `client_state` back to the model, so the answer would be right either
    way.
 
-The harness signing key is generated in memory at startup and never
-persisted. The harness is a manual development aid only — it is not part
-of pytest and must never run against production endpoints.
+The harness signs tokens with `HARNESS_JWT_SECRET` (HS256, same shape as the
+backend's access tokens). Its default is a local-development-only value; a
+deployment injects the real environment secret into both the harness and the
+AI server. The harness is a manual development aid only — it is not part of
+pytest and must never run against production endpoints.
 
 ## Stop / rollback
 
