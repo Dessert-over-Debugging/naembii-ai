@@ -89,9 +89,9 @@ product cooking session to completed, cancelled, or expired.
 ## Configuration, secrets, and hard-coding
 
 - Do not scatter mutable values in source code. Model IDs, provider settings,
-  endpoint URLs, JWT issuer/audience/JWKS settings, feature flags, audio limits,
-  rate limits, timeouts, retry policies, and operational thresholds belong in
-  typed settings or deployment configuration.
+  endpoint URLs, JWT verification algorithms and shared-secret references,
+  feature flags, audio limits, rate limits, timeouts, retry policies, and
+  operational thresholds belong in typed settings or deployment configuration.
 - Configuration has one typed entry point. Validate it at process startup and
   fail closed when required production configuration is missing.
 - Never commit credentials, tokens, private keys, AWS access keys, production
@@ -106,9 +106,38 @@ product cooking session to completed, cancelled, or expired.
 
 ## Security and privacy
 
-- Verify JWT signature, algorithm allowlist, issuer, audience, type, expiry, and
-  required claims before accepting a WebSocket session. Never decode a token
-  without verification.
+- Align client access-token verification with the current `../naembii-be`
+  contract until that backend contract is deliberately revised:
+  - The backend signs access JWTs with HS256. Its committed configuration uses a
+    30-minute access-token TTL, while the token's `exp` claim remains the source
+    of truth for an individual token.
+  - Access JWTs contain `sub` (user UUID), `role`, `iat`, and `exp`. They do not
+    currently contain `iss`, `aud`, `token_type`, or `kid`.
+  - `GUEST` and `MEMBER` tokens use the backend's user `JWT_SECRET`. `ADMIN`
+    tokens use a separate `ADMIN_SECRET`, and the backend rejects an `ADMIN`
+    role signed with the user key as well as a non-admin role signed with the
+    admin key.
+  - Refresh tokens are opaque 256-bit random values, not JWTs. The backend stores
+    only their SHA-256 hashes, and refresh tokens must never be sent to or
+    accepted by the AI service.
+- Verify WebSocket bearer tokens locally with the same user `JWT_SECRET` as the
+  backend. Pin the algorithm allowlist to exactly HS256; verify the signature and
+  require valid `exp`, `sub`, `iat`, and `role` claims; validate `sub` as a UUID;
+  accept only `GUEST` or `MEMBER`; and reject `ADMIN`. Never decode a token
+  without signature verification.
+- Do not add a JWKS endpoint, token-introspection API, or client-token forwarding
+  path solely for this integration. Do not require claims the backend does not
+  issue. Keep the existing local-verification boundary and inject the shared
+  secret through typed settings and deployment-managed secret configuration.
+- Give the AI service only the user `JWT_SECRET`, never `ADMIN_SECRET`. Both
+  services must receive the same environment-specific secret value, and a
+  rotation requires coordinated backend and AI rollout because existing access
+  tokens become invalid.
+- The accepted HS256 trade-off is explicit: compromise of the AI process can
+  expose the cryptographic ability to sign ordinary-user JWTs even though the AI
+  application exposes no token-issuing feature. For the current minimal backend
+  integration, treat the AI service and the backend's ordinary-user token issuer
+  as one trust boundary; the separate admin signing key remains outside it.
 - Authenticate backend internal API calls with a dedicated service identity; do
   not forward refresh tokens to the AI service.
 - Do not persist raw audio, transcripts, access tokens, authorization headers, or

@@ -5,7 +5,7 @@
 
 ## Now
 
-- (없음)
+- [ ] T-030 현행 Backend JWT 계약으로 AI 인증 최소 정렬 — 새 인증·JWKS·token-introspection API와 DB 변경 없이 `../naembii-be`가 현재 발급하는 HS256 access JWT를 AI가 로컬 검증한다. Backend 계약: 사용자 키 `JWT_SECRET`은 `GUEST`·`MEMBER`, 별도 `ADMIN_SECRET`은 `ADMIN`에 사용하고 키와 role 조합이 어긋난 토큰은 거부한다. access claim은 `sub`(UUID)·`role`·`iat`·`exp`이며 `iss`·`aud`·`token_type`·`kid`는 없고, refresh는 JWT가 아닌 256비트 불투명 토큰(SHA-256 해시만 DB 저장)이다. 최소 구현 범위: `AuthSettings`의 issuer/audience/JWKS/token-type 설정을 환경별 user shared secret으로 교체, `JwksSigningKeyResolver`를 제거하고 HS256만 허용하는 로컬 검증으로 변경, `exp`·`sub`·`iat`·`role` 필수 검증과 UUID 형식·`GUEST|MEMBER` allowlist 적용(`ADMIN` 거부), composition root와 배포 secret 주입 수정. AI에는 Backend와 같은 user `JWT_SECRET`만 주고 `ADMIN_SECRET`은 주지 않는다. 기존 WebSocket 인증·`VerifiedPrincipal`·backend bootstrap 서비스 자격증명·공개 이벤트·Backend API는 변경하지 않는다. Backend 모양의 유효/만료/다른 키/알고리즘 혼동/claim 누락·오형식/ADMIN 거부/토큰 비노출 테스트와 수동 하네스의 HS256 test secret 주입을 함께 갱신한다. 내부 테스트의 다중 Task가 같은 secret을 쓰도록 T-024의 배포 주입 범위도 이 작업과 함께 해소한다. 공유 키를 가진 AI 프로세스가 침해되면 일반 사용자 JWT 서명이 가능하다는 위험은 사용자 결정으로 수용하며, 관리자 키 분리와 30분 access TTL을 현재 완화책으로 둔다 (2026-08-01)
 
 ## Next
 - [ ] T-025 설정 소유권 정리 — `config.yaml` 제거, 값마다 소유자를 하나로. 근거: `config.yaml`은 이미지에 복사되므로(deploy/Dockerfile) 코드 기본값과 릴리스 주기가 같아 별도 계층이 유연성을 주지 못하고, 지금 fail-closed가 거꾸로임 — 프레임·큐·타임아웃 12개는 이미지가 항상 채워 줘 "필수"가 형식적이고, 정작 보편 기본값이 없어야 할 `max_connections`는 100 fallback으로 fail open. 정리 기준: 이식 가능한 가드레일 → 코드 기본값, 보편 정답 없는 값(자격증명·엔드포인트·모델·environment·max_connections) → 기본값 없는 필수, 환경마다 실제로 다른 값만 → 배포 오버라이드. 파급: config.py 12개 필드, config.yaml 삭제, Dockerfile COPY, config.local.yaml 템플릿 2곳(docs/runbooks/local-run.md·tests/README.md), tests/unit/test_config.py. 코덱스 자문 후 결정 (2026-07-26)
