@@ -21,7 +21,8 @@ _ALLOWED_ALGORITHMS = ("HS256",)
 # 키(ADMIN_SECRET)를 쓰는 관리자 토큰이므로 서명이 통과해도 거부합니다.
 # NOTE: admin은 요리비서를 사용할 필요가 없음
 _ALLOWED_ROLES = frozenset({"GUEST", "MEMBER"})
-# Backend access token이 항상 담는 claim입니다(iss·aud·token_type은 없습니다).
+# 현행 Backend access token이 항상 담는 필수 claim입니다
+# (iss·aud·token_type은 없습니다). 필수 claim 변경은 Backend 계약과 함께 진행합니다.
 _REQUIRED_CLAIMS = ("exp", "sub", "iat", "role")
 
 

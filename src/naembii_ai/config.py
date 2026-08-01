@@ -70,11 +70,12 @@ class AuthSettings(_ConfigurationModel):
     # ADMIN_SECRET은 절대 주입하지 않습니다 — 관리자 토큰은 거부 대상입니다.
     # 하한 32자는 Backend(jjwt)가 기동을 거부하는 256비트 미만 키와 짝을
     # 맞춘 것입니다 — 짧은 비밀은 잘못된 설정이므로 여기서도 기동을 막습니다.
+    # NOTE: JWT 검증 설정은 Backend access-token 계약과 함께 변경합니다.
     jwt_secret: Annotated[SecretStr, Field(min_length=32)]
-    # 토큰을 발급한 Backend와 이 프로세스의 시계 차이를 허용하는 폭입니다.
-    # 0이면 발급 직후 토큰의 iat가 1초만 미래여도 거부되어, 시계가 어긋난
-    # 배포에서 신선한 토큰이 전부 실패하는 간헐 장애가 됩니다. 상한이 없으면
-    # 잘못 주입된 큰 값(무한대 포함)이 만료 검증을 무력화하므로 5분으로 막습니다.
+    # 예를 들어 Backend 시각이 12:00:10이고 AI 시각이 12:00:00이면, 방금 발급한
+    # 토큰도 AI에는 미래의 토큰처럼 보입니다. 같은 리전을 사용해도 프로세스 간
+    # 시계가 잠시 어긋날 수 있어 30초를 허용합니다. 상한이 없으면 잘못 주입된
+    # 큰 값이 만료 검증을 약화하므로 최대 5분으로 제한합니다.
     clock_skew_leeway_seconds: Annotated[float, Field(ge=0, le=300)] = 30.0
 
 
