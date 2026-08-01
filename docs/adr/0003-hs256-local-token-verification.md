@@ -38,10 +38,12 @@ AI adapts its verification.
    backend's jjwt 256-bit floor, and clock skew tolerance is a bounded
    setting (`clock_skew_leeway_seconds`, default 30s, max 300s).
 5. The internal-test harness mints backend-shaped HS256 tokens with
-   `HARNESS_JWT_SECRET`; deployment injects one Secrets Manager value
-   (`user-jwt-secret`) into both containers. Tokens now survive task
-   replacement, multiple tasks can verify each other's tokens (T-024
-   resolved), and stop-before-start remains only as a cost choice.
+   `HARNESS_JWT_SECRET`; deployment injects one shared value
+   (`user-jwt-secret`, SSM Parameter Store — chosen over Secrets Manager on
+   2026-08-01: free standard parameters, no rotation machinery needed) into
+   both containers. Tokens now survive task replacement, multiple tasks can
+   verify each other's tokens (T-024 resolved), and stop-before-start remains
+   only as a cost choice.
 
 ## Consequences
 

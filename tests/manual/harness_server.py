@@ -47,8 +47,8 @@ AI_SERVER_WS_URL = os.environ.get("HARNESS_AI_SERVER_WS_URL", "ws://127.0.0.1:80
 TOKEN_TTL_SECONDS = int(os.environ.get("HARNESS_TOKEN_TTL_SECONDS", "3600"))
 # Backend의 사용자용 JWT_SECRET을 대신하는 HS256 서명 비밀입니다. AI 서버의
 # auth.jwt_secret과 같은 값이어야 하며, 기본값은 로컬 개발 전용입니다.
-# 배포는 Secrets Manager로 두 컨테이너에 같은 값을 주입합니다 — 주입을 잊으면
-# AI 서버가 이 기본값을 신뢰하지 않으므로 인증이 눈에 보이게 실패합니다.
+# 배포는 두 컨테이너에 같은 값을 주입합니다(주입 절차는 배포 런북 참고) —
+# 주입을 잊으면 AI 서버가 이 기본값을 신뢰하지 않아 인증이 눈에 보이게 실패합니다.
 HARNESS_JWT_SECRET = os.environ.get("HARNESS_JWT_SECRET", "local-harness-jwt-secret-for-dev-only")
 if len(HARNESS_JWT_SECRET) < 32:
     # AI 서버·Backend(jjwt)와 같은 하한입니다. 짧은 비밀로도 서명은 그럴듯하게

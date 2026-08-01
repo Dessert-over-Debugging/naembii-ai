@@ -52,3 +52,13 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   흡수되어 해소, 별도 완료 기록: docs/progress/T-024-harness-key-deployment-injection.md).
   최종 검증: 362 passed, ruff format·check, mypy, pre-commit 전부 통과.
 - Next: feat/backend-jwt-alignment → dev PR 생성
+
+## 2026-08-01T17:35:35+0900 배포 비밀 저장소를 Parameter Store로 변경
+
+- Decided: 배포 비밀 주입을 Secrets Manager 대신 SSM Parameter Store
+  (SecureString, 기본 aws/ssm 키)로 — 사용자 결정(2026-08-01). 근거: 표준
+  파라미터는 무료이고 이 배포에 로테이션 기능이 불필요. ECS `valueFrom`
+  주입 방식은 동일해 task definition 템플릿은 무변경, IAM은
+  `ssm:GetParameters`로 교체. adr: docs/adr/0003-hs256-local-token-verification.md
+- Done: 런북(internal-test-deploy) 절차 전체 교체, ADR-0003 문구 갱신,
+  하네스 주석은 저장소 중립 표현으로 변경. PR #18에 포함.
