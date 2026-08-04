@@ -1,327 +1,305 @@
 <div align="center">
 
-# 🍲 Naembii AI
+<img src="docs/assets/naembii-app-icon.png" width="168" alt="Naembii 앱 아이콘" />
 
-**실시간 음성 요리비서 AI 서비스**
+# Naembii AI
 
-요리하는 동안 손을 쓰지 않고 대화하는 음성 어시스턴트입니다.
-WebSocket 하나로 마이크 오디오를 받아 Gemini Live로 흘리고, 응답 음성과 전사를
-같은 연결로 되돌려 보냅니다.
+**요리하는 순간을 함께하는 실시간 음성 요리 어시스턴트**
 
-[![Python](https://img.shields.io/badge/Python-3.11%20~%203.14-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![uv](https://img.shields.io/badge/uv-managed-DE5FE9?style=flat-square&logo=uv&logoColor=white)](https://docs.astral.sh/uv/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?style=flat-square&logo=fastapi&logoColor=white)](src/naembii_ai/api/app.py)
-[![Google ADK](https://img.shields.io/badge/Google%20ADK-run__live-4285F4?style=flat-square&logo=google&logoColor=white)](src/naembii_ai/modules/cooking_assistant/adapters/adk_agent_session.py)
-[![Gemini Live](https://img.shields.io/badge/Gemini-Live%20API-8E75B2?style=flat-square&logo=googlegemini&logoColor=white)](docs/contracts/cooking-assistant-websocket-v1.md)
-[![Checks](https://img.shields.io/badge/checks-ruff%20%C2%B7%20mypy%20%C2%B7%20pytest-success?style=flat-square)](#-개발-워크플로)
-[![Status](https://img.shields.io/badge/status-pre--production-orange?style=flat-square)](#-현재-구현-상태)
+Naembii AI는 사용자의 말을 실시간으로 이해하고, 현재 레시피와 화면 상태에 맞춰
+음성 안내와 앱 동작을 제공하는 프로덕션 AI 서비스입니다.
 
-[**빠른 시작**](#-빠른-시작) · [**아키텍처**](#-아키텍처) · [**WebSocket 계약**](#-websocket-계약-v1)
-· [**iOS · 로컬 테스트 가이드**](tests/README.md) · [**문서**](docs/README.md)
+[![Python](https://img.shields.io/badge/Python-3.11–3.14-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![FastAPI](https://img.shields.io/badge/FastAPI-realtime-009688?style=flat-square&logo=fastapi&logoColor=white)](src/naembii_ai/api/app.py)
+[![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_Live-4285F4?style=flat-square&logo=google&logoColor=white)](src/naembii_ai/modules/cooking_assistant)
+[![AWS](https://img.shields.io/badge/AWS-ECS_Fargate-FF9900?style=flat-square&logo=amazonwebservices&logoColor=white)](deploy/README.md)
+[![Development](https://img.shields.io/badge/development-online-2EA44F?style=flat-square)](#현재-상태)
+
+[서비스 흐름](#서비스-흐름) · [빠른 시작](#빠른-시작) · [환경과 설정](#환경과-설정) · [배포](#배포) · [문서](#문서)
 
 </div>
 
 ---
 
-## 📌 이 서비스의 경계
+## Naembii AI 한눈에 보기
 
-| 원칙 | 의미 |
-| :--- | :--- |
-| 🚫 **제품 DB에 직접 접근하지 않는다** | ORM·드라이버·마이그레이션이 없습니다. 세션과 레시피는 **백엔드 내부 API**로만 받습니다. |
-| 🔌 **전송에 종속되지 않는다** | 지금은 WebSocket 음성이지만, 코어는 HTTP·비동기 작업 기능을 나중에 붙일 수 있게 분리돼 있습니다. |
-| 👥 **연결마다 완전히 독립적이다** | 큐·태스크·취소 상태·신뢰 문맥이 연결별로 생성됩니다. 전역 mutable 런타임이 없습니다. |
-| 📜 **계약이 먼저다** | 공개 이벤트는 [SwaggerHub Realtime 1.0.0](docs/contracts/cooking-assistant-websocket-v1.md) 기준이고, 모든 경계는 Pydantic으로 검증합니다. |
-| 🔐 **모델이 말한 ID는 신뢰하지 않는다** | 사용자·세션 식별은 검증된 Access Token의 `sub`와 백엔드 bootstrap 결과에서만 옵니다. |
+| | 하는 일 |
+| :---: | :--- |
+| 🎙️ | 사용자의 음성을 받아 Gemini Live와 실시간으로 대화합니다. |
+| 🍳 | Backend에서 검증된 요리 세션과 레시피를 받아 상황에 맞게 안내합니다. |
+| 📱 | 재생·단계 이동·타이머 같은 UI 명령을 보내고, 실제 실행 결과는 Client에서 돌려받습니다. |
+| 🔒 | Access Token을 로컬 검증하며 제품 DB에는 직접 연결하지 않습니다. |
+| 👥 | 사용자 연결마다 큐·태스크·취소 상태를 분리해 여러 세션을 동시에 처리합니다. |
 
----
+현재 첫 번째 기능은 **실시간 요리 음성 어시스턴트**입니다. 이후 AI 기능도 서로의
+도메인이나 공개 동작을 건드리지 않고 독립 모듈로 추가할 수 있도록 구성되어 있습니다.
 
-## 🏗 아키텍처
+## 서비스 흐름
 
-### 레이어 구조
-
-각 층은 아래 층의 **인터페이스**에만 의존합니다. ADK·Gemini 타입은 `adapters/`를 넘어오지 못합니다.
-
-```text
-        ┌────────────────────┐        ┌────────────────────┐
-        │   iOS 앱 (클라이언트) │        │  웹 테스트 하네스   │
-        └─────────┬──────────┘        └─────────┬──────────┘
-                  │                              │
-                  └──────────────┬───────────────┘
-                                 │
-              WSS  /v1/ai/realtime   +  Authorization: Bearer <access token>
-              ├─ text  : JSON 이벤트 (snake_case, 알 수 없는 필드는 거부)
-              └─ binary: PCM_S16LE mono  ↑ 16 kHz  /  ↓ 24 kHz
-                                 │
-══════════════════════════════════▼═══════════════════════════════════ AI 서버
-                                                                       ╷
-  api/v1/websocket.py       전송 경계 — 프레임 크기 검증, JSON 디코딩,   │  얇게
-  api/v1/protocol/          공개 계약 모델 (extra="forbid", frozen)     │  유지
-  api/v1/codec.py           text frame ↔ 검증된 이벤트                 ╵
- ─────────────────────────────────────────────────────────────────────────────
-  application/                                                         ╷
-    connection_lifecycle.py 상태 기계 · 턴 프레이밍 · 단일 cleanup 경로  │  업무
-    session_runtime.py      연결별 bounded 큐 · 태스크 소유권 · 역압     │  규칙
-    registry.py             프로세스/사용자별 동시 연결 한도             │
-    ports.py                ◀── SDK 차단선 (Protocol 정의)             ╵
- ─────────────────────────────────────────────────────────────────────────────
-  domain/session_context.py  신뢰된 세션 문맥      agent/prompt.py  프롬프트 조립
- ─────────────────────────────────────────────────────────────────────────────
-  adapters/                                                            ╷
-    jwt_token_verifier.py   HS256 공유 비밀 · exp/sub/iat/role 검증    │  외부
-    backend_bootstrap.py    POST /internal/v1/ai-sessions/bootstrap     │  연동
-    adk_agent_session.py    ADK run_live · LiveRequestQueue            ╵
-══════════╪═══════════════════════╪══════════════════════╪═══════════════════
-          ▼                       ▼                      ▼
-      (로컬 검증)            앱 백엔드 내부 API      Google ADK Runtime
-                          (제품 DB는 백엔드만 접근)          └─▶ Gemini Live
+```mermaid
+flowchart LR
+    C["📱 Naembii Client"] -->|"Access Token · 음성 · 화면 상태"| A["🍲 Naembii AI<br/>FastAPI · Realtime"]
+    A -->|"세션·레시피 조회"| B["🧱 Naembii Backend"]
+    B -->|"검증된 요리 문맥"| A
+    A <-->|"실시간 음성 대화"| G["✨ Google ADK<br/>Gemini Live"]
+    A -->|"음성 응답 · UI 명령"| C
 ```
 
-### 연결 1개 = 독립 런타임
+1. Client가 Backend에서 로그인하고 요리 세션을 시작합니다.
+2. Client가 Access Token과 함께 AI에 연결하면 AI가 토큰 서명을 로컬에서 검증합니다.
+3. AI는 Backend 내부 API로 세션과 레시피를 조회해 신뢰할 수 있는 요리 문맥을 만듭니다.
+4. 사용자의 음성과 최신 화면 상태를 Gemini Live에 전달하고 실시간 응답을 받습니다.
+5. 화면 조작이 필요하면 Client가 명령을 실행하며, AI는 그 결과를 바탕으로 대화를 이어갑니다.
 
-느린 연결 하나가 다른 사용자에게 영향을 주지 못하도록, 모든 큐에 상한이 있고
-초과하면 조용히 버리지 않고 **타입이 있는 실패**로 연결을 정리합니다.
+### 서비스별 책임
 
-```text
-  ┌─ 클라이언트 ──┐                                    ┌─ Gemini Live ─┐
-  │              │                                    │               │
-  │   마이크  ────┼──▶ _receive ──▶ LiveRequestQueue ──┼──▶  모델 입력  │
-  │              │    (발화 경계 검증)      (≤ 256)     │               │
-  │              │                                    │               │
-  │   스피커 ◀────┼─── outbound queue ◀── output pump ◀┼─── 모델 출력   │
-  │              │       (≤ 32)          (턴 프레이밍)  │               │
-  └──────────────┘            ▲                       └───────────────┘
-                              │  adapter output queue (≤ 64)
-                              │
-              어느 큐든 초과 → typed 실패 → 단일 cleanup 경로
-                              → 에이전트 세션 종료 → 레지스트리 슬롯 반환
+| 구성 요소 | 소유하는 것 | 소유하지 않는 것 |
+| :--- | :--- | :--- |
+| **Client** | 영상 위치, 현재 단계, 타이머, UI 명령 실행 결과 | 사용자 인증과 영구 요리 데이터 |
+| **Backend** | 인증·인가, 사용자, 레시피, 요리 세션의 영구 상태 | AI 실시간 연결과 모델 런타임 |
+| **AI** | 토큰 검증, 실시간 대화, 연결별 임시 런타임, 안전한 UI 명령 | 제품 DB와 영구 세션 상태 |
+
+> AI는 제품 DB에 직접 접근하지 않습니다. 사용자·레시피·세션 정보는 항상 Backend가
+> 검증한 내부 API 응답으로만 받습니다.
+
+## 빠른 시작
+
+처음 실행할 때는 로컬 테스트 하네스를 함께 사용하는 경로를 권장합니다. 하네스가
+로컬용 인증과 Backend 응답을 제공하므로 실제 Backend 없이도 음성 흐름을 확인할 수
+있습니다.
+
+### 1. 준비물
+
+- [uv](https://docs.astral.sh/uv/) — Python과 의존성 관리
+- Google AI Studio API Key 또는 Google Cloud Vertex AI 자격증명
+- 음성 테스트가 가능한 최신 브라우저
+
+### 2. 설치
+
+```bash
+git clone https://github.com/Dessert-over-Debugging/naembii-ai.git
+cd naembii-ai
+uv sync
+uv run pre-commit install --install-hooks
 ```
 
-### 정상 흐름 타임라인
+### 3. 로컬 설정 만들기
 
-```text
-클라이언트                         AI 서버                        Gemini Live
-    │                                │                                │
-    │──[핸드셰이크 + Bearer 토큰]────▶│ 토큰 검증 → 연결 슬롯 획득       │
-    │◀────────── HTTP 101 ───────────│ 상태: AWAITING_ATTACH           │
-    │                                │                                │
-    │──── session.attach ───────────▶│ 백엔드 bootstrap (세션·레시피)   │
-    │◀─ session.attached ────────────│ accepting_audio: false          │
-    │                                │──── run_live 시작 ────────────▶│
-    │◀─ assistant.ready ─────────────│ accepting_audio: true           │
-    │                                │                                │
-    │──── input_audio.started ──────▶│ (여기서 이전 응답은 중단됨)       │
-    │──── binary PCM 16 kHz ───────▶ │───────────────────────────────▶│
-    │──── input_audio.ended ────────▶│                                │
-    │◀─ input_audio.transcript ──────│                                │
-    │                                │◀────────── 응답 스트림 ─────────│
-    │◀─ response.started ────────────│ interaction_id 발급             │
-    │◀─ response.audio.started ──────│                                │
-    │◀─ binary PCM 24 kHz ×N ────────│ (response.transcript 섞여 도착)  │
-    │◀─ response.audio.ended ────────│                                │
-    │◀─ response.completed ──────────│                                │
-    │                                │                                │
-    │──── assistant.close ──────────▶│ 런타임 정리                     │
-    │◀─ assistant.closed ────────────│                                │
-    │◀────────── close 1000 ─────────│                                │
+저장소 루트에 `config.local.yaml`을 만듭니다. 이 파일은 `config.yaml`의 공통
+기본값 위에 로컬 값만 덮어씁니다.
+
+```yaml
+environment: local
+
+auth:
+  jwt_secret: local-harness-jwt-secret-for-dev-only
+
+backend:
+  base_url: http://127.0.0.1:8800
+  service_credential: local-dev-credential
+
+agent:
+  model: gemini-3.1-flash-live-preview
+
+server:
+  host: 127.0.0.1
+  port: 8000
+
+observability:
+  log_level: DEBUG
 ```
 
-> 💡 **끼어들기(barge-in)** 는 별도 이벤트가 없습니다. `input_audio.started`가
-> "이전 응답 중단 + 새 발화 시작"을 동시에 뜻하며, 중단된 턴에는
-> `response.audio.ended`와 `response.completed`를 보내지 않습니다.
+Google AI Studio를 사용한다면 저장소 루트의 `.env`에 API Key를 넣습니다.
 
----
+```dotenv
+GOOGLE_API_KEY=your-google-api-key
+```
 
-## 📁 디렉터리 구조
+`config.local.yaml`과 `.env`는 Git에서 제외됩니다. 실제 키나 토큰을 커밋하지 마세요.
+
+### 4. 실행
+
+터미널 두 개를 열고 저장소 루트에서 각각 실행합니다.
+
+```bash
+# Terminal 1 — 로컬 Backend·웹 테스트 하네스
+./tests/manual/harness_server.py
+```
+
+```bash
+# Terminal 2 — AI 서비스
+uv run --env-file .env naembii-ai
+```
+
+브라우저에서 [http://127.0.0.1:8800](http://127.0.0.1:8800)을 열고 토큰 발급부터
+마이크 입력, 음성 응답, UI 명령까지 확인할 수 있습니다.
+
+### 5. 상태 확인
+
+```bash
+curl http://127.0.0.1:8000/healthz
+curl http://127.0.0.1:8000/readyz
+```
+
+두 요청이 각각 `{"status":"ok"}`와 `{"status":"ready"}`를 반환하면 프로세스가
+정상적으로 요청을 받을 준비가 된 상태입니다.
+
+## 환경과 설정
+
+### 설정 우선순위
+
+실행 시에는 아래 순서로 앞의 값이 뒤의 값을 덮어씁니다.
+
+```text
+환경변수  >  배포 Secret 파일  >  config.local.yaml  >  config.yaml
+```
+
+- `config.yaml`: 저장소에 커밋되는 비밀이 아닌 공통 기본값
+- `config.local.yaml`: 개발자 PC에서만 사용하는 주소·모델·로컬 인증값
+- `NAEMBII_AI_*`: ECS나 CI처럼 파일 대신 환경변수로 주입하는 실행 설정
+- `.env`: 애플리케이션이 직접 읽지 않으며 `uv run --env-file .env ...`로 프로세스
+  환경변수에 올립니다.
+
+모든 설정은 시작할 때 타입과 필수값을 검사합니다. 필수 설정이 없거나 형식이 틀리면
+잘못된 상태로 실행하지 않고 즉시 종료합니다.
+
+### 꼭 알아야 할 설정
+
+| YAML 설정 | 환경변수 | 역할 |
+| :--- | :--- | :--- |
+| `environment` | `NAEMBII_AI_ENVIRONMENT` | `local`, `development`, `staging`, `production` 구분 |
+| `auth.jwt_secret` | `NAEMBII_AI_AUTH__JWT_SECRET` | Backend가 일반 사용자 JWT에 쓰는 환경별 `JWT_SECRET`과 같은 값 |
+| `backend.base_url` | `NAEMBII_AI_BACKEND__BASE_URL` | AI가 호출할 Backend의 기본 주소 |
+| `backend.service_credential` | `NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL` | AI → Backend 내부 API 호출 전용 자격증명 |
+| `agent.model` | `NAEMBII_AI_AGENT__MODEL` | 사용할 Gemini Live 모델 |
+| `server.host` / `server.port` | `NAEMBII_AI_SERVER__HOST` / `NAEMBII_AI_SERVER__PORT` | API 서버 바인딩 주소와 포트 |
+| `observability.log_level` | `NAEMBII_AI_OBSERVABILITY__LOG_LEVEL` | 애플리케이션 로그 수준 |
+
+`auth.jwt_secret`과 `backend.service_credential`은 용도가 다릅니다. 전자는 Client가
+보낸 사용자 토큰을 검증하고, 후자는 AI가 Backend를 호출할 때 자신을 인증합니다.
+
+### 환경별 실행 방식
+
+| 환경 | 설정·비밀 주입 | 실행 위치 | 용도 |
+| :--- | :--- | :--- | :--- |
+| **local** | `config.local.yaml` + `.env` | 개발자 PC, `uv run` | 빠른 개발·디버깅과 하네스 테스트 |
+| **development** | ECS 일반 환경변수 + SSM Parameter Store | AWS ECS Fargate | 실제 dev Backend·Client 통합 검증 |
+| **production** | prod 전용 ECS 설정 + prod 전용 SSM 경로 | 별도 AWS 리소스 | development에서 검증한 동일 이미지 digest 승격 |
+
+개발 환경은 [https://ai-dev.naembii.com](https://ai-dev.naembii.com)에 배포되어
+있습니다. production 환경은 아직 배포하지 않았으며, 준비할 때는 dev와 클러스터,
+서비스, ALB, 보안 그룹, 로그 그룹, 도메인, SSM 경로를 각각 분리합니다.
+
+배포 환경의 비밀값은 애플리케이션이 SSM을 직접 조회하지 않습니다. ECS가 Task를
+시작할 때 IAM execution role로 SecureString을 읽어 컨테이너 환경변수로 주입합니다.
+
+### 실제 Backend에 연결할 때
+
+로컬 하네스 대신 실제 Backend를 사용하려면 아래 세 값이 같은 환경을 바라보게
+설정해야 합니다.
+
+1. `backend.base_url`: 대상 Backend 주소
+2. `backend.service_credential`: Backend와 합의한 AI 서비스 전용 자격증명
+3. `auth.jwt_secret`: 해당 Backend의 일반 사용자용 `JWT_SECRET`과 같은 값
+
+관리자용 `ADMIN_SECRET`이나 refresh token은 AI에 전달하지 않습니다.
+
+### 로그와 추적
+
+- 모든 애플리케이션 로그는 stdout/stderr에 구조화된 JSON으로 기록됩니다.
+- AWS에서는 CloudWatch Logs가 컨테이너 로그를 수집합니다.
+- 서드파티 로그 원문은 `local`에서만 보입니다. 배포 환경의
+  `<foreign log body withheld>`는 오류가 아니라 민감 정보 노출을 막는 정상 동작입니다.
+- Langfuse 추적은 기본적으로 꺼져 있습니다. 활성화할 때는 public/secret key,
+  리전별 base URL, 세션 가명화 키, transcript 전송 여부를 모두 명시해야 합니다.
+
+## 프로젝트 구조
 
 ```text
 naembii-ai/
 ├── src/naembii_ai/
-│   ├── main.py                     프로덕션 엔트리포인트 (조립 + uvicorn)
-│   ├── config.py                   타입 기반 설정 단일 진입점 (시작 시 검증)
-│   ├── api/app.py                  FastAPI 앱 · lifespan · /healthz · /readyz
-│   ├── core/                       기능 간 공통 인프라 (현재 비어 있음)
-│   └── modules/cooking_assistant/  ◀── 첫 번째 AI 기능 모듈
-│       ├── api/v1/                 공개 WebSocket 계약과 전송 경계
-│       ├── application/            유스케이스 · 런타임 · 레지스트리 · 포트
-│       ├── domain/                 신뢰된 세션 문맥
-│       ├── agent/                  시스템 프롬프트 조립
-│       └── adapters/               JWT · 백엔드 · ADK 어댑터
-├── tests/                          단위 테스트 + 수동 하네스 → tests/README.md
-├── docs/                           계약 · ADR · 진행 기록 · 런북 → docs/README.md
-├── config.yaml                     공유 운영 기본값 (커밋 대상, 비밀값 금지)
-└── config.local.yaml               개인 로컬 값 (gitignore, 직접 생성)
+│   ├── api/                       # FastAPI 앱과 공통 API 경계
+│   ├── core/                      # 서비스 공통 인프라
+│   ├── modules/
+│   │   └── cooking_assistant/     # 요리 음성 어시스턴트 기능 전체
+│   │       ├── api/               # 실시간 전송 어댑터
+│   │       ├── application/       # 연결 생명주기와 유스케이스
+│   │       ├── domain/            # 신뢰 문맥과 도메인 규칙
+│   │       ├── agent/             # 프롬프트와 도구 정의
+│   │       └── adapters/          # Backend·JWT·ADK 외부 연동
+│   ├── config.py                  # 타입 기반 설정의 단일 진입점
+│   └── main.py                    # 프로세스 시작점
+├── tests/                         # 단위·통합·계약·수동 테스트
+├── docs/                          # 설계 결정, 운영 기록, 상세 가이드
+├── deploy/                        # Docker 이미지와 AWS 배포 규칙
+├── config.yaml                    # 환경 공통 기본값
+└── pyproject.toml                 # 의존성과 개발 도구 설정
 ```
 
-새 AI 기능은 `modules/` 아래 **별도 모듈**로 추가합니다. 요리비서 전용 프롬프트·도구·
-정책을 `core/`로 올리지 않습니다.
-
----
-
-## 🚀 빠른 시작
+## 개발 명령어
 
 ```bash
-# 1. 의존성 설치 (uv 전용 — pip 사용 금지)
-uv sync
+# 포맷·린트·타입·보안 등 전체 pre-commit 검사
+uv run pre-commit run --all-files
 
-# 2. 커밋/푸시 훅 설치 (최초 1회)
-uv run pre-commit install --install-hooks
+# 개별 정적 검사
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy src
 
-# 3. 로컬 설정 파일 생성 (gitignore 대상)
-#    필수 키: environment, auth.*, backend.*, agent.model
-#    템플릿은 docs/runbooks/local-run.md 참고
-$EDITOR config.local.yaml
-
-# 4. 실행
-uv run naembii-ai
-
-# 5. 확인
-curl http://127.0.0.1:8000/healthz   # {"status":"ok"}
-curl http://127.0.0.1:8000/readyz    # {"status":"ready"}
+# 프로젝트 검증 스크립트
+./test
 ```
 
-<details>
-<summary><b>실제 음성 왕복까지 확인하려면</b> (마이크 → AI → 스피커)</summary>
+의존성은 `uv`로만 관리합니다. 패키지를 추가할 때는 `uv add`, 개발 전용 패키지는
+`uv add --dev`를 사용하고 `pyproject.toml`과 `uv.lock`을 함께 커밋합니다.
 
-브라우저 하네스 또는 iOS 앱으로 端-to-端을 확인할 수 있습니다.
-백엔드·인증 서버·DB 없이 로컬 스텁으로 동작하며, 레시피 8개가 담긴 목업 데이터
-(`tests/manual/mock_recipes.json`)를 백엔드 API처럼 내려줍니다.
+## 배포
+
+하네스가 빠진 배포용 이미지는 아래 명령으로 빌드하고 ECR에 올립니다.
 
 ```bash
-./tests/manual/harness_server.py    # 터미널 1 — 스텁 서버 :8800
-uv run --env-file .env naembii-ai   # 터미널 2 — AI 서버 :8000
+./deploy/build-image production --push
 ```
 
-절차와 설정값 의미는 👉 **[tests/README.md](tests/README.md)** 에 정리돼 있습니다.
+이 스크립트는 clean worktree, 커밋 SHA 태그, 테스트, ECR 설정, CPU 플랫폼을
+검증합니다. 이미지 push 이후의 ECS Task Definition 개정과 서비스 롤아웃은 운영자가
+배포 시점을 선택해 진행합니다.
 
-</details>
+- development와 production은 `production` Docker target의 같은 검증된 이미지
+  digest를 사용할 수 있습니다.
+- 하네스가 포함된 `internal-test` 이미지는 개발·운영 환경으로 승격하지 않습니다.
+- `latest` 대신 immutable 커밋 태그와 digest를 사용합니다.
 
----
+환경 분리, AWS 이름 규칙, SSM 주입, ALB·ECS 검증 절차는
+[배포 운영 규칙](deploy/README.md)을 따릅니다.
 
-## 🔌 WebSocket 계약 v1
+## 현재 상태
 
-**엔드포인트** `wss://<host>/v1/ai/realtime` — 핸드셰이크에 `Authorization: Bearer <access token>` 필요
-
-<table>
-<tr><th align="left">클라이언트 → 서버</th><th align="left">서버 → 클라이언트</th></tr>
-<tr valign="top"><td>
-
-| 이벤트 | 시점 |
+| 영역 | 상태 |
 | :--- | :--- |
-| `session.attach` | 연결 직후 1회 (필수) |
-| `input_audio.started` | 발화 시작 + 이전 응답 중단 |
-| `input_audio.ended` | 발화 종료 |
-| `tool.result` | UI 명령 실행 결과 |
-| `assistant.close` | 정상 종료 요청 |
-| *binary* | PCM_S16LE **16 kHz** mono |
+| 실시간 음성 런타임, 토큰 검증, Backend bootstrap 어댑터, Client UI 명령 | ✅ AI 구현 완료 |
+| 구조화 로그, 안전한 배포 로그, Langfuse 추적 어댑터 | ✅ 구현 완료 |
+| AWS development 인프라와 상태 확인 endpoint | ✅ 배포·정상 응답 확인 (2026-08-04) |
+| 실제 Backend bootstrap 인증 및 Client 연결 전체 흐름 | 🚧 팀 간 통합 진행 중 |
+| production 환경 | ⏳ 미배포 — dev 검증 후 동일 이미지 digest 승격 예정 |
 
-</td><td>
+기능별 작업 현황과 남은 항목은 [작업 목록](docs/tasks.md)에서 관리합니다.
 
-| 이벤트 | 의미 |
+## 문서
+
+| 문서 | 언제 보면 되나요? |
 | :--- | :--- |
-| `session.attached` | 세션 검증 완료 (아직 오디오 불가) |
-| `assistant.ready` | **여기부터 오디오 전송 가능** |
-| `response.started` | 새 `interaction_id` 발급 |
-| `response.audio.started` / `.ended` | 오디오 구간 경계 |
-| `response.completed` | 턴 정상 완료 |
-| `input_audio.transcript` / `response.transcript` | 실시간 전사 조각 |
-| `tool.call` | UI 명령 실행 요청 |
-| `assistant.closed` | 텍스트 이벤트의 종단 |
-| *binary* | PCM_S16LE **24 kHz** mono |
-
-</td></tr>
-</table>
-
-**한도와 종료 코드**
-
-| 항목 | 값 | 초과 시 |
-| :--- | :--- | :--- |
-| text / binary 프레임 | 64 KiB (`max_*_frame_bytes`) | close `1009` |
-| 한 발화 누적 오디오 | 1 MiB ≈ 16 kHz 기준 32초 | close `1009` |
-| 프로토콜 위반 · attach 시간 초과 | — | close `1008` |
-| 서버 내부 오류 | — | close `1011` |
-| 정상 종료 | — | close `1000` |
-| 인증 실패 · 동시 연결 한도 초과 | — | **핸드셰이크 HTTP 403** (소켓 수락 전이라 close code 없음) |
-
-> ⚠️ 종료 코드 매핑은 아직 클라이언트 팀과 **미합의**입니다. 공개 명세는 오류 이벤트를
-> 의도적으로 제외하고 있어, 위 코드는 현재 AI 서버 내부 정책입니다.
-> 자세한 내용은 [계약 문서의 Open questions](docs/contracts/cooking-assistant-websocket-v1.md#open-questions).
-
----
-
-## ⚙️ 설정
-
-설정 입구는 `config.py` 하나이며, 시작 시 검증에 실패하면 **프로세스가 뜨지 않습니다**(fail-closed).
-
-우선순위 (높은 것이 이김):
-
-```text
-1. 환경변수     NAEMBII_AI_*   (중첩은 __ 로 연결: NAEMBII_AI_AGENT__MODEL)
-2. Secret 파일  배포 환경이 주입
-3. config.local.yaml            개인 로컬 값 · gitignore
-4. config.yaml                  공유 기본값 · 커밋 대상 · 비밀값 금지
-```
-
-Gemini 자격 증명(`GOOGLE_API_KEY` 또는 Vertex 변수)은 `google-genai`가 프로세스
-환경에서 직접 읽으므로 **의도적으로 `NAEMBII_AI_*` 설정에 포함하지 않습니다**.
-
-`.env` · `config.local.yaml` · 자격 증명은 절대 커밋하지 않습니다. `.env.example`도 만들지 않습니다.
-
----
-
-## 🧪 개발 워크플로
-
-```bash
-uv run pre-commit run --all-files   # 훅 전체
-uv run ruff format --check .        # 포맷
-uv run ruff check .                 # 린트
-uv run mypy src                     # 타입 (strict 계열 옵션)
-./test                              # 전체 테스트 (= uv run pytest -v tests)
-./test tests/unit/... -k websocket  # 일부만
-```
-
-`pre-commit`이 커밋 시 ruff, 푸시 시 mypy·pytest를 실행합니다.
-가상환경을 직접 활성화하지 말고 항상 `uv run`을 사용합니다.
-
-**변경 원칙** — 외부에서 관찰 가능한 동작을 바꾸면 같은 변경에서 계약 문서와 테스트를
-함께 고칩니다. 프롬프트·도구·안전 정책 변경은 평가 시나리오를 동반합니다.
-자세한 규칙은 [AGENTS.md](AGENTS.md).
-
----
-
-## 📊 현재 구현 상태
-
-| 기능 | 상태 |
-| :--- | :--- |
-| WebSocket v1 정상 흐름 (attach → ready → 턴 → closed) | ✅ 완료 |
-| 실시간 양방향 전사 | ✅ 완료 |
-| JWT 인증 (HS256 공유 비밀 로컬 검증 · exp/sub/iat/role · GUEST/MEMBER만 허용) | ✅ 완료 |
-| 백엔드 bootstrap 연동 | ✅ 완료 |
-| 연결별 격리 · bounded 큐 · 동시 연결 한도 | ✅ 완료 |
-| ADK `run_live` · Gemini Live 음성 왕복 | ✅ 완료 |
-| 끼어들기 | ✅ 완료 (대기 오디오·응답 이벤트 선별 폐기, 대기 UI 명령 취소) |
-| `tool.call` UI 명령 브리지 | ✅ 완료 — 영상·타이머·단계 이동 8종을 클라이언트가 실행하고 결과를 회신 |
-| 발화마다 갱신되는 `client_context`를 모델에 반영 | 🟡 도구 결과에 실린 실행 후 상태만 반영 — 발화 시점 문맥 주입은 미구현 |
-| 구조화(JSON) 로깅 · 메트릭 | ⛔ 미구현 |
-| 컨테이너 이미지 · CI · AWS 배포 | ⛔ 미구현 |
-
-전체 백로그와 우선순위는 [docs/tasks.md](docs/tasks.md)에 있습니다.
-
----
-
-## 📚 문서
-
-| 문서 | 내용 |
-| :--- | :--- |
-| [tests/README.md](tests/README.md) | **iOS·로컬 테스트 가이드** — 서버 띄우기부터 앱 연결까지 |
-| [docs/contracts/cooking-assistant-websocket-v1.md](docs/contracts/cooking-assistant-websocket-v1.md) | 공개 WebSocket 계약과 이벤트 순서 |
-| [docs/contracts/backend-internal-api.md](docs/contracts/backend-internal-api.md) | 백엔드 내부 API 계약 |
-| [docs/runbooks/local-run.md](docs/runbooks/local-run.md) | 로컬 실행 런북 |
-| [docs/tasks.md](docs/tasks.md) | 작업 상태 단일 진실 공급원 |
-| [docs/adr/](docs/adr/) | 결정 기록 (재작성 금지, supersede만) |
-| [AGENTS.md](AGENTS.md) | 엔지니어링 규칙 (아키텍처·보안·배포·품질) |
+| [로컬 실행 가이드](docs/runbooks/local-run.md) | 실제 Backend 연결, Vertex AI, 하네스 동작까지 자세히 볼 때 |
+| [테스트 가이드](tests/README.md) | 자동 테스트와 iOS·브라우저 수동 검증을 실행할 때 |
+| [배포 운영 규칙](deploy/README.md) | 이미지 push, 환경 분리, ECS·ALB·도메인 운영 시 |
+| [문서 인덱스](docs/README.md) | 설계 결정과 세부 기술 문서를 찾을 때 |
+| [Engineering Guide](AGENTS.md) | 서비스 경계, 보안, 개발 규칙을 확인할 때 |
 
 ---
 
 <div align="center">
-<sub>Dessert over Debugging · Naembii</sub>
+
+**Hands-free cooking, with context.**
+
 </div>
