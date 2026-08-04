@@ -296,3 +296,19 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - `input_other`가 갑자기 커지면 모달리티 분해가 오지 않는다는 뜻이고,
   그때는 단가표가 통째로 무력화됩니다
 - 남은 오차 13%는 압축된 턴을 0으로 처리한 것이 원인으로 보이며 과소 방향
+
+## 2026-08-04T13:35+09:00 development 배포
+
+- Done: 로컬 `.env`의 임시 가명키를 256비트 무작위 키로 교체하고, Langfuse
+  secret key와 함께 development SSM SecureString으로 등록했습니다. ECS execution
+  role에는 두 Parameter ARN의 `ssm:GetParameters` 권한만 추가했습니다.
+- Done: 기존 `naembii-ai-dev:2`와 Langfuse 항목 외 모든 설정이 같은 `:3`을
+  등록해 rolling update했습니다. 서비스 안정화 뒤 실행 중인 `:2`가 없음을
+  확인하고 해당 revision을 `INACTIVE`로 전환했습니다.
+- Verified: `:3` Task/container `RUNNING/HEALTHY`, ALB target `healthy`, 새 dev
+  ALB 직접 호출의 `/healthz`·`/readyz` 200, Langfuse 일본 리전 자격증명 인증
+  성공, CloudWatch `LANGFUSE_INIT_FAILED` 0건.
+- Boundary: 이번 배포에서는 실제 사용자 요리 세션을 만들지 않았으므로 새 ECS
+  태스크의 trace 생성은 다음 실제 세션에서 확인합니다. development의
+  `transcript_export_enabled=true`이며, 보존 기간·국외 이전 결정은 계속 T-028
+  범위입니다.

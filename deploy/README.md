@@ -134,6 +134,8 @@ development에서 사용하는 SSM 이름은 다음과 같다.
 | `GOOGLE_API_KEY` | `/naembii/dev/google-api-key` | Gemini provider 호출 |
 | `NAEMBII_AI_AUTH__JWT_SECRET` | `/naembii/dev/jwt-secret` | dev Backend의 일반 사용자용 `JWT_SECRET`과 동일; `ADMIN_SECRET` 금지 |
 | `NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL` | `/naembii/dev/ai-service-credential` | AI → Backend 내부 API 전용 Bearer 자격증명 |
+| `NAEMBII_AI_OBSERVABILITY__LANGFUSE__SECRET_KEY` | `/naembii/dev/langfuse-secret-key` | Langfuse 일본 리전 프로젝트 인증 |
+| `NAEMBII_AI_OBSERVABILITY__LANGFUSE__SESSION_PSEUDONYM_KEY` | `/naembii/dev/langfuse-session-pseudonym-key` | 세션·사용자 식별자 HMAC 가명화 |
 
 production은 같은 이름 구조의 `/naembii/prod/...`를 사용하되 **값은 development와
 분리**한다. JWT secret 회전은 기존 access token을 무효화하므로 Backend와 AI를
@@ -149,7 +151,14 @@ NAEMBII_AI_SERVER__PORT=8000
 NAEMBII_AI_BACKEND__BASE_URL=https://api-dev.naembii.com
 NAEMBII_AI_AGENT__MODEL=gemini-3.1-flash-live-preview
 NAEMBII_AI_REALTIME__MAX_CONNECTIONS=30
+NAEMBII_AI_OBSERVABILITY__LANGFUSE__ENABLED=true
+NAEMBII_AI_OBSERVABILITY__LANGFUSE__BASE_URL=https://jp.cloud.langfuse.com
+NAEMBII_AI_OBSERVABILITY__LANGFUSE__TRANSCRIPT_EXPORT_ENABLED=true
 ```
+
+Langfuse public key는 일반 태스크 환경변수로 주입하되 프로젝트 식별값을 이 문서에
+복제하지 않는다. secret key와 session pseudonym key만 위 SecureString 경로에서
+주입한다.
 
 `auth.jwt_secret`은 들어오는 client access JWT를 로컬 검증하고,
 `backend.base_url`과 `backend.service_credential`은 나가는 Backend 내부 API를
@@ -174,7 +183,7 @@ NAEMBII_AI_REALTIME__MAX_CONNECTIONS=30
 | 퍼블릭 서브넷 | `subnet-0d801ee1e6201088e` (2a), `subnet-0b6fe9275132f631d` (2b) |
 | ECS 클러스터 | `naembii-dev` |
 | ECS 서비스 | `naembii-ai-dev`, desired count `1` |
-| 태스크 정의 | `naembii-ai-dev:2`, Fargate Linux/ARM64, CPU 1024, memory 2048 |
+| 태스크 정의 | `naembii-ai-dev:3`, Fargate Linux/ARM64, CPU 1024, memory 2048 |
 | execution role | `naembii-ai-dev-execution-role` |
 | ALB | `naembii-ai-dev` (internet-facing) |
 | 리스너 | HTTP 80 → HTTPS 443 redirect, HTTPS 443 → dev 대상 그룹 |
@@ -200,6 +209,19 @@ production 기본값으로 복사하지 않는다.
 - CloudWatch에는 Uvicorn INFO 로그가 JSON으로 수집된다. 배포 환경의 서드파티
   원문이 `<foreign log body withheld>`인 것은 실패가 아니라 의도한 redaction이다.
 
+### 2026-08-04 Langfuse 설정 배포
+
+- 기존 이미지 digest를 유지하고 Langfuse 설정과 SSM 참조만 추가한
+  `naembii-ai-dev:3`으로 rolling update했다.
+- ECS deployment `COMPLETED`, Task/container `RUNNING/HEALTHY`, 새 ALB target
+  `10.0.25.227:8000` `healthy`를 확인했다.
+- 새 dev ALB를 SNI로 직접 호출해 `/healthz`, `/readyz`가 모두 200임을 확인했다.
+- Langfuse 일본 리전 자격증명 검증에 성공했고 CloudWatch에
+  `LANGFUSE_INIT_FAILED`가 없음을 확인했다. 실제 trace 생성은 다음 실제 요리
+  세션에서 별도로 확인한다.
+- 교체가 끝난 `naembii-ai-dev:2`는 실행 태스크가 없음을 확인한 뒤
+  `INACTIVE`로 전환했다.
+
 ### 아직 완료하지 않은 것
 
 - `ai-dev.naembii.com`은 아직 기존
@@ -220,7 +242,7 @@ production 기본값으로 복사하지 않는다.
 2. `./deploy/build-image production --push`로 ECR에 올린다.
 3. ECR 태그의 digest와 vulnerability scan 결과를 확인한다.
 4. `naembii-ai-dev` 태스크 정의의 새 revision을 만들고 **digest**를 교체한다.
-5. 일반 설정과 세 SSM 참조를 대조한다. 비밀값 자체는 조회하거나 복사하지 않는다.
+5. 일반 설정과 필요한 SSM 참조를 대조한다. 비밀값 자체는 조회하거나 복사하지 않는다.
 6. ECS 서비스 `naembii-ai-dev`를 새 revision으로 rolling update한다.
 7. deployment circuit breaker와 rollback을 켠다.
 8. 아래 검증을 통과하기 전에는 DNS나 기존 환경을 변경하지 않는다.
