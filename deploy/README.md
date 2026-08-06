@@ -173,13 +173,15 @@ NAEMBII_AI_ENVIRONMENT=production
 NAEMBII_AI_BACKEND__BASE_URL=https://api.naembii.com
 NAEMBII_AI_OBSERVABILITY__LANGFUSE__ENABLED=true
 NAEMBII_AI_OBSERVABILITY__LANGFUSE__BASE_URL=https://jp.cloud.langfuse.com
-NAEMBII_AI_OBSERVABILITY__LANGFUSE__TRANSCRIPT_EXPORT_ENABLED=false
+NAEMBII_AI_OBSERVABILITY__LANGFUSE__TRANSCRIPT_EXPORT_ENABLED=true
 ```
 
 production Langfuse는 별도 프로젝트를 사용한다. public key는 일반 환경변수,
 secret key와 production 전용 session pseudonym key는 `/naembii/prod/` SecureString으로
-주입한다. 명시적인 콘텐츠 반출 결정 전까지 production 전사·도구 콘텐츠는 내보내지
-않는다.
+주입한다. 2026-08-07 승인에 따라 production도 development와 동일하게 사용자·AI
+전사와 도구 인자·결과를 내보낸다. 원본 오디오, access token, 원본 사용자·요리 세션
+식별자는 내보내지 않는다. 현재 Langfuse Hobby 플랜은 30일 자동 삭제 정책을 제공하지
+않으므로 보존 정책을 충족하려면 유료 retention 설정 또는 별도 삭제 절차가 필요하다.
 
 Langfuse public key는 일반 태스크 환경변수로 주입하되 프로젝트 식별값을 이 문서에
 복제하지 않는다. secret key와 session pseudonym key만 위 SecureString 경로에서
@@ -265,7 +267,7 @@ production 기본값으로 복사하지 않는다.
 - `NAEMBII_AI_ENVIRONMENT=production`, Backend URL은
   `https://api.naembii.com`이다.
 - Google과 Langfuse는 production 전용 자격증명을 사용한다. Langfuse 콘텐츠
-  반출은 `false`로 두었다.
+  반출은 승인에 따라 `true`로 운영한다.
 
 ### 현재 production 리소스
 
@@ -275,7 +277,7 @@ production 기본값으로 복사하지 않는다.
 | public subnet | `subnet-0d801ee1e6201088e` (2a), `subnet-0b6fe9275132f631d` (2b) |
 | ECS 클러스터 | `naembii-prod` |
 | ECS 서비스 | `naembii-ai-prod`, desired count `1` |
-| 태스크 정의 | `naembii-ai-prod:1`, Fargate Linux/ARM64, CPU 1024, memory 2048 |
+| 태스크 정의 | `naembii-ai-prod:2`, Fargate Linux/ARM64, CPU 1024, memory 2048 |
 | execution role | `naembii-ai-prod-execution-role`, 필요한 SSM 5개 ARN만 읽기 허용 |
 | ALB | `naembii-ai-dev` 공유(legacy 이름) |
 | 임시 listener 규칙 | priority 10, `prod-verify.naembii.com` → `naembii-ai-prod` |
@@ -286,10 +288,23 @@ production 기본값으로 복사하지 않는다.
 ### 실제 검증 결과
 
 - ECS desired/running `1/1`, pending `0`, deployment `COMPLETED`, failed task `0`.
-- Task/container `RUNNING/HEALTHY`, 중지된 Task 없음.
-- ALB target `10.0.10.109:8000` `healthy`.
+- 현재 `naembii-ai-prod:2` Task/container `RUNNING/HEALTHY`, failed task `0`.
+- 현재 ALB target `10.0.5.106:8000` `healthy`.
 - `prod-verify.naembii.com`을 ALB에 직접 연결해 `/healthz`와 `/readyz` 모두 200 확인.
 - CloudWatch 시작 로그는 INFO뿐이며 설정·SSM·Langfuse 초기화 오류가 없다.
+
+### 2026-08-07 Langfuse 콘텐츠 반출 활성화
+
+- `naembii-ai-prod:1`을 그대로 복제하고
+  `NAEMBII_AI_OBSERVABILITY__LANGFUSE__TRANSCRIPT_EXPORT_ENABLED`만 `true`로 바꾼
+  `naembii-ai-prod:2`를 등록해 rolling update했다.
+- ECS deployment `COMPLETED`, desired/running `1/1`, pending `0`, failed task `0`과
+  `prod-verify`의 `/healthz`, `/readyz` 200을 다시 확인했다.
+- 이 설정은 사용자·AI 전사 텍스트와 도구 인자·결과를 production Langfuse
+  프로젝트로 내보낸다. 토큰·비용·상태 지표는 기존과 동일하게 유지한다.
+- Hobby 플랜의 30일 data access window는 자동 삭제 보장이 아니다. 서비스 약관의
+  30일 보존 요구를 만족하려면 Langfuse retention 지원 플랜 또는 검증 가능한 삭제
+  절차를 별도로 적용해야 한다.
 
 ### 전환 경계와 남은 검증
 
