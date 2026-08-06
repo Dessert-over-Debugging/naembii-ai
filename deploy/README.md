@@ -9,7 +9,7 @@ DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용�
 
 - 적용 리전: `ap-northeast-2` (서울)
 - 현재 AWS 계정: `348425780075`
-- 마지막 실제 상태 확인: `2026-08-01`
+- 마지막 실제 상태 확인: `2026-08-07`
 - 비밀값은 이 문서, Git, 이미지, 태스크 정의의 일반 환경변수에 기록하지 않는다.
 - AWS 리소스 생성·변경·삭제와 실제 배포는 사용자 명시 승인 후에만 수행한다.
 
@@ -30,13 +30,15 @@ DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용�
 | 구분 | 목적 | `NAEMBII_AI_ENVIRONMENT` | 이미지 | AI 주소 | Backend 주소 |
 | --- | --- | --- | --- | --- | --- |
 | local | 개인 개발·디버깅 | `local` | 로컬 소스 또는 `production` 로컬 빌드 | `http://127.0.0.1:8000` | 명시한 로컬 harness 또는 dev Backend |
-| internal-test | iOS/통합 테스트용 harness | 현재 `development` | `naembii-ai-internal-test` 저장소의 `internal-test` 이미지 | canonical: `ai-internal-test.naembii.com` (전환 전에는 기존 `ai-dev` 사용 중) | 같은 Task의 `http://127.0.0.1:8800` harness |
+| internal-test | iOS/통합 테스트용 harness | 현재 `development` | `naembii-ai-internal-test` 저장소의 `internal-test` 이미지 | 전용 ALB; canonical 도메인 미할당 | 같은 Task의 `http://127.0.0.1:8800` harness |
 | development | 실제 dev Backend와 통합하는 공유 개발 서버 | `development` | `naembii-ai` 저장소의 `production` 이미지 | `https://ai-dev.naembii.com` | `https://api-dev.naembii.com` |
-| production | 실제 사용자 트래픽 | `production` | development에서 검증한 **동일 digest** | 미확정; 생성 전 팀 승인 필요 | 미확정; 생성 전 Backend 팀 확인 필요 |
+| production | 실제 사용자 트래픽 | `production` | development에서 검증한 **동일 digest** | `https://ai.naembii.com` | `https://api.naembii.com` |
 
-production 도메인은 현재 Route 53에 존재하지 않는다. `ai.naembii.com`이나
-`api.naembii.com`처럼 그럴듯한 이름을 코드나 인프라에 먼저 넣지 말고, 실제
-레코드 생성 전에 팀이 확정한 값을 이 표에 기록한다.
+`ai-dev.naembii.com`과 `ai.naembii.com`은 같은 AI ALB를, `api-dev.naembii.com`과
+`api.naembii.com`은 같은 Backend ALB를 가리킨다. 환경별 트래픽은 DNS 레코드를
+교체하는 대신 HTTPS listener의 Host 규칙으로 나눈다. 전환 전 canonical prod
+호스트는 각 ALB의 default 규칙을 따라 development로 향하고, Backend와 AI의 prod
+Host 규칙을 함께 추가하는 순간 production으로 전환한다.
 
 ### 로그 가시성
 
@@ -56,25 +58,27 @@ production 도메인은 현재 Route 53에 존재하지 않는다. `ai.naembii.c
 - ACM 와일드카드 인증서 `*.naembii.com`
 - harness가 없는 ECR 저장소 `naembii-ai`
 - development에서 검증한 production 이미지의 immutable digest
+- 현재 팀이 승인한 VPC와 두 public subnet
+- 환경을 Host 규칙으로 나누는 AI ALB와 ALB 보안 그룹
 
 ### 환경마다 반드시 분리할 것
 
 - ECS 클러스터, 서비스 및 태스크 정의 패밀리
-- ALB, 대상 그룹 및 보안 그룹
+- 대상 그룹과 Task 보안 그룹
 - SSM Parameter Store 경로와 실제 값
 - CloudWatch 로그 그룹, 경보 및 보존 정책
-- Route 53 레코드
 - desired count, Auto Scaling, 네트워크 egress 및 배포 정책
 
 같은 ECS 클러스터에 있어야 서비스끼리 통신할 수 있는 것은 아니다. AI는
 `backend.base_url`의 versioned HTTP API로 Backend와 통신한다. 같은 환경의
 네트워크와 인증 계약이 맞으면 되고, 클러스터 공유를 기능 전제로 삼지 않는다.
 
-현재 development는 과거 internal-test 때 만든 VPC와 퍼블릭 서브넷을 재사용한다.
-이름에 `internal-test`가 남아 있지만 ID 기준으로 사용한다. production은 이 임시
-구성을 그대로 복제하지 않는다. 전용 VPC와 기존 VPC의 분리된 subnet 중 무엇을
-쓸지, private egress를 NAT와 VPC endpoint 중 어떻게 구성할지, 그 비용은 얼마인지
-먼저 결정한다. 같은 VPC를 선택하더라도 production subnet과 SG는 분리한다.
+development와 production은 현재 과거 internal-test 때 만든 VPC와 두 public
+subnet을 함께 사용한다. 이름에 `internal-test`가 남아 있지만 ID 기준으로 사용하고,
+각 Task에는 public IP를 할당한다. Backend production과 같은 모양으로 빠르게
+전환하고 NAT 비용을 피하기 위해 승인한 과도기 선택이다. Task 보안 그룹과 대상
+그룹은 환경별로 분리한다. private subnet과 NAT 또는 VPC endpoint로 옮길 때는 비용,
+외부 Provider egress, 장애 범위를 함께 다시 결정한다.
 
 ## 4. 리소스 이름 규칙
 
@@ -85,15 +89,17 @@ production 도메인은 현재 Route 53에 존재하지 않는다. `ai.naembii.c
 | ECS 클러스터 | `naembii-dev` | `naembii-prod` |
 | AI 서비스 | `naembii-ai-dev` | `naembii-ai-prod` |
 | 태스크 정의 | `naembii-ai-dev` | `naembii-ai-prod` |
-| ALB | `naembii-ai-dev` | `naembii-ai-prod` |
+| ALB | `naembii-ai-dev` | `naembii-ai-dev` 공유(legacy 이름) |
 | 대상 그룹 | `naembii-ai-dev` | `naembii-ai-prod` |
-| ALB 보안 그룹 | `naembii-ai-dev-alb-sg` | `naembii-ai-prod-alb-sg` |
-| Task 보안 그룹 | `naembii-ai-dev-task-sg` | `naembii-ai-prod-task-sg` |
+| ALB 보안 그룹 | `naembii-ai-dev-alb-sg` | `naembii-ai-dev-alb-sg` 공유 |
+| Task 보안 그룹 | `naembii-ai-dev-task-sg` | `naembii-ai-prod-sg` |
 | 로그 그룹 | `/ecs/naembii-ai-dev` | `/ecs/naembii-ai-prod` |
 | SSM 경로 prefix | `/naembii/dev/` | `/naembii/prod/` |
 
 internal-test는 기존 이름 `naembii-ai-internal-test-*`를 유지한다. 새 dev/prod
-리소스가 internal-test 리소스나 보안 그룹을 참조하지 않게 한다.
+Task가 internal-test Task 보안 그룹이나 대상 그룹을 참조하지 않게 한다. 공유 ALB의
+legacy `dev` 이름은 변경할 수 없으므로 실제 환경 경계는 listener 규칙, 대상 그룹,
+Task 보안 그룹을 기준으로 판단한다.
 
 ## 5. 이미지와 승격 규칙
 
@@ -103,8 +109,11 @@ internal-test는 기존 이름 `naembii-ai-internal-test-*`를 유지한다. 새
   함께 사용한다.
 - `naembii-ai-internal-test`: harness가 들어 있는 `internal-test` 타깃 전용이다.
 
-두 저장소 모두 immutable 태그와 push 시 이미지 스캔을 유지한다. `latest`를
-배포 기준으로 사용하지 않는다.
+두 저장소 모두 immutable 태그를 유지하고 `latest`를 배포 기준으로 사용하지 않는다.
+push 시 이미지 스캔은 운영 목표지만 `naembii-ai` 저장소의 현재 설정은 꺼져 있다.
+기존 승격 이미지에는 완료된 스캔 결과가 있으며, 설정 복구와 발견 항목 처리는
+[GitHub issue #19](https://github.com/Dessert-over-Debugging/naembii-ai/issues/19)에서
+추적한다.
 
 ### 빌드와 푸시
 
@@ -137,10 +146,11 @@ development에서 사용하는 SSM 이름은 다음과 같다.
 | `NAEMBII_AI_OBSERVABILITY__LANGFUSE__SECRET_KEY` | `/naembii/dev/langfuse-secret-key` | Langfuse 일본 리전 프로젝트 인증 |
 | `NAEMBII_AI_OBSERVABILITY__LANGFUSE__SESSION_PSEUDONYM_KEY` | `/naembii/dev/langfuse-session-pseudonym-key` | 세션·사용자 식별자 HMAC 가명화 |
 
-production은 같은 이름 구조의 `/naembii/prod/...`를 사용하되 **값은 development와
-분리**한다. JWT secret 회전은 기존 access token을 무효화하므로 Backend와 AI를
-조정 배포한다. service credential도 Backend와 AI 양쪽에 같은 환경의 값을
-주입하되 사용자 JWT secret과 재사용하지 않는다.
+production은 같은 이름 구조의 `/naembii/prod/...`를 사용해 **경로와 접근 권한을
+development에서 분리**한다. JWT secret 회전은 기존 access token을 무효화하므로
+Backend와 AI를 조정 배포한다. service credential은 현재 팀 계약에 따라 환경 간
+같은 값일 수 있어도 각 환경 경로에 별도로 저장하며, 사용자 JWT secret과는
+재사용하지 않는다.
 
 일반 설정은 태스크 정의에 명시적으로 넣는다. 현재 development 값은 다음과 같다.
 
@@ -155,6 +165,21 @@ NAEMBII_AI_OBSERVABILITY__LANGFUSE__ENABLED=true
 NAEMBII_AI_OBSERVABILITY__LANGFUSE__BASE_URL=https://jp.cloud.langfuse.com
 NAEMBII_AI_OBSERVABILITY__LANGFUSE__TRANSCRIPT_EXPORT_ENABLED=true
 ```
+
+현재 production은 같은 모델과 연결 상한을 사용하되 아래 값을 다르게 주입한다.
+
+```text
+NAEMBII_AI_ENVIRONMENT=production
+NAEMBII_AI_BACKEND__BASE_URL=https://api.naembii.com
+NAEMBII_AI_OBSERVABILITY__LANGFUSE__ENABLED=true
+NAEMBII_AI_OBSERVABILITY__LANGFUSE__BASE_URL=https://jp.cloud.langfuse.com
+NAEMBII_AI_OBSERVABILITY__LANGFUSE__TRANSCRIPT_EXPORT_ENABLED=false
+```
+
+production Langfuse는 별도 프로젝트를 사용한다. public key는 일반 환경변수,
+secret key와 production 전용 session pseudonym key는 `/naembii/prod/` SecureString으로
+주입한다. 명시적인 콘텐츠 반출 결정 전까지 production 전사·도구 콘텐츠는 내보내지
+않는다.
 
 Langfuse public key는 일반 태스크 환경변수로 주입하되 프로젝트 식별값을 이 문서에
 복제하지 않는다. secret key와 session pseudonym key만 위 SecureString 경로에서
@@ -222,19 +247,72 @@ production 기본값으로 복사하지 않는다.
 - 교체가 끝난 `naembii-ai-dev:2`는 실행 태스크가 없음을 확인한 뒤
   `INACTIVE`로 전환했다.
 
-### 아직 완료하지 않은 것
+### 현재 development 라우팅
 
-- `ai-dev.naembii.com`은 아직 기존
-  `naembii-ai-internal-test` ALB를 가리킨다.
-- 기존 ALB의 `/internal-test/v1/access-tokens`는 harness 8800으로 전달되므로,
-  레코드를 바로 바꾸면 그 주소를 쓰는 팀원의 테스트가 끊긴다.
-- 먼저 `ai-internal-test.naembii.com`을 기존 ALB에 연결하고 팀원이 테스트 주소를
-  옮긴 뒤, `ai-dev.naembii.com`을 새 `naembii-ai-dev` ALB로 전환한다.
-- 실제 `session.attach` 전체 검증은 Backend가
-  `POST /internal/v1/ai-sessions/bootstrap`과 service credential 검증을 구현한 뒤
-  수행한다. health/readiness 성공만으로 이 계약의 성공을 주장하지 않는다.
+- `ai-dev.naembii.com`과 `ai.naembii.com`은 모두 `naembii-ai-dev` ALB를 가리킨다.
+- HTTPS listener의 default 규칙은 `naembii-ai-dev` 대상 그룹으로 전달하므로,
+  production 전환 전 두 호스트 모두 development Task가 처리한다.
+- internal-test ALB와 Task는 별도 리소스로 남아 있다. 기존 테스트 사용자를 확인하기
+  전에는 정리하지 않는다.
 
-## 8. 반복 배포 절차
+## 8. 2026-08-07 production 인프라 배포 기록
+
+### 승격한 산출물과 실행 설정
+
+- development에서 검증한 커밋 `55ece37`, 이미지 digest
+  `sha256:611d7c30de820a590e355ef628502ec9235faf7e6844784711f8b8e8ee20388d`를
+  다시 빌드하지 않고 승격했다.
+- `NAEMBII_AI_ENVIRONMENT=production`, Backend URL은
+  `https://api.naembii.com`이다.
+- Google과 Langfuse는 production 전용 자격증명을 사용한다. Langfuse 콘텐츠
+  반출은 `false`로 두었다.
+
+### 현재 production 리소스
+
+| 항목 | 값 |
+| --- | --- |
+| VPC | `vpc-0475abc97aae2577b` (development와 공유) |
+| public subnet | `subnet-0d801ee1e6201088e` (2a), `subnet-0b6fe9275132f631d` (2b) |
+| ECS 클러스터 | `naembii-prod` |
+| ECS 서비스 | `naembii-ai-prod`, desired count `1` |
+| 태스크 정의 | `naembii-ai-prod:1`, Fargate Linux/ARM64, CPU 1024, memory 2048 |
+| execution role | `naembii-ai-prod-execution-role`, 필요한 SSM 5개 ARN만 읽기 허용 |
+| ALB | `naembii-ai-dev` 공유(legacy 이름) |
+| 임시 listener 규칙 | priority 10, `prod-verify.naembii.com` → `naembii-ai-prod` |
+| 대상 그룹 | `naembii-ai-prod`, IP target, HTTP 8000, health `/readyz` |
+| Task 보안 그룹 | `naembii-ai-prod-sg` (`sg-055e0607ba9d629e9`), 8000번을 공유 ALB SG에만 허용 |
+| 로그 그룹 | `/ecs/naembii-ai-prod`, 보존 7일 |
+
+### 실제 검증 결과
+
+- ECS desired/running `1/1`, pending `0`, deployment `COMPLETED`, failed task `0`.
+- Task/container `RUNNING/HEALTHY`, 중지된 Task 없음.
+- ALB target `10.0.10.109:8000` `healthy`.
+- `prod-verify.naembii.com`을 ALB에 직접 연결해 `/healthz`와 `/readyz` 모두 200 확인.
+- CloudWatch 시작 로그는 INFO뿐이며 설정·SSM·Langfuse 초기화 오류가 없다.
+
+### 전환 경계와 남은 검증
+
+- AI production 서버와 development 서버는 동시에 실행 중이다.
+- 현재 `ai.naembii.com`은 default 규칙으로 development를 향한다. Backend 팀이
+  `api.naembii.com`과 `ai.naembii.com`의 prod Host 규칙을 함께 추가해야 전환된다.
+- 전환 전 production AI는 `api.naembii.com`의 development Backend를 보므로 prod
+  JWT·product session을 이용한 완전한 E2E를 할 수 없다. 전환 직후 Backend 팀과
+  `session.attach`부터 음성·도구 왕복까지 확인한다.
+- E2E 성공 뒤 임시 `prod-verify` 규칙을 삭제한다.
+- 초기 서비스는 Task 1개, 프로세스 연결 상한 30개이며 Auto Scaling, alarm, WAF,
+  private egress는 아직 구성하지 않았다. 실제 트래픽 확대 전에 별도로 결정한다.
+
+### 알려진 이미지 위험
+
+- ECR 스캔은 CRITICAL 3, HIGH 5, MEDIUM 3을 보고했다. 대부분 runtime base의
+  Perl/OS 패키지 발견 항목이며 애플리케이션은 Perl을 직접 사용하지 않는다.
+- 사용자 승인으로 이 배포에서는 기존 검증 digest를 그대로 사용했다. 실제 도달
+  가능성 평가, 불필요한 Perl 제거 또는 base image 변경, scan-on-push 복구는
+  [GitHub issue #19](https://github.com/Dessert-over-Debugging/naembii-ai/issues/19)에서
+  후속 처리한다.
+
+## 9. 반복 배포 절차
 
 ### A. development에 새 버전 배포
 
@@ -260,38 +338,42 @@ production 기본값으로 복사하지 않는다.
 1~5는 인프라 배포 완료 조건이고, 6~7은 기능 배포 완료 조건이다. Backend 계약이
 준비되지 않았다면 두 상태를 섞지 말고 기능 검증 대기 사유를 기록한다.
 
-### C. DNS 전환
+### C. canonical Host 전환
 
-1. 새 ALB를 DNS 변경 없이 SNI/Host 기준으로 먼저 호출해 검증한다.
-2. 기존 레코드 사용자를 확인하고 필요하면 보존용 서브도메인을 먼저 만든다.
-3. Route 53의 기존 A alias를 새 ALB로 편집한다. 중복 A 레코드를 만들지 않는다.
-4. public DNS가 새 ALB를 반환하는지 확인한다.
-5. 도메인으로 health, readiness, WebSocket을 다시 검증한다.
-6. rollback 기간 동안 이전 ALB와 ECS revision을 삭제하지 않는다.
+1. production 대상 그룹을 임시 `prod-verify` Host 규칙으로 공유 ALB에 연결한다.
+2. DNS 변경 없이 SNI/Host 기준으로 health와 readiness를 먼저 검증한다.
+3. Backend와 AI ALB에 각각 `api.naembii.com`, `ai.naembii.com` prod Host 규칙을
+   같은 점검 시간대에 추가한다. default 규칙은 development로 유지한다.
+4. canonical 도메인으로 health, readiness, WebSocket 및 실제 prod session을
+   다시 검증한다.
+5. 성공 뒤 임시 `prod-verify` 규칙을 삭제한다.
+6. rollback은 prod Host 규칙을 제거해 canonical 호스트가 다시 default development
+   대상 그룹으로 향하게 한다.
 
 ### D. production 승격
 
 1. development에서 기능 검증까지 통과한 **동일 image digest**를 선택한다.
-2. production 전용 클러스터/ALB/TG/SG/SSM/log group과, 명시적으로 확정한
-   production 네트워크 경계를 사용한다.
+2. production 전용 클러스터/서비스/태스크 정의/TG/Task SG/SSM/log group과,
+   명시적으로 승인한 공유 ALB·VPC 경계를 사용한다.
 3. production Backend URL, JWT secret 및 service credential을 별도로 확인한다.
 4. desired count, Auto Scaling, alarm, private egress, WAF 및 로그 보존 기간을
    실제 트래픽 기준으로 확정한다. development 값을 그대로 복사하지 않는다.
 5. production 변경은 별도 사용자 승인과 점검 시간대를 거친다.
-6. canary 또는 rolling 검증 후 production DNS를 전환한다.
+6. canary 또는 rolling 검증 후 Backend와 AI의 canonical Host 규칙을 함께 전환한다.
 
-## 9. rollback과 정리
+## 10. rollback과 정리
 
 - 애플리케이션 rollback: ECS 서비스를 직전의 검증된 task definition revision으로
   되돌린다. 이미지는 digest로 고정되어 있어야 한다.
-- DNS rollback: 기존 A alias의 이전 ALB 대상을 기록해 두었다가 복원한다.
+- 트래픽 rollback: prod Host 규칙을 제거해 공유 ALB의 default development 대상
+  그룹으로 되돌린다. Route 53 alias를 바꾼 별도 변경이 있다면 그 대상도 복원한다.
 - secret 문제: 값을 로그나 문서로 복사하지 않는다. 잘못된 Parameter revision을
   복구하고 새 Task를 배포한다. JWT secret 변경은 Backend와 조정한다.
 - internal-test 삭제: 팀원이 `ai-dev` 기반 harness URL을 더 이상 사용하지 않고
   보존 도메인 전환까지 확인한 뒤에만 ALB, 대상 그룹, ECS, SG를 정리한다.
 - 삭제는 대상과 의존성을 읽기 전용으로 재확인하고 사용자 명시 승인 후 수행한다.
 
-## 10. 배포 기록 유지 방식
+## 11. 배포 기록 유지 방식
 
 실제 배포가 끝날 때마다 이 문서의 현재 리소스 표를 최신화하고 아래 형식으로
 짧은 기록을 추가한다.
