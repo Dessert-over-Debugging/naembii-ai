@@ -22,3 +22,9 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 ## 2026-08-08T02:02:48+0900 제외 범위 표기 정정
 
 - (corrects 2026-08-08T02:02:04+0900) 마지막 Next의 `T-020·T-022`는 저장소 task ID가 아니라 GitHub issue #20·#22를 뜻한다. 이 hotfix는 [issue #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21)만 다룬다.
+
+## 2026-08-08T02:22:15+0900 Langfuse Dev·Prod MCP 인증 정상화
+
+- (corrects 2026-08-08T02:02:04+0900) 사용자가 Langfuse 공식 UI에서 발급한 project-scoped 키로 Codex user config의 `langfuse_dev`와 `langfuse_prod` Authorization header를 각각 등록했다. 키·header 원문은 출력·Git·문서에 남기지 않았다.
+- Done: Observations API 읽기 전용 검증에서 `langfuse_dev`는 HTTP 200, project `cms3ajarg006oad0h9wmtgotv`, environment `development`; `langfuse_prod`는 HTTP 200, project `cmsedi3y600hyad0ctbu8rbms`, environment `production`을 반환했다.
+- Next: 현재 실행 중인 세션의 MCP tool inventory는 시작 시점 연결을 유지하므로 사용하지 않는다. 새 Codex 세션을 열어 `mcp__langfuse_dev__*`와 `mcp__langfuse_prod__*`가 함께 로드됐는지 확인한 뒤 T-032 조사를 재개한다.
