@@ -1,0 +1,37 @@
+# 모든 환경에서 공유하는 공개 운영 기본값입니다.
+# 환경변수는 같은 항목을 덮어쓸 수 있으며 비밀값은 이 파일에 추가하지 않습니다.
+
+backend:
+  # Backend 내부 API에 연결하고 응답을 기다리는 최대 시간입니다.
+  connect_timeout_seconds: 1.5
+  request_timeout_seconds: 3.0
+
+realtime:
+  # 연결 준비와 서비스 종료 시 무한정 기다리지 않도록 제한합니다.
+  attach_timeout_seconds: 5.0
+  shutdown_grace_seconds: 15.0
+
+  # 한 번에 받을 수 있는 텍스트와 오디오 프레임의 최대 크기입니다.
+  max_text_frame_bytes: 65536
+  max_binary_frame_bytes: 65536
+
+  # 한 발화(input_audio.started~ended)의 누적 오디오 상한입니다.
+  # 16kHz PCM_S16LE 기준 약 32초 분량입니다.
+  max_utterance_bytes: 1048576
+
+  # 사용자별 Runtime이 메모리에 보관할 입출력 항목 수입니다.
+  inbound_queue_capacity: 32
+  outbound_queue_capacity: 32
+
+  # UI 명령(tool.call) 하나가 클라이언트 결과를 기다리는 상한과 동시 대기 수입니다.
+  # 동기 도구라 대기 동안 모델 출력이 멈추므로 짧게 둡니다.
+  client_command_timeout_seconds: 3.0
+  max_pending_client_commands: 4
+
+  # 한 프로세스와 한 사용자에게 허용할 동시 연결 수입니다.
+  # aws 환경과 동시 사용자 수에 따라 조정 필요
+  max_connections: 100
+  max_connections_per_principal: 1 # 한 번에 하나의 연결만 유지 가능
+
+observability:
+  log_level: INFO

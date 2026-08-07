@@ -11,9 +11,36 @@
   added cleanly.
 - This repository never accesses the product database directly. Backend and
   client integrations are API contracts, not shortcuts around them.
-- Claude Skills are intentionally on hold. Do not create `.claude/skills/` unless
-  the user explicitly reopens that decision.
+- Repository-local Claude Skills are limited to the four workflow skills in
+  `.claude/skills/` (see "Agent workflow skills" below). Do not add or broaden
+  skills without explicit user approval.
 - Do not create `.env.example` or commit local secrets.
+- For any Docker image, ECR, ECS, ALB, Route 53, SSM, or AWS deployment work,
+  read `deploy/README.md` first. It is the source of truth for environment
+  boundaries, resource names, image promotion, cutover checks, and the current
+  deployment snapshot; update it in the same change when those facts change.
+- Commits: `<type>: <english> (<한국어>)` 한 줄, 작성자는 사용자 단독(AI
+  co-author 트레일러 금지), 커밋 메시지에 내부 태스크 ID(T-NNN) 금지 —
+  외부인이 읽어도 이해되는 문구만. (세부 규칙은 AGENTS.md)
+
+## Agent workflow skills
+
+The former hold on repository skills was lifted on 2026-07-23 (ADR-0001),
+scoped to these four development-workflow skills. A dedicated security/policy
+review skill remains intentionally out of scope. Every `AGENTS.md` that
+applies to a path (root through nested, cumulative; the nearer document wins
+on conflict) stays authoritative; skills operationalize those rules and never
+override them.
+
+- `naembii-tasks` — task IDs and current work state in `docs/tasks.md`. Start
+  every session by reading it, then the progress files of the Now tasks.
+- `naembii-progress` — material checkpoints, decisions, blockers, handoffs, and
+  completion evidence in append-only `docs/progress/T-NNN-<slug>.md`.
+- `naembii-docs` — ADRs, contract docs, architecture notes, and runbooks,
+  updated in the same change as the behavior they describe.
+- `codex-review` — independent read-only review via the Codex MCP before a
+  commit/PR or at a material checkpoint; Codex reports, Claude adjudicates and
+  applies accepted fixes.
 
 ## Start every implementation task
 

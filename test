@@ -1,0 +1,18 @@
+#!/usr/bin/env -S uv run --locked --script
+"""프로젝트의 pytest를 개발자와 CI가 같은 방식으로 실행합니다."""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+
+def main(arguments: list[str]) -> int:
+    """인자가 없으면 전체 테스트를, 있으면 선택한 pytest 대상을 실행합니다."""
+    pytest_arguments = ["-v", *(arguments or ["tests"])]
+    return int(pytest.main(pytest_arguments))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

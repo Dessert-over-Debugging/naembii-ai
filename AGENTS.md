@@ -11,6 +11,33 @@ Build the service so that a new AI capability can be added as an isolated
 application module without changing the cooking-assistant domain or its public
 contracts.
 
+The cooking assistant is only the first capability of this AI server. Do not
+design shared application infrastructure around cooking-only assumptions. Keep
+capability-specific prompts, tools, policies, contracts, and runtime behavior
+inside their module, while sharing only infrastructure that is genuinely common
+across capabilities.
+
+## Production concurrency and isolation
+
+- This service must support many users cooking concurrently in production; it
+  must never be designed as a single-user or single-session process.
+- Each active cooking-assistant runtime must own isolated inbound and outbound
+  queues, tasks, cancellation state, and trusted session context. Never use one
+  mutable global queue or runtime object for all users.
+- A slow, disconnected, or failing runtime must not block, cancel, corrupt, or
+  leak data into another runtime. Apply per-runtime backpressure and bounded
+  queues so one connection cannot consume unbounded process memory.
+- Connection and runtime registries are process-local operational state only.
+  Scope entries to an authorized live session, make concurrent access safe, and
+  remove them deterministically on disconnect, cancellation, provider failure,
+  and shutdown.
+- Configure and enforce process-wide and per-principal concurrency limits, then
+  reject or shed excess load with stable machine-readable errors. Do not rely on
+  a single process or sticky routing for correctness.
+- Per-runtime in-memory streaming queues are not a durable message-queue
+  architecture. Do not introduce a shared broker, distributed queue, or generic
+  orchestration framework unless a concrete capability requires one.
+
 ## Non-negotiable system boundaries
 
 - The AI service **must not connect to the product database**. Do not add an ORM,
@@ -62,9 +89,9 @@ product cooking session to completed, cancelled, or expired.
 ## Configuration, secrets, and hard-coding
 
 - Do not scatter mutable values in source code. Model IDs, provider settings,
-  endpoint URLs, JWT issuer/audience/JWKS settings, feature flags, audio limits,
-  rate limits, timeouts, retry policies, and operational thresholds belong in
-  typed settings or deployment configuration.
+  endpoint URLs, JWT verification algorithms and shared-secret references,
+  feature flags, audio limits, rate limits, timeouts, retry policies, and
+  operational thresholds belong in typed settings or deployment configuration.
 - Configuration has one typed entry point. Validate it at process startup and
   fail closed when required production configuration is missing.
 - Never commit credentials, tokens, private keys, AWS access keys, production
@@ -79,9 +106,38 @@ product cooking session to completed, cancelled, or expired.
 
 ## Security and privacy
 
-- Verify JWT signature, algorithm allowlist, issuer, audience, type, expiry, and
-  required claims before accepting a WebSocket session. Never decode a token
-  without verification.
+- Align client access-token verification with the current `../naembii-be`
+  contract until that backend contract is deliberately revised:
+  - The backend signs access JWTs with HS256. Its committed configuration uses a
+    30-minute access-token TTL, while the token's `exp` claim remains the source
+    of truth for an individual token.
+  - Access JWTs contain `sub` (user UUID), `role`, `iat`, and `exp`. They do not
+    currently contain `iss`, `aud`, `token_type`, or `kid`.
+  - `GUEST` and `MEMBER` tokens use the backend's user `JWT_SECRET`. `ADMIN`
+    tokens use a separate `ADMIN_SECRET`, and the backend rejects an `ADMIN`
+    role signed with the user key as well as a non-admin role signed with the
+    admin key.
+  - Refresh tokens are opaque 256-bit random values, not JWTs. The backend stores
+    only their SHA-256 hashes, and refresh tokens must never be sent to or
+    accepted by the AI service.
+- Verify WebSocket bearer tokens locally with the same user `JWT_SECRET` as the
+  backend. Pin the algorithm allowlist to exactly HS256; verify the signature and
+  require valid `exp`, `sub`, `iat`, and `role` claims; validate `sub` as a UUID;
+  accept only `GUEST` or `MEMBER`; and reject `ADMIN`. Never decode a token
+  without signature verification.
+- Do not add a JWKS endpoint, token-introspection API, or client-token forwarding
+  path solely for this integration. Do not require claims the backend does not
+  issue. Keep the existing local-verification boundary and inject the shared
+  secret through typed settings and deployment-managed secret configuration.
+- Give the AI service only the user `JWT_SECRET`, never `ADMIN_SECRET`. Both
+  services must receive the same environment-specific secret value, and a
+  rotation requires coordinated backend and AI rollout because existing access
+  tokens become invalid.
+- The accepted HS256 trade-off is explicit: compromise of the AI process can
+  expose the cryptographic ability to sign ordinary-user JWTs even though the AI
+  application exposes no token-issuing feature. For the current minimal backend
+  integration, treat the AI service and the backend's ordinary-user token issuer
+  as one trust boundary; the separate admin signing key remains outside it.
 - Authenticate backend internal API calls with a dedicated service identity; do
   not forward refresh tokens to the AI service.
 - Do not persist raw audio, transcripts, access tokens, authorization headers, or
@@ -141,6 +197,9 @@ product cooking session to completed, cancelled, or expired.
 
 - Use Python type hints for application code. Keep async I/O non-blocking and
   make ownership/cancellation of background tasks explicit.
+- Write all code comments in Korean. Keep them concise and use plain language so
+  a first-time reader can immediately understand what the code does and why it
+  exists; do not merely restate obvious syntax.
 - Run formatting, linting, type checking, unit tests, integration tests, and
   contract tests appropriate to the change before considering work complete.
 - Contract changes require: schema update, compatibility decision, backend/client
@@ -150,6 +209,13 @@ product cooking session to completed, cancelled, or expired.
   client command failure.
 - Prefer small vertical slices over broad untested scaffolding. Do not claim a
   dependency, external API, or deployment path works without exercising it.
+- Commit convention: one-line messages in the form
+  `<type>: <english summary> (<한국어 요약>)` with conventional types
+  (feat/fix/docs/test/chore/refactor). Write for readers outside this
+  repository's task board — never reference internal task IDs (T-NNN) in a
+  commit message; task traceability lives in `docs/progress/`. Commits are
+  authored solely under the human contributor's name with no AI co-author
+  trailers.
 - Do not perform AWS deployments, modify production data, or rotate credentials
   without explicit user approval.
 

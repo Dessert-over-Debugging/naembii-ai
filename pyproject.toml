@@ -17,18 +17,26 @@ dependencies = [
     "langfuse>=4.14.0,<5.0.0",
     # WebSocket·Backend API·도메인 경계의 검증 가능한 데이터 모델을 정의합니다.
     "pydantic>=2.13.0,<3.0.0",
-    # AWS가 주입한 환경변수와 비밀값을 하나의 typed Settings 객체로 검증합니다.
-    "pydantic-settings>=2.6.0,<3.0.0",
-    # Backend Access Token의 서명·issuer·audience 등을 안전하게 검증합니다.
-    "PyJWT[crypto]>=2.10.0,<3.0.0",
+    # YAML 기본값과 AWS가 주입한 환경변수·비밀값을 하나의 typed Settings 객체로 검증합니다.
+    "pydantic-settings[yaml]>=2.6.0,<3.0.0",
+    # Backend Access Token(HS256)의 서명과 필수 claim을 로컬에서 검증합니다.
+    # HS256은 표준 라이브러리 HMAC만 쓰므로 crypto extra가 필요 없습니다.
+    "PyJWT>=2.10.0,<3.0.0",
     # AWS 로그 수집에 적합한 구조화(JSON) 로그와 민감정보 redaction 기반을 제공합니다.
     "structlog>=24.4.0,<26.0.0",
     # FastAPI를 AWS 컨테이너에서 실행하는 ASGI 서버와 WebSocket 지원입니다.
     "uvicorn[standard]>=0.30.0,<1.0.0",
 ]
 
+[project.scripts]
+# 컨테이너 CMD와 로컬 실행에서 같은 프로덕션 엔트리포인트를 사용합니다.
+naembii-ai = "naembii_ai.main:main"
+
 [dependency-groups]
 dev = [
+    # 알고리즘 혼동 공격 테스트(RS256 서명 토큰 생성)에만 씁니다. 런타임
+    # 검증은 HS256뿐이라 프로덕션 의존성이 아닙니다.
+    "cryptography>=45.0.0,<50.0.0",
     # 정적 타입 검사로 API 계약과 async 코드의 회귀를 조기에 찾습니다.
     "mypy>=1.14.0,<2.0.0",
     # Git commit/push 전 공통 검사 실행을 자동화합니다. 훅 정의는 .pre-commit-config.yaml에 둡니다.
@@ -39,6 +47,10 @@ dev = [
     "pytest-asyncio>=0.25.0,<2.0.0",
     # 테스트 커버리지 측정과 CI 품질 기준에 사용합니다.
     "pytest-cov>=6.0.0,<8.0.0",
+    # Langfuse 어댑터가 실제로 만든 span 속성을 in-memory exporter로 검사합니다.
+    # 추적 기록은 SDK가 무엇을 실어 보내는지가 계약이라, 호출 횟수만 세면
+    # 값이 어긋나는 회귀를 잡지 못합니다.
+    "opentelemetry-sdk>=1.30.0,<2.0.0",
     # 실제 Backend 호출 없이 httpx 기반 내부 API 계약을 테스트합니다.
     "respx>=0.22.0,<1.0.0",
     # formatter, linter, import 정렬을 하나의 빠른 도구로 처리합니다.

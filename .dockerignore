@@ -1,0 +1,44 @@
+# 이미지에 들어갈 파일만 허용하는 allowlist입니다.
+# Dockerfile은 deploy/에 있지만 이 파일은 저장소 루트에 있어야 합니다 — 제외
+# 목록은 Dockerfile이 아니라 빌드 컨텍스트(=루트)의 속성이고, Dockerfile 옆에
+# 두는 <이름>.dockerignore는 BuildKit에서만 읽힙니다. 레거시 빌더로 빌드하면
+# 그 파일은 무시되고 아래 규칙 없이 컨텍스트 전체가 들어갑니다(실측 확인).
+# docker build는 .gitignore를 보지 않습니다. 작업 트리에 있는 .env와
+# config.local.yaml처럼 커밋하지 않는 로컬 비밀값이 빌드 컨텍스트로 실려
+# 이미지 레이어에 남는 것을 막으려고 기본을 "전부 제외"로 둡니다.
+# 새 파일을 이미지에 넣으려면 여기에 명시적으로 추가해야 합니다.
+*
+
+# 의존성 설치 입력
+!pyproject.toml
+!uv.lock
+
+# 서비스 소스와 모든 환경이 공유하는 운영 기본값
+!src
+!config.yaml
+
+# 내부 테스트 하네스가 실행 시 읽는 파일 세 개입니다(ADR 0002).
+# tests/ 전체를 넣지 않으려고 디렉터리를 한 단계씩 다시 허용합니다 —
+# docker는 제외된 디렉터리 안의 파일을 개별로 되살릴 수 없습니다.
+!tests
+tests/*
+!tests/manual
+tests/manual/*
+!tests/manual/harness_server.py
+!tests/manual/mock_recipes.json
+!tests/manual/harness.html
+
+# 허용한 경로 안에 섞여 들어오는 로컬 산출물과 에이전트 지침입니다.
+# `.so`는 .gitignore가 무시하는 탓에 `git status`에 뜨지 않아, 빌드 전 "작업
+# 트리가 깨끗한가" 확인을 통과하면서도 컨텍스트에는 실려 들어옵니다.
+**/__pycache__
+**/*.py[cod]
+**/*.so
+**/AGENTS.md
+**/CLAUDE.md
+
+# 허용한 디렉터리 안에 로컬 비밀값이 생기더라도 빌드 컨텍스트에 들어가지
+# 않도록 마지막에 다시 제외합니다(.dockerignore는 마지막에 일치한 규칙이 이깁니다).
+**/.env
+**/.env.*
+**/config.local.yaml

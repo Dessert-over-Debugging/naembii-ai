@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>naembii-ai 음성 하네스</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: -apple-system, "Apple SD Gothic Neo", sans-serif; margin: 0;
+         background: #14161a; color: #e8e8e8; display: grid;
+         grid-template-rows: auto auto auto 1fr; height: 100vh; }
+  header { padding: 12px 16px; background: #1d2026; display: flex; gap: 8px;
+           align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0 12px 0 0; color: #9ecbff; }
+  button { background: #2d3340; color: #e8e8e8; border: 1px solid #454c5c;
+           border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  #talk { background: #29513a; }
+  #talk.speaking { background: #d43f3f; }
+  #status { font-size: 12px; color: #9aa3b2; margin-left: auto; }
+  #playerBar { padding: 8px 16px; background: #232733; display: flex; gap: 8px;
+               align-items: center; flex-wrap: wrap; border-top: 1px solid #0b0d10; }
+  #playerBar button { padding: 6px 10px; font-size: 12px; }
+  #playerBar .hint { font-size: 12px; color: #8a93a5; margin-right: 4px; }
+  #stepLabel { font-size: 15px; color: #ffd479; min-width: 96px; text-align: center; }
+  #playerState { font-size: 12px; color: #9aa3b2; margin-left: auto; }
+  #transcripts { display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+                 background: #000; border-top: 1px solid #000; min-height: 120px; }
+  .pane { background: #191c21; padding: 10px 14px; overflow-y: auto; max-height: 22vh; }
+  .pane h2 { font-size: 12px; margin: 0 0 6px; color: #8a93a5; font-weight: 600; }
+  .pane .line { font-size: 14px; margin-bottom: 4px; }
+  .pane .live { color: #ffd479; }
+  #log { overflow-y: auto; padding: 10px 14px; font: 12px/1.6 ui-monospace, monospace;
+         background: #101216; }
+  .evt { white-space: pre-wrap; word-break: break-all; }
+  .evt .t { color: #6b7484; }
+  .evt.server .k { color: #7dd3a0; }
+  .evt.client .k { color: #9ecbff; }
+  .evt.audio .k { color: #c792ea; }
+  .evt.error .k { color: #ff7070; }
+</style>
+</head>
+<body>
+<header>
+  <h1>naembii-ai 음성 하네스</h1>
+  <select id="recipe" title="목업 레시피 선택"><option value="">레시피 불러오는 중…</option></select>
+  <button id="connect">연결</button>
+  <button id="talk" disabled>누르는 동안 말하기</button>
+  <button id="closeBtn" disabled>정상 종료</button>
+  <span id="status">대기</span>
+</header>
+
+<div id="playerBar">
+  <span class="hint">앱 화면 — 서버에 알리지 않고 바꿉니다</span>
+  <button id="stepPrev">◀ 이전 단계</button>
+  <b id="stepLabel">1단계</b>
+  <button id="stepNext">다음 단계 ▶</button>
+  <button id="playToggle">재생</button>
+  <button id="seekFwd">영상 +30초</button>
+  <button id="timerToggle">타이머 5분</button>
+  <span id="playerState"></span>
+</div>
+
+<div id="transcripts">
+  <div class="pane"><h2>사용자 발화 전사 (input_audio.transcript)</h2><div id="userPane"></div></div>
+  <div class="pane"><h2>AI 응답 전사 (response.transcript)</h2><div id="assistantPane"></div></div>
+</div>
+
+<div id="log"></div>
+
+<script>
+"use strict";
+// 레시피를 고르지 않았을 때 사용하는 기본 요리 세션입니다(하네스의 첫 레시피).
+const DEFAULT_COOKING_SESSION_ID = "01926abc-1234-7890-abcd-123456789001";
+const logEl = document.getElementById("log");
+const statusEl = document.getElementById("status");
+const recipeSelect = document.getElementById("recipe");
+const connectBtn = document.getElementById("connect");
+const talkBtn = document.getElementById("talk");
+const closeBtn = document.getElementById("closeBtn");
+const stepLabelEl = document.getElementById("stepLabel");
+const playerStateEl = document.getElementById("playerState");
+const playToggleBtn = document.getElementById("playToggle");
+const timerToggleBtn = document.getElementById("timerToggle");
+
+let ws = null;
+let micContext = null, micNode = null, micStream = null;
+let playContext = null, playhead = 0;
+let sentAudioBytes = 0, receivedAudioBytes = 0;
+// 재생 중인(예약된) 오디오 노드들. 끼어들기 때 한 번에 끊기 위해 들고 있습니다.
+const activeSources = new Set();
+// 끼어들기 이후 재생을 멈춘 상태와, 그 시점까지 본 interaction 식별자입니다.
+let ignoreAssistantAudio = false;
+let ignoredInteractionIds = new Set();
+const seenInteractionIds = new Set();
+// 발화가 끝나기 전에는 새 응답이 시작될 수 없으므로, 그 전에 오는 audio.started로는
+// 재생을 재개하지 않습니다(이미 전송된 옛 턴 이벤트가 늦게 도착하는 경우 방어).
+let awaitingUtteranceEnd = false;
+let droppedFrames = 0, droppedBytes = 0;
+
+function log(kind, label, detail) {
+  const row = document.createElement("div");
+  row.className = "evt " + kind;
+  const time = new Date().toISOString().slice(11, 23);
+  row.innerHTML = `<span class="t">${time}</span> <span class="k">${label}</span> ${detail ?? ""}`;
+  logEl.appendChild(row);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function appendTranscript(paneId, payload) {
+  const pane = document.getElementById(paneId);
+  let live = pane.querySelector(".line.live");
+  if (!live) { live = document.createElement("div"); live.className = "line live"; pane.appendChild(live); }
+  live.textContent += payload.text;
+  if (payload.finished) live.classList.remove("live");
+  pane.parentElement.scrollTop = pane.parentElement.scrollHeight;
+}
+
+function setStatus(text) { statusEl.textContent = text; }
+
+// ---------- 재생: 24kHz PCM_S16LE ----------
+function playChunk(arrayBuffer) {
+  if (!playContext) { playContext = new AudioContext({ sampleRate: 24000 }); playhead = playContext.currentTime; }
+  const int16 = new Int16Array(arrayBuffer);
+  if (int16.length === 0) return;
+  const float32 = new Float32Array(int16.length);
+  for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
+  const buffer = playContext.createBuffer(1, float32.length, 24000);
+  buffer.copyToChannel(float32, 0);
+  const source = playContext.createBufferSource();
+  source.buffer = buffer;
+  source.connect(playContext.destination);
+  // 끝난 노드는 바로 목록에서 지워, 긴 요리 세션에서도 목록이 커지지 않게 합니다.
+  source.onended = () => activeSources.delete(source);
+  activeSources.add(source);
+  playhead = Math.max(playhead, playContext.currentTime + 0.05);
+  source.start(playhead);
+  playhead += buffer.duration;
+}
+
+// 끼어들기 레퍼런스 ①: 재생을 즉시 끊고 예약된 버퍼를 모두 버립니다.
+function stopPlayback() {
+  for (const source of activeSources) {
+    source.onended = null;
+    try { source.stop(); } catch (error) { /* 이미 끝난 노드는 무시합니다. */ }
+  }
+  activeSources.clear();
+  if (playContext) playhead = playContext.currentTime;
+}
+
+// ---------- 마이크: 16kHz PCM_S16LE, 100ms 단위 전송 ----------
+const workletSource = `
+class PcmCapture extends AudioWorkletProcessor {
+  process(inputs) {
+    const channel = inputs[0][0];
+    if (channel) this.port.postMessage(channel.slice(0));
+    return true;
+  }
+}
+registerProcessor("pcm-capture", PcmCapture);
+`;
+
+async function startMic() {
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  micContext = new AudioContext({ sampleRate: 16000 });
+  const workletUrl = URL.createObjectURL(new Blob([workletSource], { type: "application/javascript" }));
+  await micContext.audioWorklet.addModule(workletUrl);
+  const source = micContext.createMediaStreamSource(micStream);
+  micNode = new AudioWorkletNode(micContext, "pcm-capture");
+  let pending = [];
+  let pendingSamples = 0;
+  micNode.port.onmessage = (event) => {
+    pending.push(event.data);
+    pendingSamples += event.data.length;
+    if (pendingSamples >= 1600) { // 16kHz 기준 100ms
+      const int16 = new Int16Array(pendingSamples);
+      let offset = 0;
+      for (const block of pending) {
+        for (let i = 0; i < block.length; i++) {
+          const v = Math.max(-1, Math.min(1, block[i]));
+          int16[offset++] = v < 0 ? v * 32768 : v * 32767;
+        }
+      }
+      pending = []; pendingSamples = 0;
+      if (ws && ws.readyState === WebSocket.OPEN && talkBtn.classList.contains("speaking")) {
+        ws.send(int16.buffer);
+        sentAudioBytes += int16.buffer.byteLength;
+        setStatus(`발화 중 · 보낸 오디오 ${(sentAudioBytes/1024).toFixed(0)}KB`);
+      }
+    }
+  };
+  source.connect(micNode);
+}
+
+function stopMic() {
+  micStream?.getTracks().forEach((track) => track.stop());
+  micContext?.close();
+  micContext = null; micNode = null; micStream = null;
+}
+
+// ---------- 목업 플레이어 상태 (클라이언트가 소유합니다) ----------
+// 서버는 이 상태를 저장하지 않고, client_context와 tool.result로만 알게 됩니다.
+const player = {
+  currentStepIndex: 0,
+  videoPositionMs: 0,
+  playbackState: "PAUSED",
+  timer: null, // { state, remainingMs }
+};
+// 고른 레시피의 단계 수입니다. 목록을 못 받으면 null이고 단계 상한을 두지 않습니다.
+let recipeStepCount = null;
+
+function clientContext() {
+  return {
+    current_step_index: player.currentStepIndex,
+    video_position_ms: player.videoPositionMs,
+    playback_state: player.playbackState,
+    timer: player.timer && { state: player.timer.state, remaining_ms: player.timer.remainingMs },
+  };
+}
+
+// ---------- tool.call 실행 레퍼런스 ----------
+// 앱은 명령을 실행한 뒤 반드시 tool.result를 회신해야 합니다. 서버는 짧은 상한
+// (기본 3초) 안에 회신이 없으면 실패로 처리하고 모델에 알립니다.
+const TOOL_HANDLERS = {
+  "player.play": () => { player.playbackState = "PLAYING"; },
+  "player.pause": () => { player.playbackState = "PAUSED"; },
+  "player.seek": (args) => { player.videoPositionMs = args.position_ms; },
+  "timer.start": (args) => { player.timer = { state: "RUNNING", remainingMs: args.duration_ms }; },
+  "timer.pause": () => {
+    if (!player.timer) throw new Error("TIMER_NOT_FOUND");
+    player.timer.state = "PAUSED";
+  },
+  "timer.resume": () => {
+    if (!player.timer) throw new Error("TIMER_NOT_FOUND");
+    player.timer.state = "RUNNING";
+  },
+  "timer.cancel": () => { player.timer = null; },
+  "cooking.step.go_to": (args) => { player.currentStepIndex = args.step_index; },
+};
+
+function handleToolCall(payload) {
+  const handler = TOOL_HANDLERS[payload.name];
+  let result;
+  if (!handler) {
+    // 앱이 모르는 명령도 회신해야 서버가 매달리지 않습니다.
+    result = { status: "FAILED", error_code: "UNSUPPORTED_COMMAND" };
+  } else {
+    try {
+      handler(payload.arguments || {});
+      // 성공 시에도 error_code를 null로 명시해야 합니다(계약상 필수 필드).
+      result = { status: "SUCCEEDED", error_code: null };
+    } catch (error) {
+      result = { status: "FAILED", error_code: String(error.message || "COMMAND_FAILED") };
+    }
+  }
+  log("client", "UI 명령 실행", `${payload.name} → ${result.status} · ${playerSummary()}`);
+  renderPlayerState();
+  sendEvent({
+    type: "tool.result",
+    payload: {
+      command_id: payload.command_id,
+      result,
+      // 실행 이후의 최신 상태를 함께 보냅니다(서버는 이 값을 모델에 돌려줍니다).
+      client_context: clientContext(),
+    },
+  });
+}
+
+function timerText() {
+  return player.timer
+    ? `${player.timer.state} ${Math.round(player.timer.remainingMs / 1000)}초`
+    : "없음";
+}
+
+function playerSummary() {
+  return `단계 ${player.currentStepIndex} · ${player.playbackState} · ${player.videoPositionMs}ms · 타이머 ${timerText()}`;
+}
+
+function renderPlayerState() {
+  // 화면에는 앱이 보여주는 번호(1부터)를, 로그에는 계약 그대로의 값(0부터)을 씁니다.
+  stepLabelEl.textContent =
+    `${player.currentStepIndex + 1}단계` + (recipeStepCount ? ` / ${recipeStepCount}` : "");
+  playToggleBtn.textContent = player.playbackState === "PLAYING" ? "일시정지" : "재생";
+  timerToggleBtn.textContent = player.timer ? "타이머 해제" : "타이머 5분";
+  playerStateEl.textContent =
+    `${player.playbackState} · 영상 ${Math.round(player.videoPositionMs / 1000)}초 · 타이머 ${timerText()}`;
+}
+
+// 사용자가 앱 화면을 직접 조작한 상황입니다. 서버로는 아무것도 보내지 않으므로
+// 모델은 다음 발화의 input_audio.started에 실리는 client_context로만 이 변화를
+// 알 수 있습니다. 발화 시점 문맥 주입이 실제로 도는지 눈으로 보는 지점입니다.
+function changeByUser(what, mutate) {
+  mutate();
+  renderPlayerState();
+  log("client", "화면 조작", `${what} → ${playerSummary()} (서버에 알리지 않음)`);
+}
+
+document.getElementById("stepPrev").onclick = () =>
+  changeByUser("이전 단계", () => {
+    player.currentStepIndex = Math.max(0, player.currentStepIndex - 1);
+  });
+
+document.getElementById("stepNext").onclick = () =>
+  changeByUser("다음 단계", () => {
+    const lastIndex = recipeStepCount === null ? Infinity : recipeStepCount - 1;
+    player.currentStepIndex = Math.min(lastIndex, player.currentStepIndex + 1);
+  });
+
+playToggleBtn.onclick = () =>
+  changeByUser("재생 상태", () => {
+    player.playbackState = player.playbackState === "PLAYING" ? "PAUSED" : "PLAYING";
+  });
+
+document.getElementById("seekFwd").onclick = () =>
+  changeByUser("영상 이동", () => { player.videoPositionMs += 30_000; });
+
+timerToggleBtn.onclick = () =>
+  changeByUser("타이머", () => {
+    player.timer = player.timer ? null : { state: "RUNNING", remainingMs: 300_000 };
+  });
+
+function sendEvent(event) {
+  ws.send(JSON.stringify(event));
+  log("client", "→ " + event.type);
+}
+
+// ---------- 목업 레시피 목록 ----------
+// 앱이 백엔드에서 레시피를 받아 요리를 시작하는 흐름을 하네스에서 흉내냅니다.
+async function loadRecipes() {
+  try {
+    const response = await fetch("/mock/v1/recipes");
+    const body = await response.json();
+    recipeSelect.innerHTML = "";
+    for (const recipe of body.recipes) {
+      const option = document.createElement("option");
+      option.value = recipe.cookingSessionId;
+      option.textContent = `${recipe.name} (${recipe.stepCount}단계)`;
+      // 단계 버튼이 레시피의 마지막 단계를 넘지 않도록 단계 수를 함께 들고 있습니다.
+      option.dataset.stepCount = String(recipe.stepCount);
+      recipeSelect.appendChild(option);
+    }
+    log("client", "목업 레시피 로드", `${body.recipes.length}개`);
+  } catch (error) {
+    recipeSelect.innerHTML = "<option value=''>목록 실패 — 기본 레시피 사용</option>";
+    log("error", "목업 레시피 로드 실패", String(error));
+  }
+  resetPlayerForSelectedRecipe();
+}
+
+// 레시피가 바뀌면 단계 수가 달라지므로 앱 화면 상태도 처음으로 되돌립니다.
+function resetPlayerForSelectedRecipe() {
+  recipeStepCount = Number(recipeSelect.selectedOptions[0]?.dataset.stepCount) || null;
+  player.currentStepIndex = 0;
+  player.videoPositionMs = 0;
+  player.playbackState = "PAUSED";
+  player.timer = null;
+  renderPlayerState();
+}
+
+recipeSelect.onchange = resetPlayerForSelectedRecipe;
+renderPlayerState();
+loadRecipes();
+
+// ---------- 연결 ----------
+connectBtn.onclick = async () => {
+  connectBtn.disabled = true;
+  try { await startMic(); }
+  catch (error) { log("error", "마이크 권한 실패", String(error)); connectBtn.disabled = false; return; }
+
+  ws = new WebSocket(`ws://${location.host}/proxy`);
+  ws.binaryType = "arraybuffer";
+
+  ws.onopen = () => {
+    setStatus("연결됨 · attach 전송");
+    const cookingSessionId = recipeSelect.value || DEFAULT_COOKING_SESSION_ID;
+    sendEvent({
+      type: "session.attach",
+      payload: { cooking_session_id: cookingSessionId, client_context: clientContext() },
+    });
+  };
+
+  ws.onmessage = (message) => {
+    if (message.data instanceof ArrayBuffer) {
+      receivedAudioBytes += message.data.byteLength;
+      if (ignoreAssistantAudio) {
+        // 끼어들기 레퍼런스 ②: 다음 응답의 audio.started 전까지 오는 오디오는 재생하지 않습니다.
+        droppedFrames += 1; droppedBytes += message.data.byteLength;
+        log("audio", "← binary audio 폐기", `${message.data.byteLength}B · 누적 ${droppedFrames}프레임`);
+        return;
+      }
+      log("audio", "← binary audio", `${message.data.byteLength}B (누적 ${(receivedAudioBytes/1024).toFixed(0)}KB)`);
+      playChunk(message.data);
+      return;
+    }
+    const event = JSON.parse(message.data);
+    log("server", "← " + event.type, JSON.stringify(event.payload));
+    const interactionId = event.payload?.interaction_id;
+    // 끼어들기 레퍼런스 ③: 재생 재개는 "새" interaction의 오디오부터입니다.
+    // 끼어들기 직전에 이미 시작된 응답의 audio.started로 재개하면 옛 음성이 다시 나옵니다.
+    if (event.type === "response.audio.started" && ignoreAssistantAudio
+        && !awaitingUtteranceEnd && !ignoredInteractionIds.has(interactionId)) {
+      ignoreAssistantAudio = false;
+      log("client", "재생 재개", `폐기 ${droppedFrames}프레임 ${(droppedBytes/1024).toFixed(1)}KB`);
+    }
+    if (interactionId) seenInteractionIds.add(interactionId);
+    if (event.type === "assistant.ready") { talkBtn.disabled = false; closeBtn.disabled = false; setStatus("READY — 말할 수 있음"); }
+    if (event.type === "tool.call") handleToolCall(event.payload);
+    if (event.type === "input_audio.transcript") appendTranscript("userPane", event.payload);
+    if (event.type === "response.transcript") appendTranscript("assistantPane", event.payload);
+    if (event.type === "assistant.closed") setStatus("서버가 종료를 확정함");
+  };
+
+  ws.onclose = (event) => {
+    log("server", "연결 종료", `code=${event.code}`);
+    setStatus(`종료됨 (code ${event.code})`);
+    talkBtn.disabled = true; closeBtn.disabled = true; connectBtn.disabled = false;
+    stopMic();
+    // 소켓이 닫히면 남은 예약 재생도 정리합니다.
+    stopPlayback();
+    ignoreAssistantAudio = false;
+  };
+  ws.onerror = () => log("error", "WebSocket 오류");
+};
+
+// ---------- 발화(push-to-talk) ----------
+function beginSpeaking() {
+  if (talkBtn.disabled || talkBtn.classList.contains("speaking")) return;
+  // 계약: input_audio.started를 보내기 "전에" 재생과 버퍼를 정리하고,
+  // 다음 응답의 audio.started 전까지 도착하는 어시스턴트 오디오는 재생하지 않습니다.
+  stopPlayback();
+  ignoreAssistantAudio = true;
+  awaitingUtteranceEnd = true;
+  ignoredInteractionIds = new Set(seenInteractionIds);
+  droppedFrames = 0; droppedBytes = 0;
+  talkBtn.classList.add("speaking");
+  sentAudioBytes = 0;
+  sendEvent({ type: "input_audio.started", payload: { client_context: clientContext() } });
+}
+function endSpeaking() {
+  if (!talkBtn.classList.contains("speaking")) return;
+  talkBtn.classList.remove("speaking");
+  awaitingUtteranceEnd = false;
+  sendEvent({ type: "input_audio.ended", payload: {} });
+  setStatus("응답 대기");
+}
+talkBtn.onmousedown = beginSpeaking;
+talkBtn.onmouseup = endSpeaking;
+talkBtn.onmouseleave = endSpeaking;
+talkBtn.ontouchstart = (event) => { event.preventDefault(); beginSpeaking(); };
+talkBtn.ontouchend = (event) => { event.preventDefault(); endSpeaking(); };
+
+closeBtn.onclick = () => sendEvent({ type: "assistant.close", payload: { reason: "user_closed" } });
+</script>
+</body>
+</html>
