@@ -141,16 +141,21 @@ production 배포는 development에서 검증한 digest를 **다시 빌드하지
 development 환경에 롤아웃**한다. main 머지가 곧 개발자의 dev 롤아웃 시점
 결정이다(ADR 0004). production 롤아웃은 이 워크플로가 하지 않는다.
 
-- AWS 인증은 장기 자격증명 없이 OIDC를 쓴다: IAM 자격 증명 공급자
-  `token.actions.githubusercontent.com`에 잡별 최소 권한 역할 두 개.
-- 두 역할 모두 신뢰 정책이
-  `repo:Dessert-over-Debugging/naembii-ai:ref:refs/heads/main` 실행만
-  허용한다 — 다른 리포·브랜치·PR 실행은 AWS가 거부한다.
-- `naembii-ai-ci-ecr-push-role`: `naembii-ai` 저장소 조회·푸시뿐.
-  `naembii-ai-internal-test`에는 푸시할 수 없다.
-- `naembii-ai-ci-dev-deploy-role`: dev 서비스 조회·갱신, 태스크 정의
-  조회·등록, dev execution role의 `iam:PassRole`(ECS tasks 한정), digest
-  조회뿐. production 리소스에는 어떤 권한도 없다.
+- AWS 인증은 IAM 사용자 `naembii-ai-ci`의 액세스 키를 GitHub 리포 Secrets
+  (`AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY`)로 주입해 쓴다. 원래 설계는
+  OIDC였지만, 이 계정을 통제하는 Innovation Sandbox SCP가 STS
+  (`AssumeRoleWithWebIdentity`)를 조직 수준에서 거부해 계정 안에서는 풀 수
+  없음을 2026-08-09 첫 실행 실패와 CloudTrail 거부로 확인했다.
+- `naembii-ai-ci` 사용자 권한은 두 인라인 정책뿐이다: `naembii-ai` 저장소
+  조회·푸시(`naembii-ai-internal-test`에는 푸시 불가), dev 서비스 조회·갱신 +
+  태스크 정의 조회·등록 + dev execution role `iam:PassRole`(ECS tasks 한정).
+  production 리소스에는 어떤 권한도 없다.
+- 장기 키의 트레이드오프: Free 플랜 private 리포라 Secrets를 브랜치로 제한할
+  수 없고 키 회전은 수동이다. 키 회전 시 새 액세스 키 발급 → Secrets 갱신 →
+  옛 키 비활성화 순서로 한다.
+- OIDC 자원(자격 증명 공급자, `naembii-ai-ci-ecr-push-role`,
+  `naembii-ai-ci-dev-deploy-role`)은 SCP가 STS를 허용하게 되면 되돌리기
+  위해 남겨 둔다. SCP 때문에 현재는 assume 자체가 불가능한 휴면 상태다.
 - 롤아웃 기준은 "서비스가 실행 중인" 태스크 정의이며 새 revision은 image
   digest 하나만 바꾼다. 같은 digest면 재배포하지 않는다. circuit breaker
   롤백을 켠 채 안정화를 기다린 뒤, PRIMARY가 새 revision인지와
