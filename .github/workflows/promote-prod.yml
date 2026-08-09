@@ -1,0 +1,128 @@
+# production 승격 워크플로 — 자동 트리거가 없고 사람이 Actions 탭에서 실행할
+# 때만 돈다(ADR 0004: prod 롤아웃 시점은 사람이 고른다). development가 지금
+# 실행 중인 digest를 재빌드 없이 그대로 production에 올리고, 성공하면 그
+# 커밋에 git tag와 GitHub Release를 만들어 prod 배포 이력을 남긴다.
+#
+# 실행 전제: deploy/README §9-B의 기능 검증(6·7 — WebSocket 왕복)을 dev에서
+# 사람이 마친 상태여야 한다. 이 워크플로는 그 확인을 대신하지 못한다.
+name: Promote to Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "릴리스 버전 (vX.Y.Z 형식, 예: v0.2.0)"
+        required: true
+        type: string
+
+# git tag·Release 생성에 쓰기 권한이 필요하다. AWS 권한은 Secrets의 prod 전용
+# 사용자(naembii-ai-ci-prod)가 갖고, dev 파이프라인 사용자와 분리되어 있다.
+permissions:
+  contents: write
+
+concurrency:
+  group: promote-prod
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 승격 대상 커밋(HEAD가 아닐 수 있음)에 태그를 달려면 전체 이력이 필요하다.
+          fetch-depth: 0
+
+      - name: Validate version input
+        run: |
+          V="${{ github.event.inputs.version }}"
+          [[ "$V" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "버전 형식은 vX.Y.Z 입니다: $V" >&2; exit 1; }
+          if git rev-parse -q --verify "refs/tags/$V" >/dev/null; then
+            echo "이미 존재하는 태그입니다: $V" >&2; exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.PROD_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.PROD_AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-2
+
+      # 승격 후보는 버튼을 누른 시점에 development가 "실행 중인" digest다.
+      # 사람이 digest를 입력하지 않게 해서 옮겨 적기 오류를 없애고, dev가
+      # 롤아웃 중이면 검증이 끝난 상태가 아니므로 멈춘다(낡은 승인 방지).
+      - name: Read the digest development is running
+        id: candidate
+        run: |
+          DEV=$(aws ecs describe-services --cluster naembii-dev --services naembii-ai-dev \
+            --region ap-northeast-2 --query 'services[0]' --output json)
+          if [ "$(jq '.deployments | length' <<<"$DEV")" != "1" ]; then
+            echo "development가 롤아웃 중입니다. 끝나고 검증한 뒤 승격하세요." >&2; exit 1
+          fi
+          DEV_TD=$(jq -r '.taskDefinition' <<<"$DEV")
+          IMAGE=$(aws ecs describe-task-definition --task-definition "$DEV_TD" --region ap-northeast-2 \
+            --query 'taskDefinition.containerDefinitions[0].image' --output text)
+          [[ "$IMAGE" == *"@sha256:"* ]] || { echo "dev 이미지가 digest 고정이 아닙니다: $IMAGE" >&2; exit 1; }
+          # 이 digest가 어느 커밋의 빌드인지 ECR 태그(커밋 SHA)로 되짚는다.
+          COMMIT=$(aws ecr describe-images --repository-name naembii-ai --region ap-northeast-2 \
+            --image-ids imageDigest="${IMAGE#*@}" \
+            --query 'imageDetails[0].imageTags[0]' --output text)
+          echo "승격 후보: $IMAGE (커밋 $COMMIT)"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+      # dev 파이프라인과 같은 원칙: 기준은 prod가 "실행 중인" 태스크 정의이고
+      # 새 revision은 image 하나만 바꾼다. prod 설정 변경은 사람의 별도 경로다.
+      - name: Register prod task definition with only the image changed
+        id: taskdef
+        run: |
+          CURRENT_ARN=$(aws ecs describe-services --cluster naembii-prod --services naembii-ai-prod \
+            --region ap-northeast-2 --query 'services[0].taskDefinition' --output text)
+          aws ecs describe-task-definition --task-definition "$CURRENT_ARN" --region ap-northeast-2 \
+            --query taskDefinition --output json > current-taskdef.json
+          CURRENT_IMAGE=$(jq -r '.containerDefinitions[0].image' current-taskdef.json)
+          if [ "$CURRENT_IMAGE" = "${{ steps.candidate.outputs.image }}" ]; then
+            echo "production이 이미 이 digest를 실행 중입니다. 승격할 것이 없습니다." >&2; exit 1
+          fi
+          jq --arg image "${{ steps.candidate.outputs.image }}" \
+            'del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                 .compatibilities, .registeredAt, .registeredBy)
+             | .containerDefinitions[0].image = $image' \
+            current-taskdef.json > new-taskdef.json
+          NEW_ARN=$(aws ecs register-task-definition --cli-input-json file://new-taskdef.json \
+            --region ap-northeast-2 --query 'taskDefinition.taskDefinitionArn' --output text)
+          echo "arn=$NEW_ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Roll out and wait until stable
+        run: |
+          aws ecs update-service --cluster naembii-prod --service naembii-ai-prod \
+            --task-definition "${{ steps.taskdef.outputs.arn }}" \
+            --deployment-configuration 'deploymentCircuitBreaker={enable=true,rollback=true},maximumPercent=200,minimumHealthyPercent=100' \
+            --region ap-northeast-2 > /dev/null
+          aws ecs wait services-stable --cluster naembii-prod \
+            --services naembii-ai-prod --region ap-northeast-2
+
+      # circuit breaker가 롤백해도 서비스는 "안정"이 되므로, PRIMARY가 새
+      # revision인지 확인해야 승격 성공이다. 성공 시에만 태그·릴리스를 만든다.
+      - name: Verify the new revision is live
+        run: |
+          DEPLOYED=$(aws ecs describe-services --cluster naembii-prod --services naembii-ai-prod \
+            --region ap-northeast-2 \
+            --query 'services[0].deployments[?status==`PRIMARY`]|[0].taskDefinition' --output text)
+          if [ "$DEPLOYED" != "${{ steps.taskdef.outputs.arn }}" ]; then
+            echo "롤아웃이 롤백되었습니다. PRIMARY=$DEPLOYED" >&2; exit 1
+          fi
+          curl -fsS https://ai.naembii.com/healthz
+          curl -fsS https://ai.naembii.com/readyz
+
+      # Releases 페이지가 곧 prod 배포 이력이 된다. 태그는 지금 HEAD가 아니라
+      # 승격된 이미지의 커밋에 단다(둘이 다를 수 있다).
+      - name: Tag and create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FULL_SHA=$(git rev-parse "${{ steps.candidate.outputs.commit }}")
+          gh release create "${{ github.event.inputs.version }}" \
+            --target "$FULL_SHA" \
+            --title "${{ github.event.inputs.version }}" \
+            --generate-notes

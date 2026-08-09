@@ -32,3 +32,10 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Done: 사용자 승인으로 휴면 OIDC 자원 3개 삭제 — 자격 증명 공급자 `token.actions.githubusercontent.com`, `naembii-ai-ci-ecr-push-role`, `naembii-ai-ci-dev-deploy-role`. 삭제 후 부재 확인. 복원 시 필요한 설정 내용(신뢰 조건: 이 리포 main의 sub 한정, 권한: 본 문서 앞 엔트리)은 이 진행 기록이 보존한다.
 - Decided: 태그·릴리스 자동화는 dev 배포에는 두지 않고 Phase 4 prod 승격 워크플로에서 수행(승격 시 버전 입력 → git tag + GitHub Release 자동 생성). 그 전까지 수동 태그는 불필요.
 - Next: 재실행 결과 확인(빌드 시간 실측) → Phase 4 prod 승격 워크플로.
+
+## 2026-08-09T23:55:18+0900 파이프라인 첫 성공과 Phase 4 구현
+
+- Done: run 31319269926 전체 성공 — 빌드 2분45초(QEMU, ARM 유료 러너 불필요 판정), dev 롤아웃 3분30초. dev가 `naembii-ai-dev:4`(커밋 c4ed39e digest)로 교체되어 미배포였던 #21 전사 가드·#22 타이머 상한이 dev에 반영됨.
+- Done: 예측된 필터 결함 실증 — deploy/README.md만 바꾼 docs 커밋(6ad98f5)이 `deploy/**` 필터에 걸려 세 번째 빌드·재배포를 유발. Phase 4 브랜치에서 필터를 `deploy/Dockerfile`·`deploy/build-image`·`deploy/ecs/**` 파일 단위로 좁힘.
+- Done: Phase 4 — 사용자 승인(분리안)으로 prod 전용 IAM 사용자 `naembii-ai-ci-prod` 생성(prod 서비스 갱신·태스크 정의·PassRole(prod exec, ECS 한정)·dev 서비스 읽기·ECR digest 조회만, dev 갱신 권한 없음), 키를 비출력 경로로 `PROD_AWS_*` Secrets 등록. `promote-prod.yml` 작성 — workflow_dispatch(버전 입력 vX.Y.Z 검증·중복 태그 거부), 승격 후보는 dev 실행 중 digest(사람 입력 없음, dev 롤아웃 중이면 중단, prod 동일 digest면 중단), image만 교체 승격, PRIMARY 검증·canonical 헬스 체크, 성공 시 해당 커밋에 git tag + GitHub Release 자동 생성.
+- Next: PR 생성·CI 통과 후 사용자 머지 → 사용자가 dev 기능 검증 후 첫 승격 실행.

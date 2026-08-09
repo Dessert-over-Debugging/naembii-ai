@@ -4,8 +4,9 @@
 name: Build and Deploy
 
 # main push 중 이미지 입력이 바뀐 경우만 실행한다. 경로 목록은 .dockerignore의
-# allowlist(이미지에 들어가는 파일)와 deploy/(Dockerfile·스크립트·플랫폼 출처)에서
-# 도출 — docs만 바뀐 커밋이 불필요한 빌드·배포(세션 종료)를 만들지 않게 한다.
+# allowlist(이미지에 들어가는 파일)와 이미지를 정의하는 deploy 파일에서 도출 —
+# 문서만 바뀐 커밋이 불필요한 빌드·배포(세션 종료)를 만들지 않게 한다.
+# deploy/README.md가 걸리지 않도록 deploy/는 통짜(**)가 아니라 파일 단위로 든다.
 on:
   push:
     branches: [main]
@@ -14,7 +15,9 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "config.yaml"
-      - "deploy/**"
+      - "deploy/Dockerfile"
+      - "deploy/build-image"
+      - "deploy/ecs/**"
       - ".dockerignore"
       - ".github/workflows/build-and-deploy.yml"
 

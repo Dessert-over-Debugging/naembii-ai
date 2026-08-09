@@ -153,6 +153,28 @@ development 환경에 롤아웃**한다. main 머지가 곧 개발자의 dev 롤
 - 장기 키의 트레이드오프: Free 플랜 private 리포라 Secrets를 브랜치로 제한할
   수 없고 키 회전은 수동이다. 키 회전 시 새 액세스 키 발급 → Secrets 갱신 →
   옛 키 비활성화 순서로 한다.
+
+### production 승격 (수동 버튼)
+
+production 롤아웃은 자동 트리거가 없다. Actions 탭의 `Promote to Production`
+워크플로를 사람이 실행(`Run workflow` + 버전 `vX.Y.Z` 입력)할 때만 돈다
+(`.github/workflows/promote-prod.yml`).
+
+- 실행 전제: §9-B의 기능 검증 6·7(WebSocket 왕복)을 development에서 사람이
+  마친 상태여야 한다. 워크플로가 대신 확인하지 못한다.
+- 승격 후보는 버튼 시점에 development가 **실행 중인** digest다. 사람이
+  digest를 입력하지 않으며, dev가 롤아웃 중이거나 prod가 이미 같은 digest면
+  멈춘다. 재빌드는 없다(§5의 승격 불변식).
+- 성공 기준은 dev와 동일: circuit breaker 롤백 켠 안정화 대기 → PRIMARY가 새
+  revision인지 확인 → canonical 호스트 `/healthz`·`/readyz`.
+- 성공하면 승격된 이미지의 커밋에 git tag를 달고 GitHub Release를 자동
+  생성한다(`--generate-notes`). Releases 목록이 곧 production 배포 이력이다.
+- AWS 권한은 prod 전용 IAM 사용자 `naembii-ai-ci-prod`
+  (Secrets `PROD_AWS_ACCESS_KEY_ID`·`PROD_AWS_SECRET_ACCESS_KEY`)로,
+  dev 파이프라인 사용자(`naembii-ai-ci`)와 분리한다. 권한: prod 서비스
+  조회·갱신, 태스크 정의 조회·등록, prod execution role
+  `iam:PassRole`(ECS tasks 한정), dev 서비스 읽기(승격 후보 확인),
+  digest→커밋 태그 조회. dev 서비스 갱신 권한은 없다.
 - OIDC 자원(자격 증명 공급자, `naembii-ai-ci-ecr-push-role`,
   `naembii-ai-ci-dev-deploy-role`)은 2026-08-09 사용자 결정으로 삭제했다.
   SCP가 STS를 허용하게 되면 OIDC 구성을 새로 만들어 되돌린다(설정 내용은
