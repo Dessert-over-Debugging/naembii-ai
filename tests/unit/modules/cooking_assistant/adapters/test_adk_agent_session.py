@@ -417,6 +417,7 @@ def create_agent_settings(
     live_output_queue_capacity: int = 8,
     live_input_queue_capacity: int = 8,
     upstream_ready_timeout_seconds: float = 1.0,
+    transcript_guard_enabled: bool = True,
 ) -> AgentSettings:
     return AgentSettings(
         model=model,
@@ -427,6 +428,7 @@ def create_agent_settings(
         live_output_queue_capacity=live_output_queue_capacity,
         live_input_queue_capacity=live_input_queue_capacity,
         upstream_ready_timeout_seconds=upstream_ready_timeout_seconds,
+        transcript_guard_enabled=transcript_guard_enabled,
     )
 
 
@@ -1190,6 +1192,236 @@ async def test_single_shot_final_transcript_keeps_its_text() -> None:
     collected = await collect_outputs(session, 1)
 
     assert collected == [AgentTranscript(source="user", text="다음 단계 알려줘", finished=True)]
+    await session.close()
+
+
+# 내부 도구 응답이 전사로 흘러나온 형태의 합성 예시입니다. 실제 사고의
+# 원문은 의도적으로 어디에도 저장하지 않습니다.
+_LEAKY_TRANSCRIPT_TEXT = "response:player.pause{video position ms 12345"
+
+# 가드가 차단 전환 시점에 내보내는 빈 완료 신호입니다.
+_SANITIZED_FINISHED = AgentTranscript(source="assistant", text="", finished=True, sanitized=True)
+
+
+async def test_leaky_assistant_transcript_is_replaced_by_empty_sanitized_finished() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(output_transcription=FakeTranscription("다음은", False)),
+            FakeAdkEvent(output_transcription=FakeTranscription(_LEAKY_TRANSCRIPT_TEXT, False)),
+            # 차단 이후의 정상 델타도 같은 턴이므로 함께 버려져야 합니다.
+            FakeAdkEvent(output_transcription=FakeTranscription(" 두부입니다.", False)),
+            # 사용자 전사는 가드와 무관하게 계속 흘러야 합니다.
+            FakeAdkEvent(input_transcription=FakeTranscription("잠깐만", False)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    collected = await collect_outputs(session, 3)
+
+    assert collected == [
+        AgentTranscript(source="assistant", text="다음은", finished=False),
+        _SANITIZED_FINISHED,
+        AgentTranscript(source="user", text="잠깐만", finished=False),
+    ]
+    await session.close()
+
+
+async def test_provider_finished_after_a_blocked_turn_never_emits_the_raw_text() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(output_transcription=FakeTranscription(_LEAKY_TRANSCRIPT_TEXT, False)),
+            # 차단된 델타는 전달되지 않았으므로, 이 finished를 기존 공식대로
+            # 처리하면 누적 원문이 그대로 나갑니다. 가드는 이를 통째로 버려야
+            # 합니다.
+            FakeAdkEvent(output_transcription=FakeTranscription(_LEAKY_TRANSCRIPT_TEXT, True)),
+            FakeAdkEvent(input_transcription=FakeTranscription("다음 단계", False)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    collected = await collect_outputs(session, 2)
+
+    assert collected == [
+        _SANITIZED_FINISHED,
+        AgentTranscript(source="user", text="다음 단계", finished=False),
+    ]
+    await session.close()
+
+
+async def test_leak_in_single_shot_final_transcript_is_blocked() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            # 델타 없이 최종본 한 번만 오는 패턴에서도 원문이 나가면 안 됩니다.
+            FakeAdkEvent(output_transcription=FakeTranscription(_LEAKY_TRANSCRIPT_TEXT, True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    collected = await collect_outputs(session, 1)
+
+    assert collected == [_SANITIZED_FINISHED]
+    await session.close()
+
+
+async def test_transcript_guard_resets_at_turn_complete() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            audio_event(),
+            FakeAdkEvent(output_transcription=FakeTranscription(_LEAKY_TRANSCRIPT_TEXT, False)),
+            FakeAdkEvent(turn_complete=True),
+            audio_event(),
+            FakeAdkEvent(output_transcription=FakeTranscription("이제 두부를 넣으세요.", False)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    # 리셋 회귀가 생기면 마지막 전사가 영영 오지 않으므로 대기에 상한을 둡니다.
+    collected = await asyncio.wait_for(collect_outputs(session, 7), timeout=1.0)
+
+    assert collected == [
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x01\x02"),
+        _SANITIZED_FINISHED,
+        AgentTurnCompleted(),
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x01\x02"),
+        # 턴 경계에서 가드가 초기화돼 다음 턴의 정상 전사는 그대로 흐릅니다.
+        AgentTranscript(source="assistant", text="이제 두부를 넣으세요.", finished=False),
+    ]
+    await session.close()
+
+
+async def test_guard_resets_at_turn_complete_even_when_no_turn_was_open() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            # 오디오 없이 전사만 새면 공개 턴은 열리지 않은 상태입니다.
+            FakeAdkEvent(output_transcription=FakeTranscription(_LEAKY_TRANSCRIPT_TEXT, False)),
+            FakeAdkEvent(turn_complete=True),
+            FakeAdkEvent(output_transcription=FakeTranscription("정상 안내입니다.", False)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    # 리셋 회귀가 생기면 두 번째 출력이 영영 오지 않으므로 대기에 상한을 둡니다.
+    collected = await asyncio.wait_for(collect_outputs(session, 2), timeout=1.0)
+
+    # 열린 턴이 없어 AgentTurnCompleted는 나가지 않지만, 가드는 턴 경계에서
+    # 무조건 초기화돼 다음 턴의 정상 전사가 흐릅니다.
+    assert collected == [
+        _SANITIZED_FINISHED,
+        AgentTranscript(source="assistant", text="정상 안내입니다.", finished=False),
+    ]
+    await session.close()
+
+
+async def test_transcript_guard_resets_when_the_turn_is_interrupted() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            audio_event(),
+            FakeAdkEvent(output_transcription=FakeTranscription(_LEAKY_TRANSCRIPT_TEXT, False)),
+            FakeAdkEvent(interrupted=True),
+            audio_event(),
+            FakeAdkEvent(output_transcription=FakeTranscription("새 응답입니다.", False)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    # 리셋 회귀가 생기면 마지막 전사가 영영 오지 않으므로 대기에 상한을 둡니다.
+    collected = await asyncio.wait_for(collect_outputs(session, 7), timeout=1.0)
+
+    assert collected == [
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x01\x02"),
+        _SANITIZED_FINISHED,
+        AgentTurnInterrupted(),
+        AgentTurnStarted(),
+        AgentAudioChunk(data=b"\x01\x02"),
+        # 끼어들기로 턴이 닫혀도 가드는 초기화돼 새 턴의 전사가 흐릅니다.
+        AgentTranscript(source="assistant", text="새 응답입니다.", finished=False),
+    ]
+    await session.close()
+
+
+async def test_disabled_transcript_guard_passes_special_characters_through() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            FakeAdkEvent(output_transcription=FakeTranscription(_LEAKY_TRANSCRIPT_TEXT, True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(
+        create_agent_settings(transcript_guard_enabled=False),
+        runtime_builder=builder,
+    )
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    collected = await collect_outputs(session, 1)
+
+    # 오탐 대응용 운영 탈출구: 가드를 끄면 기존 동작 그대로입니다.
+    assert collected == [
+        AgentTranscript(source="assistant", text=_LEAKY_TRANSCRIPT_TEXT, finished=True)
+    ]
+    await session.close()
+
+
+async def test_user_transcripts_are_not_guarded() -> None:
+    runner = FakeLiveRunner(
+        events_to_emit=[
+            # 사용자 전사는 사용자 소유의 말이라 기호가 있어도 그대로 남깁니다.
+            FakeAdkEvent(input_transcription=FakeTranscription("타이머 3:30으로 해줘", True)),
+        ]
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    collected = await collect_outputs(session, 1)
+
+    assert collected == [AgentTranscript(source="user", text="타이머 3:30으로 해줘", finished=True)]
     await session.close()
 
 

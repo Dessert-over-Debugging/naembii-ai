@@ -5,6 +5,8 @@
 
 ## Now
 
+- [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — owner: wjm, branch: `hotfix/response-exposure`, issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md)
+
 ## Next
 - [ ] T-031 dev·prod CI/CD 경계 설계 및 구축 — Git 브랜치는 `dev`와 `main`, AWS 배포 환경은 development와 production 두 개로 분리해 관리한다. 브랜치와 환경의 구체적인 배포 관계, 자동·수동 배포 범위, 이미지 빌드·승격 방식, CI 실행 환경, AWS 인증과 권한, 승인·롤백·알림 정책은 추가 검토 후 결정한다 (2026-08-04)
 - [ ] T-025 설정 소유권 정리 — `config.yaml` 제거, 값마다 소유자를 하나로. 근거: `config.yaml`은 이미지에 복사되므로(deploy/Dockerfile) 코드 기본값과 릴리스 주기가 같아 별도 계층이 유연성을 주지 못하고, 지금 fail-closed가 거꾸로임 — 프레임·큐·타임아웃 12개는 이미지가 항상 채워 줘 "필수"가 형식적이고, 정작 보편 기본값이 없어야 할 `max_connections`는 100 fallback으로 fail open. 정리 기준: 이식 가능한 가드레일 → 코드 기본값, 보편 정답 없는 값(자격증명·엔드포인트·모델·environment·max_connections) → 기본값 없는 필수, 환경마다 실제로 다른 값만 → 배포 오버라이드. 파급: config.py 12개 필드, config.yaml 삭제, Dockerfile COPY, config.local.yaml 템플릿 2곳(docs/runbooks/local-run.md·tests/README.md), tests/unit/test_config.py. 코덱스 자문 후 결정 (2026-07-26)

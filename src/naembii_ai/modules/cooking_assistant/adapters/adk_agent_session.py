@@ -46,6 +46,7 @@ from naembii_ai.modules.cooking_assistant.domain import (
     ClientCookingContext,
     PromptContext,
     VerifiedPrincipal,
+    contains_disallowed_characters,
 )
 
 logger = get_logger(__name__)
@@ -323,6 +324,7 @@ class AdkAgentSession:
         input_audio_mime_type: str,
         output_audio_sample_rate_hz: int,
         client_commands: ClientCommandExecutor,
+        transcript_guard_enabled: bool,
     ) -> None:
         self._runner = runner
         self._client_commands = client_commands
@@ -354,6 +356,14 @@ class AdkAgentSession:
         # ADK가 finished 전사에 누적 전문을 다시 실어 보내는 경우를 구분하려고
         # 방향별로 델타 전달 여부를 기억합니다.
         self._transcript_delta_seen: dict[str, bool] = {"user": False, "assistant": False}
+        # 어시스턴트 전사에서 내부 도구 응답 유출을 걸러내는 가드의 상태입니다.
+        # 켜져 있을 때 허용 문자셋 밖 기호가 보이면 그 조각부터 턴 끝까지의
+        # 전사를 모두 버리고, 차단 전환 시점에 빈 완료 신호를 한 번 내보냅니다.
+        self._transcript_guard_enabled = transcript_guard_enabled
+        # NOTE: 이번 턴이 차단됐는지 판단 여부, 만약 차단이다 -> 이번 턴은 모두
+        # 폐기 , 이렇게 하는 이유는 응답이 스트리밍 단위로 오기 때문에 유출
+        # 부분을 걸러낼 수 없음
+        self._assistant_transcript_blocked = False
         # 진행 중인 턴에서 이미 관측한 함수 호출 식별자입니다. 같은 호출이
         # 부분·최종 이벤트로 두 번 오더라도 턴을 두 번 열거나 관측을 두 번
         # 기록하지 않게 막습니다. 턴이 닫히면 비웁니다.
@@ -561,6 +571,9 @@ class AdkAgentSession:
             # 않습니다. Provider는 중단 이후 옛 턴의 오디오를 더 보내지
             # 않으므로, 스트림에서 다음 오디오가 곧 새 턴의 시작입니다.
             self._suppress_assistant_transcripts = True
+            # 턴이 닫히므로 전사 가드도 무조건 초기화합니다. _turn_open 게이트
+            # 안에 두면 열리지 않은 턴에서 걸린 차단이 다음 턴까지 이어집니다.
+            self._assistant_transcript_blocked = False
             # 턴이 닫히면 그 턴의 중복 판별 근거도 함께 버립니다.
             self._seen_function_call_ids.clear()
             if self._turn_open:
@@ -630,13 +643,18 @@ class AdkAgentSession:
             return False
         if not self._forward_transcripts(event):
             return False
-        if bool(getattr(event, "turn_complete", None)) and not interrupted and self._turn_open:
-            # 출력 없는 턴 완료(빈 턴·중복 신호)는 공개 이벤트를 만들지 않습니다.
-            # 턴이 닫히면 그 턴의 중복 판별 근거도 함께 버립니다.
-            self._seen_function_call_ids.clear()
-            self._turn_open = False
-            if not self._enqueue_output(AgentTurnCompleted()):
-                return False
+        if bool(getattr(event, "turn_complete", None)) and not interrupted:
+            # 턴 경계에서 전사 가드를 무조건 초기화합니다. 공개 이벤트 생성은
+            # 아래에서 _turn_open으로 거르지만, 가드는 턴이 열렸는지와 무관하게
+            # 다음 턴을 깨끗한 상태로 시작해야 합니다.
+            self._assistant_transcript_blocked = False
+            if self._turn_open:
+                # 출력 없는 턴 완료(빈 턴·중복 신호)는 공개 이벤트를 만들지 않습니다.
+                # 턴이 닫히면 그 턴의 중복 판별 근거도 함께 버립니다.
+                self._seen_function_call_ids.clear()
+                self._turn_open = False
+                if not self._enqueue_output(AgentTurnCompleted()):
+                    return False
         return True
 
     @staticmethod
@@ -760,6 +778,25 @@ class AdkAgentSession:
                 최종 전사: "안녕하세요"
                 """
                 continue
+            if source == "assistant" and self._transcript_guard_enabled:
+                if self._assistant_transcript_blocked:
+                    # 차단된 턴의 후속 조각은 델타든 최종이든 모두 버립니다.
+                    # 특히 ADK가 finished에 다시 싣는 누적 전문이 이 경로로
+                    # 오므로, 아래 finished 처리로 흘려보내면 차단이 무의미해집니다.
+                    self._transcript_delta_seen[source] = False
+                    continue
+                if contains_disallowed_characters(text):
+                    # 허용 문자셋 밖 기호는 내부 도구 응답 유출의 구조적
+                    # 신호입니다(도메인 정책 transcript_guard). 조각 전체를
+                    # 버리고, 클라이언트 캡션은 빈 완료 신호로 닫습니다.
+                    # sanitized 표식은 관측 어댑터가 가드 발동 기록에 씁니다.
+                    self._assistant_transcript_blocked = True
+                    self._transcript_delta_seen[source] = False
+                    if not self._enqueue_output(
+                        AgentTranscript(source=source, text="", finished=True, sanitized=True)
+                    ):
+                        return False
+                    continue
             if finished:
                 # ADK는 델타를 보낸 뒤 finished에 누적 전문을 다시 실을 수 있어,
                 # 델타를 이미 전달했다면 빈 완료 신호로 바꿔 중복을 막습니다.
@@ -924,6 +961,7 @@ class AdkAgentSessionFactory:
             input_audio_mime_type=self._input_audio_mime_type,
             output_audio_sample_rate_hz=self._output_audio_sample_rate_hz,
             client_commands=client_commands,
+            transcript_guard_enabled=self._settings.transcript_guard_enabled,
         )
         try:
             # 업스트림이 입력을 받을 준비를 마칠 때까지 기다립니다. 잘못된 모델명이나

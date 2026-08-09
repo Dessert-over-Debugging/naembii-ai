@@ -605,6 +605,54 @@ async def test_agent_transcripts_are_forwarded_as_public_events() -> None:
     assert registry.active_count == 0
 
 
+async def test_sanitized_transcript_serializes_without_any_guard_field() -> None:
+    """가드가 만든 빈 완료 전사는 공개 이벤트로는 평범한 빈 완료 조각입니다."""
+    registry = ConnectionRegistry(
+        max_connections=2,
+        max_connections_per_principal=1,
+    )
+    bootstrap = StubBootstrap()
+    factory = StubAgentSessionFactory()
+    connection = StubConnection([create_attach_event()])
+    handler = create_handler(
+        bootstrap=bootstrap,
+        factory=factory,
+        registry=registry,
+        outbound_queue_capacity=8,
+    )
+
+    handler_task = asyncio.create_task(handler(connection))
+    await asyncio.wait_for(connection.ready.wait(), timeout=1.0)
+    session = factory.sessions[0]
+    await session.output_feed.put(
+        AgentTranscript(source="assistant", text="", finished=True, sanitized=True)
+    )
+    await session.output_feed.put(None)
+
+    def transcript_events() -> list[ServerTextEvent]:
+        return [event for event in connection.sent_events if event.type == "response.transcript"]
+
+    while len(transcript_events()) < 1:
+        connection.transcript_signal.clear()
+        await asyncio.wait_for(connection.transcript_signal.wait(), timeout=1.0)
+
+    connection.push_event(
+        AssistantCloseEvent(
+            type="assistant.close",
+            payload=AssistantClosePayload(reason="user_closed"),
+        )
+    )
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+    event = transcript_events()[0]
+    assert event.payload.text == ""
+    assert event.payload.finished is True
+    # 내부 sanitized 표식은 공개 직렬화에 어떤 형태로도 실리지 않습니다.
+    dumped = event.model_dump()
+    assert "sanitized" not in dumped
+    assert "sanitized" not in dumped["payload"]
+
+
 async def test_final_transcript_during_close_precedes_assistant_closed() -> None:
     registry = ConnectionRegistry(
         max_connections=2,

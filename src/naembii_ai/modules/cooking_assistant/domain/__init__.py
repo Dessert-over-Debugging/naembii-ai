@@ -11,6 +11,7 @@ from .session_context import (
     RecipeStepContext,
     VerifiedPrincipal,
 )
+from .transcript_guard import contains_disallowed_characters
 
 __all__ = [
     "BootstrapContext",
@@ -22,4 +23,5 @@ __all__ = [
     "RecipeContext",
     "RecipeStepContext",
     "VerifiedPrincipal",
+    "contains_disallowed_characters",
 ]

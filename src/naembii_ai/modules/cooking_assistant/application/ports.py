@@ -113,6 +113,15 @@ class AgentTranscript:
     source: Literal["user", "assistant"]
     text: str
     finished: bool
+    # 어댑터의 전사 가드가 유출 의심 조각을 차단하고 이 빈 완료 신호로
+    # 대체했음을 나타냅니다. 관측 어댑터는 이 표식으로 가드 발동 사실을
+    # metadata에 남깁니다(기록된 전사는 지우지 않습니다 — 사용자 결정).
+    # 공개 WebSocket 이벤트에는 이 필드가 실리지 않습니다 — 클라이언트는
+    # 빈 완료 신호만 받습니다.
+
+    # False이면 가드가 이 조각을 대체하지 않았다는 뜻(검사 통과 또는 가드
+    # 꺼짐). 그대로 client 전송
+    sanitized: bool = False
 
 
 @dataclass(frozen=True, slots=True)

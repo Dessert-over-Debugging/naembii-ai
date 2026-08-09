@@ -182,6 +182,8 @@ def test_agent_settings_use_safe_defaults_with_explicit_model() -> None:
     assert settings.language_code == "ko-KR"
     assert settings.session_resumption_enabled is True
     assert settings.context_window_compression_enabled is True
+    # 전사 가드는 유출 사고 재발을 막는 안전장치라 기본이 켬이어야 합니다.
+    assert settings.transcript_guard_enabled is True
 
 
 def test_agent_settings_reject_input_queue_that_cannot_hold_one_utterance() -> None:
