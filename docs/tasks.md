@@ -5,7 +5,7 @@
 
 ## Now
 
-- [ ] T-033 음성 타이머 24시간 상한 초과 생성 차단 — owner: wjm, branch: `hotfix/timer-duration-limit`, issue: [GitHub #22](https://github.com/Dessert-over-Debugging/naembii-ai/issues/22), progress: [docs/progress/T-033-timer-duration-limit.md](progress/T-033-timer-duration-limit.md)
+- [ ] T-033 음성 타이머 24시간 상한 초과 생성 차단 — 구현·리뷰 완료, [PR #25](https://github.com/Dessert-over-Debugging/naembii-ai/pull/25) 머지 대기. owner: wjm, branch: `hotfix/timer-duration-limit`, issue: [GitHub #22](https://github.com/Dessert-over-Debugging/naembii-ai/issues/22), progress: [docs/progress/T-033-timer-duration-limit.md](progress/T-033-timer-duration-limit.md) (2026-08-09)
 
 ## Next
 - [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — 코드 PR #24 main 병합·v0.1.0 태그 완료, dev 실왕복 검증과 prod 승격 배포만 남음(사용자 승인 대기). issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) (2026-08-09)
