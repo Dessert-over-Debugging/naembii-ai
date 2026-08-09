@@ -5,7 +5,7 @@
 
 ## Now
 
-- [ ] T-031 dev·prod CI/CD 경계 설계 및 구축 — 설계 확정(trunk-keyed 빌드 1회·digest 승격, 코덱스 자문 수렴), Phase 1 CI 워크플로 완료(PR #26 머지). 남은 단계: Phase 2 OIDC+이미지 빌드 자동화, Phase 3 dev 환경 자동 배포(정책 ADR 필요), Phase 4 prod 승격 workflow_dispatch. owner: wjm, progress: [docs/progress/T-031-cicd-pipeline.md](progress/T-031-cicd-pipeline.md) (2026-08-09)
+- [ ] T-031 dev·prod CI/CD 경계 설계 및 구축 — 구현 전부 완료(PR #26 CI, #27 빌드+dev 롤아웃, #28 액세스 키 전환(샌드박스 SCP가 OIDC 차단), #29 prod 승격 버튼+릴리스 자동화, adr: 0004). 파이프라인 첫 성공 실측: 빌드 2분45초·dev 롤아웃 3분30초. 남은 것: 사용자가 dev 기능 검증 후 첫 prod 승격 실행(성공 시 T-032도 함께 종결). owner: wjm, progress: [docs/progress/T-031-cicd-pipeline.md](progress/T-031-cicd-pipeline.md) (2026-08-09)
 
 ## Next
 - [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — 코드 PR #24 main 병합·v0.1.0 태그 완료, dev 실왕복 검증과 prod 승격 배포만 남음(사용자 결정으로 T-031 CI/CD 완성 후 그 파이프라인으로 배포). issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) (2026-08-09)
