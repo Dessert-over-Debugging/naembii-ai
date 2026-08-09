@@ -1,0 +1,140 @@
+# main 파이프라인 — 이미지 빌드·푸시 후 같은 digest를 development 환경에 롤아웃.
+# main 머지가 곧 개발자의 dev 롤아웃 시점 결정이다(ADR 0004). production 롤아웃은
+# 이 워크플로가 하지 않으며, 별도 수동 승격 워크플로가 담당한다.
+name: Build and Deploy
+
+# main push 중 이미지 입력이 바뀐 경우만 실행한다. 경로 목록은 .dockerignore의
+# allowlist(이미지에 들어가는 파일)와 deploy/(Dockerfile·스크립트·플랫폼 출처)에서
+# 도출 — docs만 바뀐 커밋이 불필요한 빌드·배포(세션 종료)를 만들지 않게 한다.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "config.yaml"
+      - "deploy/**"
+      - ".dockerignore"
+      - ".github/workflows/build-and-deploy.yml"
+
+# id-token: write가 OIDC의 열쇠 — 잡이 GitHub 서명 ID 토큰을 발급받아 AWS 역할과
+# 교환한다. 저장된 비밀값은 없고, 두 잡이 서로 다른 최소 권한 역할을 쓴다.
+permissions:
+  contents: read
+  id-token: write
+
+# 실행을 직렬화하고 진행 중인 실행은 취소하지 않는다 — immutable 태그와 롤링
+# 업데이트 모두 어중간히 끊기보다 순서대로 끝나는 쪽이 안전하다.
+concurrency:
+  group: build-and-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    # ARM 유료 러너로 전환하려면 ubuntu-24.04-arm으로 바꾸고 QEMU 스텝을 지운다.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # x86 러너에서 linux/arm64(태스크 정의가 요구)를 빌드하기 위한 에뮬레이션.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      # build-image가 uv 스크립트이고 푸시 전 검사(ruff·mypy·pytest)도 돌린다.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      # GitHub ID 토큰 ↔ AWS 임시 자격증명(1시간) 교환. 역할 신뢰 정책이
+      # 이 리포의 main 실행만 허용하므로 다른 브랜치·리포는 여기서 거부된다.
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::348425780075:role/naembii-ai-ci-ecr-push-role
+          aws-region: ap-northeast-2
+
+      # 로컬에서 쓰던 스크립트 그대로. clean worktree·커밋 SHA 태그·immutable
+      # 태그 중복 통과·플랫폼 검증을 스크립트가 스스로 한다.
+      - run: ./deploy/build-image production --push
+
+  deploy-dev:
+    needs: build-and-push
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # 배포는 ECR 푸시와 다른 역할을 쓴다. 이 역할은 dev 서비스만 갱신할 수
+      # 있고 production 리소스에는 어떤 권한도 없다.
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::348425780075:role/naembii-ai-ci-dev-deploy-role
+          aws-region: ap-northeast-2
+
+      # 방금 푸시된 커밋 태그의 digest를 조회한다. 태스크 정의에는 태그가 아니라
+      # digest를 넣어 실행 이미지가 절대 바뀌지 않게 고정한다(deploy/README §5).
+      - name: Resolve image digest
+        id: image
+        run: |
+          TAG="$(git rev-parse --short HEAD)"
+          DIGEST="$(aws ecr describe-images --repository-name naembii-ai \
+            --image-ids imageTag="$TAG" --region ap-northeast-2 \
+            --query 'imageDetails[0].imageDigest' --output text)"
+          echo "ref=348425780075.dkr.ecr.ap-northeast-2.amazonaws.com/naembii-ai@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      # 기준은 패밀리 최신 revision이 아니라 "서비스가 지금 실행 중인" 태스크
+      # 정의다 — 등록만 되고 배포되지 않은 revision의 설정 드리프트를 막는다.
+      # 새 revision은 image 하나만 바꾼다. 설정 변경은 사람의 별도 경로로 남긴다.
+      - name: Register task definition with only the image changed
+        id: taskdef
+        run: |
+          CURRENT_ARN="$(aws ecs describe-services --cluster naembii-dev \
+            --services naembii-ai-dev --region ap-northeast-2 \
+            --query 'services[0].taskDefinition' --output text)"
+          aws ecs describe-task-definition --task-definition "$CURRENT_ARN" \
+            --region ap-northeast-2 --query taskDefinition --output json > current-taskdef.json
+
+          CURRENT_IMAGE="$(jq -r '.containerDefinitions[0].image' current-taskdef.json)"
+          if [ "$CURRENT_IMAGE" = "${{ steps.image.outputs.ref }}" ]; then
+            # 같은 digest 재배포는 세션만 끊고 얻는 게 없어 건너뛴다.
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          jq --arg image "${{ steps.image.outputs.ref }}" \
+            'del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                 .compatibilities, .registeredAt, .registeredBy)
+             | .containerDefinitions[0].image = $image' \
+            current-taskdef.json > new-taskdef.json
+          NEW_ARN="$(aws ecs register-task-definition --cli-input-json file://new-taskdef.json \
+            --region ap-northeast-2 --query 'taskDefinition.taskDefinitionArn' --output text)"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "arn=${NEW_ARN}" >> "$GITHUB_OUTPUT"
+
+      - name: Roll out and wait until stable
+        if: steps.taskdef.outputs.changed == 'true'
+        run: |
+          aws ecs update-service --cluster naembii-dev --service naembii-ai-dev \
+            --task-definition "${{ steps.taskdef.outputs.arn }}" \
+            --deployment-configuration 'deploymentCircuitBreaker={enable=true,rollback=true},maximumPercent=200,minimumHealthyPercent=100' \
+            --region ap-northeast-2 > /dev/null
+          aws ecs wait services-stable --cluster naembii-dev \
+            --services naembii-ai-dev --region ap-northeast-2
+
+      # circuit breaker가 롤백해도 서비스는 "안정"이 되므로, 안정 대기만으로는
+      # 성공을 알 수 없다. 지금 PRIMARY가 새 revision인지 확인해야 배포 성공이다.
+      - name: Verify the new revision is live
+        if: steps.taskdef.outputs.changed == 'true'
+        run: |
+          DEPLOYED="$(aws ecs describe-services --cluster naembii-dev \
+            --services naembii-ai-dev --region ap-northeast-2 \
+            --query 'services[0].deployments[?status==`PRIMARY`]|[0].taskDefinition' --output text)"
+          if [ "$DEPLOYED" != "${{ steps.taskdef.outputs.arn }}" ]; then
+            echo "롤아웃이 롤백되었습니다. PRIMARY=$DEPLOYED" >&2
+            exit 1
+          fi
+          curl -fsS https://ai-dev.naembii.com/healthz
+          curl -fsS https://ai-dev.naembii.com/readyz

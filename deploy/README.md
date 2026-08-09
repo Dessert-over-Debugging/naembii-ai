@@ -9,7 +9,7 @@ DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용�
 
 - 적용 리전: `ap-northeast-2` (서울)
 - 현재 AWS 계정: `348425780075`
-- 마지막 실제 상태 확인: `2026-08-07`
+- 마지막 실제 상태 확인: `2026-08-09`
 - 비밀값은 이 문서, Git, 이미지, 태스크 정의의 일반 환경변수에 기록하지 않는다.
 - AWS 리소스 생성·변경·삭제와 실제 배포는 사용자 명시 승인 후에만 수행한다.
 
@@ -110,8 +110,10 @@ Task 보안 그룹을 기준으로 판단한다.
 - `naembii-ai-internal-test`: harness가 들어 있는 `internal-test` 타깃 전용이다.
 
 두 저장소 모두 immutable 태그를 유지하고 `latest`를 배포 기준으로 사용하지 않는다.
-push 시 이미지 스캔은 운영 목표지만 `naembii-ai` 저장소의 현재 설정은 꺼져 있다.
-기존 승격 이미지에는 완료된 스캔 결과가 있으며, 설정 복구와 발견 항목 처리는
+push 시 이미지 스캔은 2026-08-09부터 켜져 있다 — 레지스트리 수준 기본 스캔
+규칙(`SCAN_ON_PUSH`, `*` 필터)이 실질 동작을 정하고, `naembii-ai` 저장소의
+개별 `scanOnPush` 플래그도 같은 날 `true`로 정렬했다(`build-image`가 이 플래그를
+읽어 경고 여부를 정한다). 발견 항목 처리는
 [GitHub issue #19](https://github.com/Dessert-over-Debugging/naembii-ai/issues/19)에서
 추적한다.
 
@@ -130,6 +132,29 @@ push 시 이미지 스캔은 운영 목표지만 `naembii-ai` 저장소의 현�
 production 배포는 development에서 검증한 digest를 **다시 빌드하지 않고** 그대로
 사용한다. 다시 빌드하면 같은 소스처럼 보여도 다른 산출물이 될 수 있어 승격 근거가
 사라진다.
+
+### CI 자동 빌드와 development 롤아웃 (GitHub Actions)
+
+2026-08-09부터 `main`에 이미지 입력(`src/`, `pyproject.toml`, `uv.lock`,
+`config.yaml`, `deploy/`, `.dockerignore`)이 바뀌는 push가 도착하면
+`.github/workflows/build-and-deploy.yml`이 빌드·푸시 후 **같은 digest를
+development 환경에 롤아웃**한다. main 머지가 곧 개발자의 dev 롤아웃 시점
+결정이다(ADR 0004). production 롤아웃은 이 워크플로가 하지 않는다.
+
+- AWS 인증은 장기 자격증명 없이 OIDC를 쓴다: IAM 자격 증명 공급자
+  `token.actions.githubusercontent.com`에 잡별 최소 권한 역할 두 개.
+- 두 역할 모두 신뢰 정책이
+  `repo:Dessert-over-Debugging/naembii-ai:ref:refs/heads/main` 실행만
+  허용한다 — 다른 리포·브랜치·PR 실행은 AWS가 거부한다.
+- `naembii-ai-ci-ecr-push-role`: `naembii-ai` 저장소 조회·푸시뿐.
+  `naembii-ai-internal-test`에는 푸시할 수 없다.
+- `naembii-ai-ci-dev-deploy-role`: dev 서비스 조회·갱신, 태스크 정의
+  조회·등록, dev execution role의 `iam:PassRole`(ECS tasks 한정), digest
+  조회뿐. production 리소스에는 어떤 권한도 없다.
+- 롤아웃 기준은 "서비스가 실행 중인" 태스크 정의이며 새 revision은 image
+  digest 하나만 바꾼다. 같은 digest면 재배포하지 않는다. circuit breaker
+  롤백을 켠 채 안정화를 기다린 뒤, PRIMARY가 새 revision인지와
+  `/healthz`·`/readyz`를 확인해야 성공이다.
 
 ## 6. 설정과 비밀값 규칙
 
@@ -308,6 +333,10 @@ production 기본값으로 복사하지 않는다.
 
 ### 전환 경계와 남은 검증
 
+- 2026-08-09 읽기 전용 확인: canonical 전환이 완료됐다. 공유 ALB 443 리스너에
+  `ai.naembii.com` → `naembii-ai-prod` 대상 그룹 Host 규칙(priority 10)이 있고
+  임시 `prod-verify` 규칙은 제거됐다. 실사용자 트래픽은 production Task가
+  처리한다. 아래 두 항목은 전환 이전 시점의 기록이다.
 - AI production 서버와 development 서버는 동시에 실행 중이다.
 - 현재 `ai.naembii.com`은 default 규칙으로 development를 향한다. Backend 팀이
   `api.naembii.com`과 `ai.naembii.com`의 prod Host 규칙을 함께 추가해야 전환된다.
