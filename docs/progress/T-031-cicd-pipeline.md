@@ -39,3 +39,9 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Done: 예측된 필터 결함 실증 — deploy/README.md만 바꾼 docs 커밋(6ad98f5)이 `deploy/**` 필터에 걸려 세 번째 빌드·재배포를 유발. Phase 4 브랜치에서 필터를 `deploy/Dockerfile`·`deploy/build-image`·`deploy/ecs/**` 파일 단위로 좁힘.
 - Done: Phase 4 — 사용자 승인(분리안)으로 prod 전용 IAM 사용자 `naembii-ai-ci-prod` 생성(prod 서비스 갱신·태스크 정의·PassRole(prod exec, ECS 한정)·dev 서비스 읽기·ECR digest 조회만, dev 갱신 권한 없음), 키를 비출력 경로로 `PROD_AWS_*` Secrets 등록. `promote-prod.yml` 작성 — workflow_dispatch(버전 입력 vX.Y.Z 검증·중복 태그 거부), 승격 후보는 dev 실행 중 digest(사람 입력 없음, dev 롤아웃 중이면 중단, prod 동일 digest면 중단), image만 교체 승격, PRIMARY 검증·canonical 헬스 체크, 성공 시 해당 커밋에 git tag + GitHub Release 자동 생성.
 - Next: PR 생성·CI 통과 후 사용자 머지 → 사용자가 dev 기능 검증 후 첫 승격 실행.
+
+## 2026-08-10T00:06:23+0900 구축 완료 — 태스크 종료, 첫 승격은 운영으로 이관
+
+- Done: PR #29 머지가 트리거한 실행(run 31319858528)도 빌드·dev 롤아웃 성공 — 경로 필터 수정·승격 워크플로가 포함된 최종 상태로 파이프라인 3회 연속 실전 성공. dev는 최신 main 이미지를 실행 중이고 #21·#22 수정이 반영되어 있다.
+- Decided: 사용자 결정 — 첫 prod 승격(릴리스)은 나중에 실행한다. 구축 범위는 여기서 완료로 확정하고 tasks.md Done으로 이동. 승격 실행과 그 결과 검증은 T-032 진행 기록이 이어받는다.
+- Next: 없음 — 태스크 종료.

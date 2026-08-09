@@ -5,10 +5,8 @@
 
 ## Now
 
-- [ ] T-031 dev·prod CI/CD 경계 설계 및 구축 — 구현 전부 완료(PR #26 CI, #27 빌드+dev 롤아웃, #28 액세스 키 전환(샌드박스 SCP가 OIDC 차단), #29 prod 승격 버튼+릴리스 자동화, adr: 0004). 파이프라인 첫 성공 실측: 빌드 2분45초·dev 롤아웃 3분30초. 남은 것: 사용자가 dev 기능 검증 후 첫 prod 승격 실행(성공 시 T-032도 함께 종결). owner: wjm, progress: [docs/progress/T-031-cicd-pipeline.md](progress/T-031-cicd-pipeline.md) (2026-08-09)
-
 ## Next
-- [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — 코드 PR #24 main 병합·v0.1.0 태그 완료, dev 실왕복 검증과 prod 승격 배포만 남음(사용자 결정으로 T-031 CI/CD 완성 후 그 파이프라인으로 배포). issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) (2026-08-09)
+- [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — 코드 v0.1.0 병합 완료, CI/CD 파이프라인으로 dev 자동 배포까지 반영됨(2026-08-10). 남은 것: dev 실왕복 검증 후 `Promote to Production` 첫 승격(사용자 결정으로 릴리스는 추후 실행). issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) (2026-08-10)
 - [ ] T-025 설정 소유권 정리 — `config.yaml` 제거, 값마다 소유자를 하나로. 근거: `config.yaml`은 이미지에 복사되므로(deploy/Dockerfile) 코드 기본값과 릴리스 주기가 같아 별도 계층이 유연성을 주지 못하고, 지금 fail-closed가 거꾸로임 — 프레임·큐·타임아웃 12개는 이미지가 항상 채워 줘 "필수"가 형식적이고, 정작 보편 기본값이 없어야 할 `max_connections`는 100 fallback으로 fail open. 정리 기준: 이식 가능한 가드레일 → 코드 기본값, 보편 정답 없는 값(자격증명·엔드포인트·모델·environment·max_connections) → 기본값 없는 필수, 환경마다 실제로 다른 값만 → 배포 오버라이드. 파급: config.py 12개 필드, config.yaml 삭제, Dockerfile COPY, config.local.yaml 템플릿 2곳(docs/runbooks/local-run.md·tests/README.md), tests/unit/test_config.py. 코덱스 자문 후 결정 (2026-07-26)
 - [ ] T-028 전사·도구 호출 외부 반출 ADR 작성 — 모듈 `AGENTS.md`가 "결정 배경과 국외 이전·보존 정책은 해당 ADR을 따릅니다"라고 참조하는데 그 문서가 없음. 담아야 할 것: 대화 내용을 외부 관측 도구로 내보내기로 한 결정과 근거, 반출 항목 목록(전사·토큰·도구 인자와 결과·레시피 제목·가명 식별자)과 제외 항목(오디오·토큰·원본 식별자), 보존 기간, 국외 이전(현재 Langfuse 일본 리전), kill switch 운용. 보존 기간과 국외 이전 고지는 제품·법무 결정이라 사용자 확인 필요 (2026-07-29)
 - [ ] T-012 에이전트 프롬프트 평가 시나리오 구축(정상·모호·위험 요청, 레시피 텍스트 주입 시도, 도구 실패·클라이언트 명령 실패) — 사용자 결정(2026-07-25)으로 T-008 선행 조건 해제, 사용자가 별도 평가 파이프라인 구축 예정
@@ -23,6 +21,8 @@
 - [ ] T-027 가명화 HMAC 키의 최소 길이 상향 제안 — 지금 하한은 5자이며 실수로 비워 둔 값만 막습니다. 5자 키는 원본↔가명 쌍이 하나만 알려져도 전수 대입으로 복구되고, 키가 복구되면 그 키로 만든 Langfuse의 모든 가명이 함께 되짚힙니다(요리 세션·사용자 식별자). 실사용자 데이터가 들어가기 전에 32자 이상으로 올리거나, 로컬·테스트와 배포 환경을 나눠 배포에만 강한 하한을 두는 안을 검토(선례: 진단 로그의 환경별 분기). 사용자 결정으로 지금은 빈 값 차단만 적용 (2026-07-29)
 
 ## Done
+
+- [x] T-031 dev·prod CI/CD 경계 설계 및 구축 — trunk-keyed 단일 빌드·digest 승격 설계(코덱스 자문 수렴, adr: docs/adr/0004-trunk-keyed-dev-rollout.md), PR·push CI 검증 + main 머지 시 빌드·ECR(+스캔)·dev 자동 롤아웃 + prod 승격 workflow_dispatch(태그·릴리스 자동 생성) 구축, 샌드박스 SCP의 STS 차단으로 OIDC 대신 dev·prod 분리 IAM 사용자 2명+Secrets 인증, 파이프라인 3회 실전 성공(빌드 2분45초·롤아웃 3분30초), PR #26·#27·#28·#29 — 첫 prod 승격은 운영 행위로 T-032에 이관 — 2026-08-10
 
 - [x] T-033 음성 타이머 24시간 상한 초과 생성 차단 — 브리지 단일 강제(전용 실패 코드 `TIMER_DURATION_EXCEEDED`, 정확히 24시간은 허용), timer.start 도구 설명 상한 안내, 계약 문서 병기, 회귀 테스트 포함 400 tests, 코덱스 리뷰 1라운드·쟁점 4건 토론 수렴, [PR #25](https://github.com/Dessert-over-Debugging/naembii-ai/pull/25) main 머지로 [#22](https://github.com/Dessert-over-Debugging/naembii-ai/issues/22) 종결 — 평가 시나리오는 T-012 소유로 미충족 유지 — 2026-08-09
 
