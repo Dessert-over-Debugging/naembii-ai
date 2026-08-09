@@ -72,3 +72,10 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Decided: (corrects 2026-08-08T16:32:00+0900, 16:02:51+0900 합의 7·8항) 사용자 코드 리뷰 결정으로 Langfuse의 소급 삭제(`_TranscriptBuffer.discard()`)·차단 후 조각 무시(이중 방어)·`output=None` 강제를 모두 제거한다. 근거: sanitized 시점의 버퍼에는 가드를 통과해 이미 클라이언트로 나간 조각만 있어 삭제해도 노출이 줄지 않고, Langfuse는 도구 인자·결과를 그대로 기록하는 승인된 개발자 전용 관측이라 새로운 노출 부류가 아니며, 차단 직전 텍스트는 오탐/유출 판별의 진단 근거다. 가드 경계는 어댑터 한 곳이라는 단일 경계 원칙과도 정합.
 - Decided: metadata `output_transcript_sanitized=True`는 유지한다 — dev/prod에서 가드 발동 감시와 오탐 판단(`transcript_guard_enabled` 끄기 결정)의 유일한 신호이며, `transcript_export_enabled=False`에서도 기록된다. 차단된 턴의 output에는 차단 직전까지 실제 전달된 부분 텍스트가 남는다(중단 턴의 output=None 선례와 다른 이유: 부분 텍스트가 사용자가 실제 들은 내용 그대로라 오해 소지 없음).
 - Done: `langfuse_observability.py`에서 discard()·이중 방어·output 조건 제거(record_transcript의 sanitized 처리는 표식 세우기만 남기고 빈 완료 신호는 기존 commit("") 경로로 통과), 관련 테스트 2개 삭제·2개 재작성. 어댑터·클라이언트 동작은 변경 없음. ruff·mypy·pytest 399개 전부 통과.
+
+## 2026-08-09 전사 가드 커밋·push 완료 — PR 대기
+
+- Done: 사용자 라인 단위 코드 리뷰 완료(소스 6개 파일 전부, 리뷰 중 사용자 주석 다수 추가). Codex 지적으로 낡은 주석 2개 정정(adk_agent_session.py 소급 삭제 언급, ports.py sanitized=False 의미), 사용자 주석의 100자 초과 2건은 내용 그대로 줄바꿈만 수행.
+- Done: 커밋 `e0114fe`(fix: block internal tool response leakage in assistant transcripts)를 `hotfix/response-exposure`에 작성하고 origin에 push했다. 작성자 wjm 단독, 트레일러 없음. 13개 파일 +596/-7 — 소스 6, 테스트 5, 계약 문서 1, 이 진행 로그 1.
+- Done: push 직전 최종 검증 — pytest 399개, ruff format/check, mypy, pre-commit 전체 훅 통과.
+- Next: `main` 대상 PR 생성(issue #21 참조), 병합 후 development 환경 실왕복 검증(가드 발동은 Langfuse metadata `output_transcript_sanitized`로 확인) → 사용자 명시 승인 후 Production 승격.
