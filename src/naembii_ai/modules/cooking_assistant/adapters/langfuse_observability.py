@@ -228,6 +228,11 @@ class _Interaction:
     snapshots_truncated: bool = False
     # 모달리티 분해가 Provider가 보고한 총량을 넘긴 적이 있는지입니다.
     usage_discrepancy: bool = False
+    # 어댑터의 전사 가드가 이 응답의 출력 전사를 차단했는지입니다. 참이면
+    # 발동 사실을 metadata로 남깁니다. 기록된 output은 지우지 않습니다 —
+    # 차단 직전까지 사용자에게 실제로 전달된 내용이라 오탐/유출 판별의
+    # 진단 근거가 됩니다(사용자 결정, Langfuse는 개발자 전용 관측).
+    transcript_sanitized: bool = False
 
 
 class LangfuseCookingAssistantTelemetry:
@@ -355,6 +360,14 @@ class LangfuseCookingAssistantTelemetry:
     @_never_fails
     def record_transcript(self, transcript: AgentTranscript) -> None:
         """전사 조각을 방향에 맞는 경계에 누적합니다."""
+        if transcript.source == "assistant" and transcript.sanitized:
+            # 가드레일에서 이 응답을 차단했음
+            # 차단한 경우, 가드레일에서 이미 빈 문자열을 보내고 있기 때문에
+            # 따로 처리는 안하고, 시그널만 남김
+            # 먼저 발송된 delta(전사 조각)의 경우 이미 전송되었기 때문에, 기록을 남겨야함
+            interaction = self._interaction
+            if interaction is not None:
+                interaction.transcript_sanitized = True
         if not self._export_transcripts:
             return
         if transcript.source == "user":
@@ -607,6 +620,11 @@ class LangfuseCookingAssistantTelemetry:
                 metadata["input_truncated"] = True
             if interaction.transcript.truncated:
                 metadata["output_truncated"] = True
+        if interaction.transcript_sanitized:
+            # 전사 가드가 발동한 응답임을 표시합니다. output은 차단 직전까지
+            # 실제로 전달된 부분이며, 이 표식이 "여기서 잘렸다"를 알려
+            # 오탐/유출 판별의 근거가 됩니다.
+            metadata["output_transcript_sanitized"] = True
         try:
             interaction.generation.update(
                 input=self._transcript_value(utterance.transcript if utterance else None),

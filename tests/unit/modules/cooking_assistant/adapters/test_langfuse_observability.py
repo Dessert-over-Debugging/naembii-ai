@@ -109,6 +109,11 @@ def assistant_final(text: str) -> AgentTranscript:
     return AgentTranscript(source="assistant", text=text, finished=True)
 
 
+def assistant_sanitized() -> AgentTranscript:
+    """어댑터의 전사 가드가 차단 전환 시점에 내보내는 빈 완료 신호입니다."""
+    return AgentTranscript(source="assistant", text="", finished=True, sanitized=True)
+
+
 def usage(
     prompt: int | None = None,
     response: int | None = None,
@@ -387,6 +392,70 @@ def test_transcript_over_the_limit_is_truncated_and_marked() -> None:
     generation = generations(exporter)[0]
     assert attribute(generation, _INPUT) == "가나다라마"
     assert attribute(generation, "langfuse.observation.metadata.input_truncated") is True
+
+
+def test_sanitized_response_keeps_delivered_text_and_marks_the_fact() -> None:
+    """가드 발동 응답은 차단 직전까지 전달된 텍스트와 발동 표식을 함께 남깁니다.
+
+    사용자 결정: Langfuse는 개발자 전용 관측이고 버퍼에는 가드를 통과해
+    이미 클라이언트로 나간 조각만 있으므로, 소급 삭제 없이 진단 근거로
+    보존합니다. 빈 완료 신호는 기존 commit("") 경로로 델타를 확정합니다.
+    """
+    telemetry, client, exporter = create_telemetry("sanitized-keep")
+    open_connection(telemetry)
+    telemetry.begin_utterance(step_index=1, turn_number=1)
+    telemetry.record_transcript(user_final("일시정지 해줘"))
+    telemetry.begin_interaction(interaction_id=uuid4())
+    telemetry.record_transcript(assistant_delta("네, 영상을"))
+    telemetry.record_transcript(assistant_sanitized())
+    telemetry.end_interaction(outcome="completed")
+    telemetry.end_connection(outcome="completed")
+    client.flush()
+
+    generation = generations(exporter)[0]
+    assert attribute(generation, _INPUT) == "일시정지 해줘"
+    # 차단 직전까지 사용자가 실제로 들은 부분이 그대로 남습니다.
+    assert attribute(generation, _OUTPUT) == "네, 영상을"
+    sanitized = attribute(generation, "langfuse.observation.metadata.output_transcript_sanitized")
+    assert sanitized is True
+
+
+def test_sanitized_turn_preserves_already_committed_segments() -> None:
+    """문장 단위로 이미 마감된 구간과 미마감 델타 모두 발동 후에도 남습니다."""
+    telemetry, client, exporter = create_telemetry("sanitized-committed")
+    open_connection(telemetry)
+    telemetry.begin_utterance(step_index=1, turn_number=1)
+    telemetry.begin_interaction(interaction_id=uuid4())
+    telemetry.record_transcript(assistant_final("첫 문장은 이미 마감됐습니다."))
+    telemetry.record_transcript(assistant_delta("둘째 문장"))
+    telemetry.record_transcript(assistant_sanitized())
+    telemetry.end_interaction(outcome="completed")
+    telemetry.end_connection(outcome="completed")
+    client.flush()
+
+    generation = generations(exporter)[0]
+    assert attribute(generation, _OUTPUT) == "첫 문장은 이미 마감됐습니다.둘째 문장"
+    sanitized = attribute(generation, "langfuse.observation.metadata.output_transcript_sanitized")
+    assert sanitized is True
+
+
+def test_sanitized_fact_is_marked_even_when_transcript_export_is_disabled() -> None:
+    """전사를 내보내지 않는 배포에서도 차단 사실은 운영 지표로 남습니다."""
+    telemetry, client, exporter = create_telemetry(
+        "sanitized-no-export", transcript_export_enabled=False
+    )
+    open_connection(telemetry)
+    telemetry.begin_utterance(step_index=1, turn_number=1)
+    telemetry.begin_interaction(interaction_id=uuid4())
+    telemetry.record_transcript(assistant_sanitized())
+    telemetry.end_interaction(outcome="completed")
+    telemetry.end_connection(outcome="completed")
+    client.flush()
+
+    generation = generations(exporter)[0]
+    assert attribute(generation, _OUTPUT) is None
+    sanitized = attribute(generation, "langfuse.observation.metadata.output_transcript_sanitized")
+    assert sanitized is True
 
 
 def test_utterance_without_a_response_is_recorded_separately() -> None:

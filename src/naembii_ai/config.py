@@ -137,6 +137,11 @@ class AgentSettings(_ConfigurationModel):
     # 최대 시간입니다. assistant.ready를 보내기 전에 사용하며, 초과하면 세션
     # 시작 실패로 처리해 클라이언트를 READY 상태에 묶어두지 않습니다.
     upstream_ready_timeout_seconds: PositiveFloat = 10.0
+    # 어시스턴트 전사에서 내부 도구 응답 형태의 유출을 차단하는 가드입니다.
+    # 판정 규칙(허용 문자셋)은 도메인 정책(transcript_guard)이 소유하고,
+    # 여기는 켜고 끄는 스위치만 둡니다. 오탐으로 정상 전사가 막히는 상황에
+    # 대비한 운영 탈출구라 기본은 켬입니다.
+    transcript_guard_enabled: bool = True
     # 전사 등 에이전트 출력이 소비될 때까지 세션 안에 보관할 최대 개수입니다.
     live_output_queue_capacity: PositiveInt = 64
     # Provider로 보내기 전 입력(오디오·활동 신호·진행 상태)을 보관할 최대
