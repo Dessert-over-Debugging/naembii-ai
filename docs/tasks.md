@@ -5,8 +5,6 @@
 
 ## Now
 
-- [ ] T-033 음성 타이머 24시간 상한 초과 생성 차단 — 구현·리뷰 완료, [PR #25](https://github.com/Dessert-over-Debugging/naembii-ai/pull/25) 머지 대기. owner: wjm, branch: `hotfix/timer-duration-limit`, issue: [GitHub #22](https://github.com/Dessert-over-Debugging/naembii-ai/issues/22), progress: [docs/progress/T-033-timer-duration-limit.md](progress/T-033-timer-duration-limit.md) (2026-08-09)
-
 ## Next
 - [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — 코드 PR #24 main 병합·v0.1.0 태그 완료, dev 실왕복 검증과 prod 승격 배포만 남음(사용자 승인 대기). issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) (2026-08-09)
 - [ ] T-031 dev·prod CI/CD 경계 설계 및 구축 — Git 브랜치는 `dev`와 `main`, AWS 배포 환경은 development와 production 두 개로 분리해 관리한다. 브랜치와 환경의 구체적인 배포 관계, 자동·수동 배포 범위, 이미지 빌드·승격 방식, CI 실행 환경, AWS 인증과 권한, 승인·롤백·알림 정책은 추가 검토 후 결정한다 (2026-08-04)
@@ -24,6 +22,8 @@
 - [ ] T-027 가명화 HMAC 키의 최소 길이 상향 제안 — 지금 하한은 5자이며 실수로 비워 둔 값만 막습니다. 5자 키는 원본↔가명 쌍이 하나만 알려져도 전수 대입으로 복구되고, 키가 복구되면 그 키로 만든 Langfuse의 모든 가명이 함께 되짚힙니다(요리 세션·사용자 식별자). 실사용자 데이터가 들어가기 전에 32자 이상으로 올리거나, 로컬·테스트와 배포 환경을 나눠 배포에만 강한 하한을 두는 안을 검토(선례: 진단 로그의 환경별 분기). 사용자 결정으로 지금은 빈 값 차단만 적용 (2026-07-29)
 
 ## Done
+
+- [x] T-033 음성 타이머 24시간 상한 초과 생성 차단 — 브리지 단일 강제(전용 실패 코드 `TIMER_DURATION_EXCEEDED`, 정확히 24시간은 허용), timer.start 도구 설명 상한 안내, 계약 문서 병기, 회귀 테스트 포함 400 tests, 코덱스 리뷰 1라운드·쟁점 4건 토론 수렴, [PR #25](https://github.com/Dessert-over-Debugging/naembii-ai/pull/25) main 머지로 [#22](https://github.com/Dessert-over-Debugging/naembii-ai/issues/22) 종결 — 평가 시나리오는 T-012 소유로 미충족 유지 — 2026-08-09
 
 - [x] T-030 현행 Backend JWT 계약으로 AI 인증 최소 정렬 — HS256 공유 비밀 로컬 검증(exp·sub·iat·role 필수, sub UUID, GUEST|MEMBER만 허용), JWKS 제거, jwt_secret 32자 하한·clock-skew leeway, adr: docs/adr/0003-hs256-local-token-verification.md, 자체 리뷰 8건·코덱스 1라운드+검증 수렴, 362 tests — 2026-08-01
 
