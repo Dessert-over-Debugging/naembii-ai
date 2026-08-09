@@ -5,9 +5,10 @@
 
 ## Now
 
-- [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — owner: wjm, branch: `hotfix/response-exposure`, issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md)
+- [ ] T-033 음성 타이머 24시간 상한 초과 생성 차단 — 구현·리뷰 완료, [PR #25](https://github.com/Dessert-over-Debugging/naembii-ai/pull/25) 머지 대기. owner: wjm, branch: `hotfix/timer-duration-limit`, issue: [GitHub #22](https://github.com/Dessert-over-Debugging/naembii-ai/issues/22), progress: [docs/progress/T-033-timer-duration-limit.md](progress/T-033-timer-duration-limit.md) (2026-08-09)
 
 ## Next
+- [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — 코드 PR #24 main 병합·v0.1.0 태그 완료, dev 실왕복 검증과 prod 승격 배포만 남음(사용자 승인 대기). issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) (2026-08-09)
 - [ ] T-031 dev·prod CI/CD 경계 설계 및 구축 — Git 브랜치는 `dev`와 `main`, AWS 배포 환경은 development와 production 두 개로 분리해 관리한다. 브랜치와 환경의 구체적인 배포 관계, 자동·수동 배포 범위, 이미지 빌드·승격 방식, CI 실행 환경, AWS 인증과 권한, 승인·롤백·알림 정책은 추가 검토 후 결정한다 (2026-08-04)
 - [ ] T-025 설정 소유권 정리 — `config.yaml` 제거, 값마다 소유자를 하나로. 근거: `config.yaml`은 이미지에 복사되므로(deploy/Dockerfile) 코드 기본값과 릴리스 주기가 같아 별도 계층이 유연성을 주지 못하고, 지금 fail-closed가 거꾸로임 — 프레임·큐·타임아웃 12개는 이미지가 항상 채워 줘 "필수"가 형식적이고, 정작 보편 기본값이 없어야 할 `max_connections`는 100 fallback으로 fail open. 정리 기준: 이식 가능한 가드레일 → 코드 기본값, 보편 정답 없는 값(자격증명·엔드포인트·모델·environment·max_connections) → 기본값 없는 필수, 환경마다 실제로 다른 값만 → 배포 오버라이드. 파급: config.py 12개 필드, config.yaml 삭제, Dockerfile COPY, config.local.yaml 템플릿 2곳(docs/runbooks/local-run.md·tests/README.md), tests/unit/test_config.py. 코덱스 자문 후 결정 (2026-07-26)
 - [ ] T-028 전사·도구 호출 외부 반출 ADR 작성 — 모듈 `AGENTS.md`가 "결정 배경과 국외 이전·보존 정책은 해당 ADR을 따릅니다"라고 참조하는데 그 문서가 없음. 담아야 할 것: 대화 내용을 외부 관측 도구로 내보내기로 한 결정과 근거, 반출 항목 목록(전사·토큰·도구 인자와 결과·레시피 제목·가명 식별자)과 제외 항목(오디오·토큰·원본 식별자), 보존 기간, 국외 이전(현재 Langfuse 일본 리전), kill switch 운용. 보존 기간과 국외 이전 고지는 제품·법무 결정이라 사용자 확인 필요 (2026-07-29)
