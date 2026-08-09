@@ -1,0 +1,50 @@
+# CI 검증 워크플로 — 로컬에서 손으로 돌리던 검증(pre-commit·mypy·pytest)을
+# 매 PR과 main·dev push마다 깨끗한 러너에서 자동 실행하는 병합 게이트.
+name: CI
+
+# 언제 실행되는가: PR이 열리거나 갱신될 때마다, 그리고 main·dev에 push될 때.
+# PR 이벤트는 "머지했다고 가정한 합성 커밋"을 검사해 머지 후 깨짐을 미리 잡는다.
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+# 워크플로 토큰은 체크아웃(읽기)만 필요하다. 최소 권한을 기본으로 둔다.
+permissions:
+  contents: read
+
+# 같은 PR에 연달아 push하면 낡은 실행을 취소해 무료 분수를 아낀다.
+# main push 검증은 끊지 않도록 PR 이벤트에서만 취소한다.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    # 테스트·타입 검사는 아키텍처 무관이므로 x86 무료 러너를 쓴다.
+    runs-on: ubuntu-24.04
+    # 러너가 행 걸려도 분수를 무한정 태우지 않게 상한을 둔다.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # uv 설치 + Python 3.11(mypy 설정과 동일 버전) + uv 캐시를 한 번에.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      # --locked: uv.lock과 어긋나면 실패시켜 로컬과 같은 의존성만 허용한다.
+      - run: uv sync --locked
+
+      # pre-commit 훅 환경은 생성 비용이 커서 설정 파일 해시를 키로 캐시한다.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      # pre-commit은 커밋 단계 훅만 돌리므로(pre-push 훅 미포함),
+      # mypy와 pytest는 로컬 pre-push 훅과 동일하게 명시적으로 실행한다.
+      - run: uv run pre-commit run --all-files
+      - run: uv run mypy src
+      - run: uv run pytest
