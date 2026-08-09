@@ -154,8 +154,9 @@ development 환경에 롤아웃**한다. main 머지가 곧 개발자의 dev 롤
   수 없고 키 회전은 수동이다. 키 회전 시 새 액세스 키 발급 → Secrets 갱신 →
   옛 키 비활성화 순서로 한다.
 - OIDC 자원(자격 증명 공급자, `naembii-ai-ci-ecr-push-role`,
-  `naembii-ai-ci-dev-deploy-role`)은 SCP가 STS를 허용하게 되면 되돌리기
-  위해 남겨 둔다. SCP 때문에 현재는 assume 자체가 불가능한 휴면 상태다.
+  `naembii-ai-ci-dev-deploy-role`)은 2026-08-09 사용자 결정으로 삭제했다.
+  SCP가 STS를 허용하게 되면 OIDC 구성을 새로 만들어 되돌린다(설정 내용은
+  docs/progress/T-031-cicd-pipeline.md 기록 참조).
 - 롤아웃 기준은 "서비스가 실행 중인" 태스크 정의이며 새 revision은 image
   digest 하나만 바꾼다. 같은 digest면 재배포하지 않는다. circuit breaker
   롤백을 켠 채 안정화를 기다린 뒤, PRIMARY가 새 revision인지와

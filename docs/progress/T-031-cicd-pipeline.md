@@ -25,3 +25,10 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Decided: 사용자 결정으로 IAM 사용자 + GitHub Secrets 액세스 키 방식으로 전환(STS를 쓰지 않아 SCP 비적용). OIDC 자원은 STS 허용 시 복귀용으로 휴면 보존.
 - Done: IAM 사용자 `naembii-ai-ci` 생성 + 동일한 최소 권한 인라인 정책 2개 부착, 액세스 키를 출력 없이 리포 Secrets(`AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY`)로 등록. 워크플로 인증 스텝·deploy/README를 액세스 키 방식과 SCP 근거로 갱신.
 - Next: PR 머지 → 파이프라인 재실행 관찰.
+
+## 2026-08-09T23:45:46+0900 인증 전환 머지와 OIDC 자원 삭제
+
+- Done: PR #28 main 머지(사용자 위임), 파이프라인 재실행(run 31319269926) 관찰 시작.
+- Done: 사용자 승인으로 휴면 OIDC 자원 3개 삭제 — 자격 증명 공급자 `token.actions.githubusercontent.com`, `naembii-ai-ci-ecr-push-role`, `naembii-ai-ci-dev-deploy-role`. 삭제 후 부재 확인. 복원 시 필요한 설정 내용(신뢰 조건: 이 리포 main의 sub 한정, 권한: 본 문서 앞 엔트리)은 이 진행 기록이 보존한다.
+- Decided: 태그·릴리스 자동화는 dev 배포에는 두지 않고 Phase 4 prod 승격 워크플로에서 수행(승격 시 버전 입력 → git tag + GitHub Release 자동 생성). 그 전까지 수동 태그는 불필요.
+- Next: 재실행 결과 확인(빌드 시간 실측) → Phase 4 prod 승격 워크플로.
