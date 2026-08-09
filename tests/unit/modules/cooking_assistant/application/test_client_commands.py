@@ -260,6 +260,47 @@ async def test_step_outside_the_recipe_is_rejected_by_membership_not_count() -> 
     await runtime.close(flush=False)
 
 
+async def test_timer_beyond_24_hours_is_rejected_without_publishing() -> None:
+    # 9,000분 같은 초과 요청이 그대로 클라이언트 타이머로 만들어지던 회귀를
+    # 막습니다. 상한(24시간)을 넘으면 발행하지 않고, 정확히 상한이면 발행합니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.notify_interaction_open(uuid4())
+    max_duration_ms = 24 * 60 * 60 * 1000
+
+    bridge.observe_pending_calls(["call-1"])
+    exceeded = await asyncio.wait_for(
+        bridge.execute(
+            call_id="call-1",
+            name="timer.start",
+            arguments={"duration_ms": max_duration_ms + 1},
+        ),
+        timeout=1.0,
+    )
+    bridge.observe_pending_calls(["call-2"])
+    at_limit_task = asyncio.create_task(
+        bridge.execute(
+            call_id="call-2",
+            name="timer.start",
+            arguments={"duration_ms": max_duration_ms},
+        )
+    )
+    # only_tool_call 검증으로 초과 호출이 발행되지 않았음도 함께 고정됩니다.
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    at_limit = await asyncio.wait_for(at_limit_task, timeout=1.0)
+
+    assert exceeded == {
+        "status": "FAILED",
+        "error_code": "TIMER_DURATION_EXCEEDED",
+        "client_state": None,
+    }
+    assert tool_call.payload.name == "timer.start"
+    assert at_limit["status"] == "SUCCEEDED"
+    await runtime.close(flush=False)
+
+
 async def test_timeout_recalls_the_queued_call_without_touching_queued_audio() -> None:
     connection = StubConnection()
     connection.block_sends = asyncio.Event()
