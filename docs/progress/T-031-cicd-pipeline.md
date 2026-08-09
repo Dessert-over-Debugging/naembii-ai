@@ -10,3 +10,10 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Decided: prod 승격 게이트는 GitHub Environment required-reviewer 대신 `workflow_dispatch` 수동 실행 — Free 플랜 private 리포는 Environment 보호 규칙·branch protection 미지원. CI 통과의 머지 강제도 불가하므로 당분간 규율로 운영.
 - Done: Phase 1 — `.github/workflows/ci.yml`(PR·main·dev push에 pre-commit all-files + mypy + pytest, uv·pre-commit 캐시, PR 낡은 실행 취소, 15분 상한, 토큰 읽기 전용). 첫 실전 실행 52초 통과, PR #26 main 머지(`7c11a57`). 사용자가 직접 구현을 따라가는 방식으로 진행.
 - Next: Phase 2 — OIDC provider + ECR push 전용 역할 생성(사용자 승인 필요), main push 시 `deploy/build-image production --push` 실행 워크플로. 미결: ARM 러너 유료 vs x86+QEMU(권장: QEMU로 시작해 시간 측정), dev 브랜치 존폐, "main 머지 = dev 롤아웃 상시 승인" ADR.
+
+## 2026-08-09T23:30:42+0900 Phase 2+3 통합 구현과 PR #27 생성
+
+- Decided: 사용자 결정으로 Phase 3(dev 롤아웃)을 Phase 2와 같은 PR에 통합 — "dev 롤아웃 타이밍은 main 머지로 개발자가 정한다"가 승인되어 미결이던 정책이 해소됨, adr: docs/adr/0004-trunk-keyed-dev-rollout.md. 러너는 x86+QEMU(무료)로 확정, ECR 스캔은 레지스트리 수준 규칙으로 이미 동작 중이라 확인만.
+- Done: AWS — 사용자가 콘솔로 OIDC provider·`naembii-ai-ci-ecr-push-role` 생성(신뢰 조건·권한 검증 완료), Claude가 승인 하에 `naembii-ai-ci-dev-deploy-role` 생성(dev 서비스·태스크 정의·PassRole(ECS 한정)·digest 조회만, prod 권한 없음). 승인 조건 위반 1건: 스캔 개별 플래그를 조건 미성립 상태에서 변경 — 사용자에게 보고 후 유지 결정, 이후 조건부 승인은 조건 성립을 먼저 확인받기로 함.
+- Done: `.github/workflows/build-and-deploy.yml`(빌드 후 실행 중 태스크 정의 복제·digest만 교체·같은 digest 스킵·circuit breaker·PRIMARY 검증·스모크), deploy/README CI 절·스캔 상태·canonical 전환 완료 기록, [PR #27](https://github.com/Dessert-over-Debugging/naembii-ai/pull/27) 생성. 머지는 사용자 결정 대기 — 머지가 곧 첫 실전 빌드·dev 롤아웃(미배포 수정 #21·#22 포함).
+- Next: 사용자 머지 → 첫 실행 관찰(빌드 시간 실측으로 러너 재평가) → Phase 4 prod 승격 workflow_dispatch.
