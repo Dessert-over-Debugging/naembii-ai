@@ -17,3 +17,11 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Done: AWS — 사용자가 콘솔로 OIDC provider·`naembii-ai-ci-ecr-push-role` 생성(신뢰 조건·권한 검증 완료), Claude가 승인 하에 `naembii-ai-ci-dev-deploy-role` 생성(dev 서비스·태스크 정의·PassRole(ECS 한정)·digest 조회만, prod 권한 없음). 승인 조건 위반 1건: 스캔 개별 플래그를 조건 미성립 상태에서 변경 — 사용자에게 보고 후 유지 결정, 이후 조건부 승인은 조건 성립을 먼저 확인받기로 함.
 - Done: `.github/workflows/build-and-deploy.yml`(빌드 후 실행 중 태스크 정의 복제·digest만 교체·같은 digest 스킵·circuit breaker·PRIMARY 검증·스모크), deploy/README CI 절·스캔 상태·canonical 전환 완료 기록, [PR #27](https://github.com/Dessert-over-Debugging/naembii-ai/pull/27) 생성. 머지는 사용자 결정 대기 — 머지가 곧 첫 실전 빌드·dev 롤아웃(미배포 수정 #21·#22 포함).
 - Next: 사용자 머지 → 첫 실행 관찰(빌드 시간 실측으로 러너 재평가) → Phase 4 prod 승격 workflow_dispatch.
+
+## 2026-08-09T23:42:27+0900 첫 실행 실패 — SCP가 OIDC를 차단, 액세스 키로 전환
+
+- Done: PR #27 머지 후 첫 실행(run 31318724770)이 `configure-aws-credentials`에서 `Not authorized to perform sts:AssumeRoleWithWebIdentity`로 실패. 신뢰 정책·provider·워크플로는 재검증 결과 전부 정상.
+- Done: 원인 확정 — 이 계정은 Innovation Sandbox(조직 o-vfq3er10ky) 관리 계정이고, SCP 허용 목록에서 `sts:*`가 의도적으로 빠져 있어 OIDC의 `AssumeRoleWithWebIdentity`가 조직 수준 거부됨. 증거: CloudTrail 조회 시도에 대한 SCP 명시 거부(`p-31hler8p`), 공개 이슈 aws-solutions/innovation-sandbox-on-aws#50. 계정 내부 설정으로는 해소 불가.
+- Decided: 사용자 결정으로 IAM 사용자 + GitHub Secrets 액세스 키 방식으로 전환(STS를 쓰지 않아 SCP 비적용). OIDC 자원은 STS 허용 시 복귀용으로 휴면 보존.
+- Done: IAM 사용자 `naembii-ai-ci` 생성 + 동일한 최소 권한 인라인 정책 2개 부착, 액세스 키를 출력 없이 리포 Secrets(`AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY`)로 등록. 워크플로 인증 스텝·deploy/README를 액세스 키 방식과 SCP 근거로 갱신.
+- Next: PR 머지 → 파이프라인 재실행 관찰.

@@ -18,11 +18,12 @@ on:
       - ".dockerignore"
       - ".github/workflows/build-and-deploy.yml"
 
-# id-token: write가 OIDC의 열쇠 — 잡이 GitHub 서명 ID 토큰을 발급받아 AWS 역할과
-# 교환한다. 저장된 비밀값은 없고, 두 잡이 서로 다른 최소 권한 역할을 쓴다.
+# AWS 인증은 리포 Secrets의 IAM 사용자(naembii-ai-ci) 액세스 키를 쓴다.
+# OIDC가 원래 설계였지만 이 계정을 통제하는 Innovation Sandbox SCP가 STS
+# (AssumeRoleWithWebIdentity)를 조직 수준에서 거부해 계정 안에서는 풀 수 없다.
+# STS가 허용되면 OIDC로 되돌린다(만들어 둔 naembii-ai-ci-* 역할 재사용).
 permissions:
   contents: read
-  id-token: write
 
 # 실행을 직렬화하고 진행 중인 실행은 취소하지 않는다 — immutable 태그와 롤링
 # 업데이트 모두 어중간히 끊기보다 순서대로 끝나는 쪽이 안전하다.
@@ -49,11 +50,11 @@ jobs:
           python-version: "3.11"
           enable-cache: true
 
-      # GitHub ID 토큰 ↔ AWS 임시 자격증명(1시간) 교환. 역할 신뢰 정책이
-      # 이 리포의 main 실행만 허용하므로 다른 브랜치·리포는 여기서 거부된다.
+      # naembii-ai-ci 사용자 자격증명. 권한은 ECR 푸시와 dev 배포뿐이다.
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::348425780075:role/naembii-ai-ci-ecr-push-role
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
 
       # 로컬에서 쓰던 스크립트 그대로. clean worktree·커밋 SHA 태그·immutable
@@ -67,11 +68,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 배포는 ECR 푸시와 다른 역할을 쓴다. 이 역할은 dev 서비스만 갱신할 수
-      # 있고 production 리소스에는 어떤 권한도 없다.
+      # 같은 naembii-ai-ci 사용자. production 리소스에는 어떤 권한도 없다.
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::348425780075:role/naembii-ai-ci-dev-deploy-role
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ap-northeast-2
 
       # 방금 푸시된 커밋 태그의 digest를 조회한다. 태스크 정의에는 태그가 아니라
