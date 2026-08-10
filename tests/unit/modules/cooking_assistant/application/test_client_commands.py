@@ -260,14 +260,14 @@ async def test_step_outside_the_recipe_is_rejected_by_membership_not_count() -> 
     await runtime.close(flush=False)
 
 
-async def test_timer_beyond_24_hours_is_rejected_without_publishing() -> None:
+async def test_timer_beyond_99m59s_is_rejected_without_publishing() -> None:
     # 9,000분 같은 초과 요청이 그대로 클라이언트 타이머로 만들어지던 회귀를
-    # 막습니다. 상한(24시간)을 넘으면 발행하지 않고, 정확히 상한이면 발행합니다.
+    # 막습니다. 상한(99분 59초)을 넘으면 발행하지 않고, 정확히 상한이면 발행합니다.
     connection = StubConnection()
     runtime = create_runtime(connection)
     bridge = create_bridge(runtime)
     bridge.notify_interaction_open(uuid4())
-    max_duration_ms = 24 * 60 * 60 * 1000
+    max_duration_ms = (99 * 60 + 59) * 1000
 
     bridge.observe_pending_calls(["call-1"])
     exceeded = await asyncio.wait_for(

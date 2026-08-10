@@ -32,7 +32,7 @@ logger = get_logger(__name__)
 _INVALID_ARGUMENTS: Final = "INVALID_ARGUMENTS"
 # 레시피에 없는 단계로 이동 요청
 _STEP_NOT_IN_RECIPE: Final = "STEP_NOT_IN_RECIPE"
-# 타이머 요청이 제품 상한(24시간)을 넘음
+# 타이머 요청이 제품 상한(99분 59초)을 넘음
 _TIMER_DURATION_EXCEEDED: Final = "TIMER_DURATION_EXCEEDED"
 # 동시에 대기할 수 있는 명령 수 초과
 _TOO_MANY_PENDING_COMMANDS: Final = "TOO_MANY_PENDING_COMMANDS"
@@ -60,11 +60,11 @@ _TOOL_CALL_ADAPTER: TypeAdapter[ToolCallPayload] = TypeAdapter(ToolCallPayload)
 # 달리 이쪽은 순수 메모리 방어이므로 넉넉하게 둡니다.
 _MAX_OBSERVED_CALLS: Final = 64
 
-# 클라이언트 타이머의 최대 시간입니다. 24시간은 환경마다 달라지는 값이 아닌
+# 클라이언트 타이머의 최대 시간입니다. 99분 59초는 환경마다 달라지는 값이 아닌
 # 제품 불변식이므로 설정이 아니라 여기에 둡니다.
 # ms 단위로 변환
 # 코드 직관적으로 볼 수 있도록 곱하기로 표시
-_MAX_TIMER_DURATION_MS: Final = 24 * 60 * 60 * 1000
+_MAX_TIMER_DURATION_MS: Final = (99 * 60 + 59) * 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,7 +442,7 @@ class ClientCommandBridge:
         return None
 
     def _reject_excessive_timer(self, payload: ToolCallPayload) -> str | None:
-        """제품 상한(24시간)을 넘는 타이머를 시작하지 않도록 막습니다."""
+        """제품 상한(99분 59초)을 넘는 타이머를 시작하지 않도록 막습니다."""
         if payload.name != "timer.start":
             return None
         if payload.arguments.duration_ms > _MAX_TIMER_DURATION_MS:
