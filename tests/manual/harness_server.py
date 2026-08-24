@@ -69,13 +69,13 @@ if not 1 <= TOKEN_RATE_LIMIT_PER_MINUTE <= 600:
     )
 # 백엔드가 요리 세션을 만들어 준 시각을 대신하는 고정값입니다.
 SESSION_STARTED_AT = "2026-07-25T00:00:00+09:00"
-# 문서와 하네스 페이지가 계속 써 온 기본 세션 ID입니다. 첫 레시피로 이어집니다.
-COOKING_SESSION_ID = "01926abc-1234-7890-abcd-123456789001"
+# 문서와 하네스 페이지가 쓰는 기본 세션 ID입니다. 첫 레시피로 이어집니다.
+# Backend PK가 UUID에서 Long으로 바뀌어(2026-08-24) 세션 ID는 "601" 같은
+# 숫자 문자열로 오갑니다.
+COOKING_SESSION_ID = "601"
 
 # DB 대신 사용하는 레시피·홈 목업 데이터입니다.
 _MOCK_DATA_PATH = Path(__file__).parent / "mock_recipes.json"
-# 같은 레시피가 재시작 후에도 같은 요리 세션 ID를 갖도록 고정한 이름공간입니다.
-_SESSION_ID_NAMESPACE = UUID("6f1b1f5c-9b7a-4a52-9a2f-0f9a2c7c51d0")
 
 
 def _validate_catalog(catalog: dict[str, Any]) -> None:
@@ -108,18 +108,25 @@ _validate_catalog(_CATALOG)
 _RECIPES: dict[str, Any] = {recipe["id"]: recipe for recipe in _CATALOG["recipes"]}
 
 
+# 카탈로그 순서대로 세션 601~, 레시피 101~을 배정합니다. 카탈로그가 같으면
+# 재시작해도 같은 값입니다. 실제 백엔드처럼 Long PK의 숫자 문자열 형식입니다.
+_SESSION_ID_BY_RECIPE: dict[str, str] = {
+    recipe_id: str(601 + index) for index, recipe_id in enumerate(_RECIPES)
+}
+_RECIPE_PK_BY_RECIPE: dict[str, str] = {
+    recipe_id: str(101 + index) for index, recipe_id in enumerate(_RECIPES)
+}
+
+
 def _cooking_session_id_for(recipe_id: str) -> str:
     """레시피 하나에 대응하는, 재시작해도 변하지 않는 요리 세션 ID입니다."""
-    return str(uuid5(_SESSION_ID_NAMESPACE, recipe_id))
+    return _SESSION_ID_BY_RECIPE[recipe_id]
 
 
 # 요리 세션 ID → 레시피 ID 역방향 표입니다. AI 서버의 bootstrap 요청을 해석합니다.
 _RECIPE_ID_BY_SESSION: dict[str, str] = {
-    _cooking_session_id_for(recipe_id): recipe_id for recipe_id in _RECIPES
+    session_id: recipe_id for recipe_id, session_id in _SESSION_ID_BY_RECIPE.items()
 }
-# 문서가 써 온 고정 세션 ID도 붙여 둡니다. 손으로 적은 값이라 형식을 확인합니다.
-UUID(COOKING_SESSION_ID)
-_RECIPE_ID_BY_SESSION[COOKING_SESSION_ID] = _CATALOG["recipes"][0]["id"]
 
 app = FastAPI(title="naembii-ai local voice harness")
 
@@ -162,15 +169,16 @@ def _bootstrap_payload(recipe: dict[str, Any], cooking_session_id: str) -> dict[
         for group in ("main", "seasoning")
         for item in recipe["ingredients"][group]
     ]
+    # 실제 백엔드처럼 세션·레시피 ID를 숫자 문자열로 내려줍니다.
     return {
         "session": {
             "cookingSessionId": cooking_session_id,
-            "recipeId": recipe["id"],
+            "recipeId": _RECIPE_PK_BY_RECIPE[recipe["id"]],
             "status": "ACTIVE",
             "startedAt": SESSION_STARTED_AT,
         },
         "recipe": {
-            "recipeId": recipe["id"],
+            "recipeId": _RECIPE_PK_BY_RECIPE[recipe["id"]],
             "name": recipe["name"],
             "summary": recipe["summary"],
         },
@@ -353,9 +361,11 @@ async def mock_start_cooking_session(payload: dict[str, str]) -> JSONResponse:
 
 
 @app.post("/internal/v1/ai-sessions/bootstrap")
-async def bootstrap_stub(payload: dict[str, str]) -> JSONResponse:
+async def bootstrap_stub(payload: dict[str, Any]) -> JSONResponse:
     """AI 서버가 요청한 요리 세션을 목업 레시피로 해석해 반환합니다."""
-    cooking_session_id = payload.get("cookingSessionId", "")
+    # 세션 ID는 숫자 문자열로 오갑니다. 형태가 달라도 조회는 되도록 문자열로
+    # 정규화해 역방향 표 키와 맞춥니다.
+    cooking_session_id = str(payload.get("cookingSessionId", ""))
     recipe_id = _RECIPE_ID_BY_SESSION.get(cooking_session_id)
     if recipe_id is None:
         # 실제 백엔드도 사용자 소유가 아닌 세션은 거부하므로 같은 방향으로 실패시킵니다.

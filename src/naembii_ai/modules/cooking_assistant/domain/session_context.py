@@ -2,7 +2,6 @@
 
 from datetime import datetime
 from typing import Annotated, Literal
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -10,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field
 NonEmptyString = Annotated[str, Field(min_length=1)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 NonEmptySteps = Annotated[tuple["RecipeStepContext", ...], Field(min_length=1)]
+# Backend PK가 UUID에서 Long으로 바뀌어 세션 ID를 문자열로 보관합니다.
+# 형식은 Backend 소유라 해석하지 않고 길이 상한만 강제합니다.
+CookingSessionId = Annotated[str, Field(min_length=1, max_length=64)]
 
 
 class _DomainModel(BaseModel):
@@ -27,7 +29,7 @@ class VerifiedPrincipal(_DomainModel):
 class BootstrapSession(_DomainModel):
     """Backend가 소유권과 활성 상태를 검증한 제품 요리 세션입니다."""
 
-    cooking_session_id: UUID
+    cooking_session_id: CookingSessionId
     recipe_id: NonEmptyString
     status: Literal["ACTIVE"]
     started_at: datetime

@@ -2,7 +2,6 @@
 
 import json
 from datetime import UTC, datetime
-from uuid import UUID
 
 import httpx
 import pytest
@@ -18,7 +17,9 @@ from naembii_ai.modules.cooking_assistant.domain.session_context import Bootstra
 
 BASE_URL = "https://backend.example.test"
 SERVICE_CREDENTIAL = "test-service-credential"
-COOKING_SESSION_ID = "4b783505-f1d7-4f2e-86ea-e304e7bc1bd7"
+# Backend PK Long 마이그레이션 후 세션·레시피 ID는 숫자 문자열로 오갑니다.
+COOKING_SESSION_ID = "606"
+RECIPE_ID = "101"
 VERIFIED_USER_ID = "verified-user"
 CORRELATION_ID = "correlation-id"
 STARTED_AT = "2026-07-23T10:30:00Z"
@@ -39,12 +40,12 @@ def create_valid_payload() -> dict[str, object]:
     return {
         "session": {
             "cookingSessionId": COOKING_SESSION_ID,
-            "recipeId": "recipe-1",
+            "recipeId": RECIPE_ID,
             "status": "ACTIVE",
             "startedAt": STARTED_AT,
         },
         "recipe": {
-            "recipeId": "recipe-1",
+            "recipeId": RECIPE_ID,
             "name": "된장찌개",
             "summary": "채소와 두부를 넣어 끓이는 찌개",
         },
@@ -88,6 +89,7 @@ async def test_success_sends_exact_contract_and_maps_domain_context() -> None:
         assert request.url.path == "/internal/v1/ai-sessions/bootstrap"
         assert request.headers["Authorization"] == f"Bearer {SERVICE_CREDENTIAL}"
         assert request.headers["X-Correlation-Id"] == CORRELATION_ID
+        # 받은 세션 ID 문자열을 해석하지 않고 그대로 전송합니다(백엔드 수신 확인).
         assert json.loads(request.content) == {
             "cookingSessionId": COOKING_SESSION_ID,
             "verifiedUserId": VERIFIED_USER_ID,
@@ -96,11 +98,11 @@ async def test_success_sends_exact_contract_and_maps_domain_context() -> None:
 
     context = await bootstrap_with_handler(httpx.MockTransport(handle_request))
 
-    assert context.session.cooking_session_id == UUID(COOKING_SESSION_ID)
-    assert context.session.recipe_id == "recipe-1"
+    assert context.session.cooking_session_id == COOKING_SESSION_ID
+    assert context.session.recipe_id == RECIPE_ID
     assert context.session.status == "ACTIVE"
     assert context.session.started_at == datetime(2026, 7, 23, 10, 30, tzinfo=UTC)
-    assert context.recipe.recipe_id == "recipe-1"
+    assert context.recipe.recipe_id == RECIPE_ID
     assert context.recipe.name == "된장찌개"
     assert context.recipe.summary == "채소와 두부를 넣어 끓이는 찌개"
     assert [step.step_index for step in context.steps] == [0, 1]
@@ -172,6 +174,26 @@ async def test_contract_violating_steps_raise_session_bootstrap_error(
         payload.pop("steps")
     else:
         payload["steps"] = []
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+
+    with pytest.raises(SessionBootstrapError):
+        await bootstrap_with_handler(transport)
+
+
+@pytest.mark.parametrize(
+    "invalid_session_id",
+    [606, None, "", "6" * 65],
+    ids=["json_number", "null", "empty_string", "oversized"],
+)
+async def test_contract_violating_session_id_raises_session_bootstrap_error(
+    invalid_session_id: object,
+) -> None:
+    # 백엔드는 세션 ID를 문자열로 보냅니다(2026-08-24 팀 확인). 숫자·null·
+    # 빈 문자열·길이 초과는 응답 검증 단계에서 거부합니다.
+    payload = create_valid_payload()
+    session = payload["session"]
+    assert isinstance(session, dict)
+    session["cookingSessionId"] = invalid_session_id
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
 
     with pytest.raises(SessionBootstrapError):

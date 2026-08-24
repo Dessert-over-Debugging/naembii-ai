@@ -379,7 +379,7 @@ def create_bootstrap_context() -> BootstrapContext:
     """Swagger bootstrap 응답과 같은 최소 문맥을 만듭니다."""
     return BootstrapContext(
         session=BootstrapSession(
-            cooking_session_id=UUID("01926abc-1234-7890-abcd-123456789001"),
+            cooking_session_id="01926abc-1234-7890-abcd-123456789001",
             recipe_id="recipe-a",
             status="ACTIVE",
             started_at=datetime(2026, 7, 23, tzinfo=UTC),
@@ -404,7 +404,7 @@ def create_attach_event() -> SessionAttachEvent:
     return SessionAttachEvent(
         type="session.attach",
         payload=SessionAttachPayload(
-            cooking_session_id=UUID("01926abc-1234-7890-abcd-123456789001"),
+            cooking_session_id="01926abc-1234-7890-abcd-123456789001",
             client_context=ClientContext(
                 current_step_index=1,
                 video_position_ms=0,

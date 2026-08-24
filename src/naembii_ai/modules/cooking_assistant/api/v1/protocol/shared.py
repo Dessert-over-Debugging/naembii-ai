@@ -9,6 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field
 NonEmptyString = Annotated[str, Field(min_length=1)]  # 최소 하나
 NonNegativeInt = Annotated[int, Field(ge=0)]  # 음수가 아닌 정수
 PositiveInt = Annotated[int, Field(ge=1)]  # 양의 정수
+# 요리 세션 ID: Backend PK가 UUID에서 Long으로 바뀌어 "606" 같은 숫자 문자열이
+# 됐습니다.(8.24 변경 내용) 형식은 Backend 소유라 서버는 형식을 해석하지 않고, 신뢰하지 않는
+# 클라이언트 입력이므로 길이 상한만 강제합니다(레거시 UUID 36자도 통과).
+CookingSessionId = Annotated[str, Field(min_length=1, max_length=64)]
+# NOTE: 따로 지정하지 않고 str로 한 이유는 공격 값이 들어올 수도 있어서 검증 느낌으로 해놓음 (8.24)
 AssistantCloseReason = Literal["user_closed", "cooking_completed"]
 # 사용자가 닫은거, 아니면 요리가 완료된거 (예외 처리 옵션 아직 안함)
 
@@ -57,6 +62,7 @@ __all__ = [
     "AssistantClosePayload",
     "AssistantCloseReason",
     "ClientContext",
+    "CookingSessionId",
     "EmptyPayload",
     "InteractionPayload",
     "NonEmptyString",

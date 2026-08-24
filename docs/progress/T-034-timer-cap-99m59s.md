@@ -17,3 +17,8 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Decided: Codex 질문 판정 — tasks.md의 T-033 Done 요약(24시간)은 당시 사실 기록이라 유지, 현재 상한의 정본은 계약 문서. 계약 스키마 `PositiveInt` 유지도 T-033 결정(브리지 단일 강제) 그대로.
 - Done: fix 커밋 `6219c6b`(src 2·테스트 1·계약 문서 1) 푸시 후 [PR #30](https://github.com/Dessert-over-Debugging/naembii-ai/pull/30) 생성(base `main`).
 - Next: PR 리뷰·머지 대기. 머지 후 tasks.md Done 이동.
+
+## 2026-08-24T16:31:18+0900 PR 머지 확인, 태스크 완료
+
+- Done: [PR #30](https://github.com/Dessert-over-Debugging/naembii-ai/pull/30)이 `main`에 머지됨(머지 커밋 `7a4e830`, 2026-08-10). `git log` 확인.
+- Done: tasks.md에서 Done으로 이동(2026-08-24 보드 정리 중 기록).

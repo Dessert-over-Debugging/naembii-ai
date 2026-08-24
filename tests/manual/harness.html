@@ -70,7 +70,8 @@
 <script>
 "use strict";
 // 레시피를 고르지 않았을 때 사용하는 기본 요리 세션입니다(하네스의 첫 레시피).
-const DEFAULT_COOKING_SESSION_ID = "01926abc-1234-7890-abcd-123456789001";
+// Backend PK가 Long으로 바뀌어 세션 ID는 "606" 같은 숫자 문자열입니다.
+const DEFAULT_COOKING_SESSION_ID = "601";
 const logEl = document.getElementById("log");
 const statusEl = document.getElementById("status");
 const recipeSelect = document.getElementById("recipe");

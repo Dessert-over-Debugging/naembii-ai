@@ -1,7 +1,9 @@
 # Backend Internal API — AI Session Bootstrap
 
 - Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-rest` 1.0.0 (OpenAPI 3.1.0)
-- Last verified: 2026-07-23
+- Last verified: 2026-08-24 against the dev deployment's live OpenAPI
+  (`https://api-dev.naembii.com/v3/api-docs`, springdoc). The SwaggerHub 1.0.0
+  registration predates the PK migration and is stale on identifier types.
 - Consumer in this repository: `SessionBootstrap` port
   (`src/naembii_ai/modules/cooking_assistant/application/ports.py`) and its HTTP
   adapter.
@@ -25,6 +27,17 @@ service; they are listed there for end-to-end context only.
   token subject — never a value taken from a client event or model output.
 - `cookingSessionId` is untrusted client input; the backend is the authority
   that validates ownership, `ACTIVE` status, and its own TTL policy.
+- After the backend's primary-key migration from UUID to Long (2026-08),
+  `cookingSessionId` in the request and `session.cookingSessionId`,
+  `session.recipeId`, and `recipe.recipeId` in the response are exchanged as
+  **numeric strings** such as `"606"` — the backend team confirmed
+  (2026-08-24) that the runtime converts these ids to strings, although the
+  dev OpenAPI still annotates them as int64 (a documentation gap on the
+  backend side). `verifiedUserId` remains a UUID string.
+- The AI service sends the session id as the string it received over
+  WebSocket (no format interpretation — validity is the backend's call) and
+  validates each response id as a bounded string (1–64 chars); JSON numbers
+  are rejected so the string contract does not silently blur.
 - Authentication uses a dedicated AI service identity
   (`serviceBearerAuth`); client refresh tokens are never forwarded.
 - `X-Correlation-Id` is required on every call and echoed in responses; the AI
@@ -45,6 +58,11 @@ user data.
 
 ## Open questions
 
+- Identifier schema annotation: the runtime exchanges the session/recipe ids
+  as strings (confirmed 2026-08-24), but the dev OpenAPI still annotates them
+  as `integer/int64` and the SwaggerHub 1.0.0 registration still predates the
+  PK migration. Both schema documents need updating to the string
+  representation. (Owner: backend team; status: unresolved)
 - HTTP status ↔ domain `code` mapping is explicitly "to be agreed" in the
   upstream spec (`DraftError`). Until agreed, the adapter maps any non-200 to
   an internal `SessionBootstrapError` without branching on `code`.
