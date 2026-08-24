@@ -81,3 +81,11 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   확정으로 정정(백엔드 OpenAPI int64 표기는 백엔드 정정 대상 open question).
   `uv run pytest` → 409 passed; ruff·mypy·pre-commit 통과.
 - Next: 커밋 → dev 대상 PR 생성(사용자 승인 완료).
+
+## 2026-08-24T17:31:13+0900 커밋·PR 생성
+
+- Done: fix 커밋 `4fceee3`(src 4·테스트 9·하네스 2·계약 문서 2) + docs 커밋
+  `2cf7b15`(tasks·progress) 푸시, [PR #34](https://github.com/Dessert-over-Debugging/naembii-ai/pull/34)
+  생성(base `dev`). 푸시 훅(mypy·pytest) 통과.
+- Next: PR 리뷰·머지 → dev 실왕복 검증(iOS의 attach 문자열 직렬화 확인 포함)
+  → prod 승격 준비. 머지 후 tasks.md Done 이동.
