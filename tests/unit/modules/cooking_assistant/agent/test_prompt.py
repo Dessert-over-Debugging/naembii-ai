@@ -1,7 +1,6 @@
 """시스템 프롬프트 조립이 세션 문맥을 정확히 반영하는지 확인합니다."""
 
 from datetime import UTC, datetime
-from uuid import UUID
 
 from naembii_ai.modules.cooking_assistant.agent import (
     build_system_instruction,
@@ -31,7 +30,7 @@ def create_prompt_context(
     return PromptContext(
         bootstrap_context=BootstrapContext(
             session=BootstrapSession(
-                cooking_session_id=UUID("01926abc-1234-7890-abcd-123456789001"),
+                cooking_session_id="01926abc-1234-7890-abcd-123456789001",
                 recipe_id="recipe-kimchi-stew",
                 status="ACTIVE",
                 started_at=datetime(2026, 7, 24, tzinfo=UTC),

@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import NoReturn
-from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -84,7 +83,8 @@ class StubSessionBootstrap:
         self.calls.append((cooking_session_id, verified_user_id, correlation_id))
         if self.fail:
             raise SessionBootstrapError
-        return create_bootstrap_context()
+        # 실제 Backend처럼 요청받은 세션 ID를 그대로 문맥에 실어 돌려줍니다.
+        return create_bootstrap_context(cooking_session_id=cooking_session_id)
 
 
 class StubAgentSession:
@@ -183,11 +183,13 @@ def create_settings(
     )
 
 
-def create_bootstrap_context() -> BootstrapContext:
+def create_bootstrap_context(
+    cooking_session_id: str = COOKING_SESSION_ID,
+) -> BootstrapContext:
     """Swagger bootstrap 응답과 같은 최소 문맥을 만듭니다."""
     return BootstrapContext(
         session=BootstrapSession(
-            cooking_session_id=UUID(COOKING_SESSION_ID),
+            cooking_session_id=cooking_session_id,
             recipe_id="recipe-a",
             status="ACTIVE",
             started_at=datetime(2026, 7, 23, tzinfo=UTC),
@@ -295,6 +297,49 @@ def test_happy_attach_sends_events_in_order_and_echoes_close_reason() -> None:
     assert bootstrap.calls[0][1] == "verified-principal"
     assert len(factory.prompt_contexts) == 1
     assert factory.sessions[0].close_calls == 1
+
+
+def test_numeric_string_session_id_attach_completes_full_round_trip() -> None:
+    # 회귀: Backend PK가 Long으로 바뀌어 세션 ID가 "606" 같은 숫자 문자열이어도
+    # attach → bootstrap → session.attached → 정상 종료까지 통과해야 합니다.
+    adapters, _, bootstrap, factory = create_adapters()
+    app = create_app(create_settings(), adapters)
+
+    attach_event = session_attach_event()
+    payload = attach_event["payload"]
+    assert isinstance(payload, dict)
+    payload["cooking_session_id"] = "606"
+
+    with (
+        TestClient(app) as client,
+        client.websocket_connect(
+            WEBSOCKET_PATH,
+            headers=AUTHORIZATION_HEADERS,
+        ) as websocket,
+    ):
+        websocket.send_json(attach_event)
+
+        assert websocket.receive_json() == {
+            "type": "session.attached",
+            "payload": {"accepting_audio": False},
+        }
+        assert websocket.receive_json() == {
+            "type": "assistant.ready",
+            "payload": {"accepting_audio": True},
+        }
+
+        websocket.send_json(assistant_close_event())
+        assert websocket.receive_json() == {
+            "type": "assistant.closed",
+            "payload": {"reason": "user_closed"},
+        }
+        with pytest.raises(WebSocketDisconnect) as closed:
+            websocket.receive_json()
+
+    assert closed.value.code == NORMAL_CLOSE_CODE
+    assert bootstrap.calls[0][0] == "606"
+    assert len(factory.prompt_contexts) == 1
+    assert factory.prompt_contexts[0].bootstrap_context.session.cooking_session_id == "606"
 
 
 def test_binary_audio_before_attach_closes_with_protocol_code() -> None:

@@ -2,7 +2,6 @@
 
 from datetime import datetime
 from typing import Annotated, Literal, Self
-from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -26,6 +25,12 @@ _NonEmptyString = Annotated[str, Field(min_length=1)]
 _NonNegativeInt = Annotated[int, Field(ge=0)]
 
 
+# Backend PK가 UUID에서 Long으로 마이그레이션되어(2026-08-24) 세션·레시피 ID는
+# "606" 같은 숫자 문자열로 오갑니다(백엔드 팀 확인 — 명세 표기 int64는 정정 대상).
+# 형식은 해석하지 않고 길이만 제한합니다.
+_WireId = Annotated[str, Field(min_length=1, max_length=64)]
+
+
 class _WireModel(BaseModel):
     """Backend 응답이 합의된 필드만 포함하도록 제한합니다."""
 
@@ -34,15 +39,15 @@ class _WireModel(BaseModel):
 
 # 세션 검증 클래스
 class _SessionWire(_WireModel):
-    cooking_session_id: UUID = Field(alias="cookingSessionId")
-    recipe_id: _NonEmptyString = Field(alias="recipeId")
+    cooking_session_id: _WireId = Field(alias="cookingSessionId")
+    recipe_id: _WireId = Field(alias="recipeId")
     status: Literal["ACTIVE"] = Field(alias="status")
     started_at: datetime = Field(alias="startedAt")
 
 
 # 레시피 받아오기
 class _RecipeWire(_WireModel):
-    recipe_id: _NonEmptyString = Field(alias="recipeId")
+    recipe_id: _WireId = Field(alias="recipeId")
     name: _NonEmptyString = Field(alias="name")
     summary: str | None = Field(default=None, alias="summary")
 
@@ -108,6 +113,9 @@ class BackendSessionBootstrap:
         """Backend가 승인한 제품 세션과 공식 레시피 문맥을 반환합니다."""
         try:
             # 재시도는 attach 시간 예산을 포함한 운영 정책이 정해진 뒤 적용합니다.
+            # cookingSessionId는 받은 문자열 그대로 보냅니다. 명세 표기는 int64지만
+            # 백엔드가 문자열 수신을 확인해 줬고(2026-08-24), 유효성 판정은 백엔드
+            # 소유라 서버가 형식을 해석하지 않습니다.
             response = await self._client.post(
                 _BOOTSTRAP_PATH,
                 headers={
@@ -136,6 +144,7 @@ class BackendSessionBootstrap:
 
     @staticmethod
     def _to_domain(wire_context: _BootstrapResponseWire) -> BootstrapContext:
+        # ID는 wire 단계에서 문자열로 정규화되어 도메인도 문자열로 보관합니다.
         return BootstrapContext(
             session=BootstrapSession(
                 cooking_session_id=wire_context.session.cooking_session_id,

@@ -5,7 +5,7 @@
 
 ## Now
 
-- [ ] T-034 음성 타이머 상한을 99분 59초로 정정 — owner: claude, branch: hotfix/timer-cap-99m59s, spec: docs/contracts/cooking-assistant-websocket-v1.md — T-033의 24시간 상한이 실제 클라이언트 타이머 최대치(99분 59초 = 5,999,000ms)와 달라 정정, progress: [docs/progress/T-034-timer-cap-99m59s.md](progress/T-034-timer-cap-99m59s.md)
+- [ ] T-035 요리 세션 ID를 UUID에서 문자열로 전환 — owner: claude, branch: fix/cooking-session-id-string, spec: docs/contracts/cooking-assistant-websocket-v1.md — Backend PK Long 마이그레이션으로 attach가 close 1008 되는 프로덕션 장애 대응(3개 경계 타입 전환·하네스·계약 문서), progress: [docs/progress/T-035-cooking-session-id-string.md](progress/T-035-cooking-session-id-string.md)
 
 ## Next
 - [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — 코드 v0.1.0 병합 완료, CI/CD 파이프라인으로 dev 자동 배포까지 반영됨(2026-08-10). 남은 것: dev 실왕복 검증 후 `Promote to Production` 첫 승격(사용자 결정으로 릴리스는 추후 실행). issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) (2026-08-10)
@@ -23,6 +23,8 @@
 - [ ] T-027 가명화 HMAC 키의 최소 길이 상향 제안 — 지금 하한은 5자이며 실수로 비워 둔 값만 막습니다. 5자 키는 원본↔가명 쌍이 하나만 알려져도 전수 대입으로 복구되고, 키가 복구되면 그 키로 만든 Langfuse의 모든 가명이 함께 되짚힙니다(요리 세션·사용자 식별자). 실사용자 데이터가 들어가기 전에 32자 이상으로 올리거나, 로컬·테스트와 배포 환경을 나눠 배포에만 강한 하한을 두는 안을 검토(선례: 진단 로그의 환경별 분기). 사용자 결정으로 지금은 빈 값 차단만 적용 (2026-07-29)
 
 ## Done
+
+- [x] T-034 음성 타이머 상한을 99분 59초로 정정 — [PR #30](https://github.com/Dessert-over-Debugging/naembii-ai/pull/30) main 머지(2026-08-10), progress: [docs/progress/T-034-timer-cap-99m59s.md](progress/T-034-timer-cap-99m59s.md) — 2026-08-24
 
 - [x] T-031 dev·prod CI/CD 경계 설계 및 구축 — trunk-keyed 단일 빌드·digest 승격 설계(코덱스 자문 수렴, adr: docs/adr/0004-trunk-keyed-dev-rollout.md), PR·push CI 검증 + main 머지 시 빌드·ECR(+스캔)·dev 자동 롤아웃 + prod 승격 workflow_dispatch(태그·릴리스 자동 생성) 구축, 샌드박스 SCP의 STS 차단으로 OIDC 대신 dev·prod 분리 IAM 사용자 2명+Secrets 인증, 파이프라인 3회 실전 성공(빌드 2분45초·롤아웃 3분30초), PR #26·#27·#28·#29 — 첫 prod 승격은 운영 행위로 T-032에 이관 — 2026-08-10
 

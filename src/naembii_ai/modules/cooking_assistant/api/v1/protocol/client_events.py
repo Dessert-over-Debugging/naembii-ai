@@ -5,7 +5,13 @@ from uuid import UUID
 
 from pydantic import Field
 
-from .shared import AssistantClosePayload, ClientContext, EmptyPayload, ProtocolModel
+from .shared import (
+    AssistantClosePayload,
+    ClientContext,
+    CookingSessionId,
+    EmptyPayload,
+    ProtocolModel,
+)
 from .tool_events import ToolExecutionResult
 
 
@@ -13,7 +19,7 @@ from .tool_events import ToolExecutionResult
 class SessionAttachPayload(ProtocolModel):
     """기존 요리 세션과 최초 클라이언트 상태를 전달합니다."""
 
-    cooking_session_id: UUID
+    cooking_session_id: CookingSessionId
     client_context: ClientContext
 
 

@@ -221,14 +221,20 @@ curl -X POST http://127.0.0.1:8800/mock/v1/cooking-sessions \
 
 | 레시피 ID | 이름 | 단계 | 요리 세션 ID (고정) |
 | :--- | :--- | :--- | :--- |
-| `CgapOjKdo9I` | 순두부찌개 | 5단계 | `1849e157-a043-55f2-8c53-27d6647e4dae` |
-| `VvM59BXz6Bw` | 감바스 알 아히요 | 5단계 | `3e9c91c8-9ba1-52e3-92f4-061cb8a7ef06` |
-| `eJekYxjFewM` | 아보카도 비빔밥 | 4단계 | `59e76277-3865-5aaa-9454-aa161246b1e9` |
-| `V9KP9Qvb3lI` | 까르보나라 | 5단계 | `bdef8756-8610-5f3e-a52c-cbebe7e01331` |
-| `sIBG0KjOcBs` | 딸기 티라미수 | 8단계 | `cb67fd24-7416-510a-8e58-23eb7474ee63` |
-| `vHU4_QbslRA` | 명란 파스타 | 4단계 | `41ff9bc2-ea6b-5cb8-baca-e9fc8d76520f` |
-| `l7nGCJeAqjw` | 로제떡볶이 | 3단계 | `bfb728b1-0d08-5bda-a10b-82d5496daa09` |
-| `vlPqkuHIdCc` | 콘치즈 불닭볶음면 | 4단계 | `258c5b69-8fb6-5767-a967-6e227ef5c6e2` |
+| `CgapOjKdo9I` | 순두부찌개 | 5단계 | `601` |
+| `VvM59BXz6Bw` | 감바스 알 아히요 | 5단계 | `602` |
+| `eJekYxjFewM` | 아보카도 비빔밥 | 4단계 | `603` |
+| `V9KP9Qvb3lI` | 까르보나라 | 5단계 | `604` |
+| `sIBG0KjOcBs` | 딸기 티라미수 | 8단계 | `605` |
+| `vHU4_QbslRA` | 명란 파스타 | 4단계 | `606` |
+| `l7nGCJeAqjw` | 로제떡볶이 | 3단계 | `607` |
+| `vlPqkuHIdCc` | 콘치즈 불닭볶음면 | 4단계 | `608` |
+
+백엔드 PK가 UUID에서 Long으로 바뀌어 실제 서비스의 요리 세션 ID는 숫자입니다.
+하네스도 같은 형식을 씁니다(카탈로그 순서대로 세션 601부터, bootstrap 응답의
+레시피 ID는 101부터). `session.attach`에는 **숫자 문자열**(`"601"`)로 넣으면 되고,
+AI 서버는 이 값을 해석하지 않고 그대로 백엔드(=하네스)에 전달합니다. 등록되지
+않은 세션 ID(옛 UUID 포함)는 백엔드가 거부해 close 1011로 실패합니다.
 
 등록되지 않은 요리 세션 ID로 붙으면 하네스가 404를 주고, AI 서버는 close `1011`로 끊습니다
 (실제 백엔드가 남의 세션을 거부하는 것과 같은 방향).
@@ -438,11 +444,11 @@ task.resume()
 **보내는 JSON** (필드 이름은 `snake_case`, 계약에 없는 필드를 넣으면 즉시 끊깁니다)
 
 ```jsonc
-// ② 연결 직후 1회 — cooking_session_id는 4번 섹션에서 받은 UUID입니다.
+// ② 연결 직후 1회 — cooking_session_id는 4번 섹션에서 받은 숫자 문자열입니다.
 {
   "type": "session.attach",
   "payload": {
-    "cooking_session_id": "3e9c91c8-9ba1-52e3-92f4-061cb8a7ef06",
+    "cooking_session_id": "602",
     "client_context": {
       "current_step_index": 0,
       "video_position_ms": 0,
