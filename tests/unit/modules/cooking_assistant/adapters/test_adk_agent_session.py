@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
-from uuid import UUID
 
 import pytest
 from google.adk.agents import LiveRequestQueue
@@ -462,7 +461,7 @@ def create_prompt_context() -> PromptContext:
     return PromptContext(
         bootstrap_context=BootstrapContext(
             session=BootstrapSession(
-                cooking_session_id=UUID(COOKING_SESSION_ID),
+                cooking_session_id=COOKING_SESSION_ID,
                 recipe_id="recipe-a",
                 status="ACTIVE",
                 started_at=datetime(2026, 7, 24, tzinfo=UTC),

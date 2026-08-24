@@ -3,6 +3,9 @@
 import json
 from uuid import UUID
 
+import pytest
+from pydantic import ValidationError
+
 from naembii_ai.modules.cooking_assistant.api.v1.codec import (
     decode_client_text_event,
     encode_server_text_event,
@@ -43,8 +46,52 @@ def test_decode_session_attach_event() -> None:
     event = decode_client_text_event(raw_event)
 
     assert isinstance(event, SessionAttachEvent)
-    assert event.payload.cooking_session_id == UUID("01926abc-1234-7890-abcd-123456789001")
+    assert event.payload.cooking_session_id == "01926abc-1234-7890-abcd-123456789001"
     assert event.payload.client_context.current_step_index == 2
+
+
+def _session_attach_raw_event(cooking_session_id: object) -> str:
+    return json.dumps(
+        {
+            "type": "session.attach",
+            "payload": {
+                "cooking_session_id": cooking_session_id,
+                "client_context": {
+                    "current_step_index": 0,
+                    "video_position_ms": 0,
+                    "playback_state": "PLAYING",
+                    "timer": None,
+                },
+            },
+        }
+    )
+
+
+def test_decode_session_attach_event_accepts_numeric_string_session_id() -> None:
+    # 회귀: Backend PK가 Long으로 바뀌어 "606" 같은 숫자 문자열이 와도
+    # attach가 거부되면 안 됩니다.
+    event = decode_client_text_event(_session_attach_raw_event("606"))
+
+    assert isinstance(event, SessionAttachEvent)
+    assert event.payload.cooking_session_id == "606"
+
+
+def test_decode_session_attach_event_rejects_json_number_session_id() -> None:
+    # 계약상 세션 ID는 JSON 문자열입니다. 숫자로 오면 그대로 거부해
+    # 문자열 계약이 조용히 흐려지지 않게 합니다.
+    with pytest.raises(ValidationError):
+        decode_client_text_event(_session_attach_raw_event(606))
+
+
+def test_decode_session_attach_event_rejects_empty_session_id() -> None:
+    with pytest.raises(ValidationError):
+        decode_client_text_event(_session_attach_raw_event(""))
+
+
+def test_decode_session_attach_event_rejects_oversized_session_id() -> None:
+    # 신뢰하지 않는 클라이언트 입력이라 길이 상한(64자)을 넘으면 거부합니다.
+    with pytest.raises(ValidationError):
+        decode_client_text_event(_session_attach_raw_event("6" * 65))
 
 
 def test_encode_tool_call_event() -> None:
