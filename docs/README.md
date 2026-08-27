@@ -9,7 +9,10 @@
 - [contracts/](contracts/) — WebSocket 프로토콜·backend internal API 계약 문서
   - [Cooking Assistant WebSocket v1 정상 흐름](contracts/cooking-assistant-websocket-v1.md)
   - [Backend Internal API — AI Session Bootstrap](contracts/backend-internal-api.md)
+- [specs/](specs/) — 코드에서 생성해 GitHub로 공개하는 기계 판독 API 명세
+  - [Cooking Assistant WebSocket AsyncAPI 1.0.0](specs/cooking-assistant-websocket-v1.asyncapi.yaml)
 - [runbooks/](runbooks/) — 운영 절차
+  - [API contract maintenance](runbooks/api-contract-maintenance.md) — AsyncAPI 생성·검증과 HTTP 문서 접근 정책
   - [Local run](runbooks/local-run.md) — 로컬 실행과 설정 계층(config.yaml + config.local.yaml)
   - [Internal test deploy](runbooks/internal-test-deploy.md) — 내부 테스트용 ECS Fargate 배포 절차
 - [Deployment policy](../deploy/README.md) — 환경 분리, AWS 리소스 이름,

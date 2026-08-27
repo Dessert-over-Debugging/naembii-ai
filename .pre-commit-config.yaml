@@ -28,6 +28,16 @@ repos:
   # 그러면 로컬, CI, IDE의 lint/format 결과가 일치합니다.
   - repo: local
     hooks:
+      # 공개 이벤트·경로·오디오·종료 코드가 바뀌면 검토할 AsyncAPI YAML을 다시 만듭니다.
+      # 생성 파일을 staging하는 일은 사람에게 남겨 계약 diff를 건너뛰지 않게 합니다.
+      - id: cooking-assistant-asyncapi
+        name: Generate cooking assistant AsyncAPI
+        entry: uv run python scripts/generate_cooking_assistant_asyncapi.py
+        language: system
+        pass_filenames: false
+        files: >-
+          ^(?:scripts/generate_cooking_assistant_asyncapi\.py|docs/specs/cooking-assistant-websocket-v1\.asyncapi\.yaml|src/naembii_ai/modules/cooking_assistant/api/v1/(?:contract\.py|protocol/.*\.py)|src/naembii_ai/modules/cooking_assistant/application/connection_lifecycle\.py)$
+
       - id: ruff-check
         name: Ruff lint
         entry: uv run ruff check --fix

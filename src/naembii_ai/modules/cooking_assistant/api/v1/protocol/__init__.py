@@ -1,4 +1,4 @@
-"""Swagger AsyncAPI에 정의된 요리비서 WebSocket v1 계약입니다."""
+"""저장소 AsyncAPI를 생성하는 요리비서 WebSocket v1 코드 계약입니다."""
 
 from .audio import (
     ASSISTANT_OUTPUT_AUDIO_FORMAT,
