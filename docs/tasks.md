@@ -5,7 +5,7 @@
 
 ## Now
 
-- [ ] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 요리비서 프롬프트에 고유어 문맥을 제공하고 Gemini Live 실제 전사와 필수 평가 시나리오로 오전사 감소·회귀 여부 검증, 사용자 결정(2026-08-27)으로 T-037·T-038보다 우선 진행, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md), issue: [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37)
+- [ ] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 프롬프트에 호출어 정체성·오전사 허용·응답 최소화·주제 잠금 반영, 음성 Kore 고정, 실전사 확인 결과 프롬프트만으로 입력 전사 교정 불가 → 사용자 결정(2026-08-28)으로 호출어 오디오는 클라이언트가 절단 후 전송(클라이언트 팀 인계), 남은 것은 PR #40 머지, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md), issue: [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37)
 
 ## Next
 
