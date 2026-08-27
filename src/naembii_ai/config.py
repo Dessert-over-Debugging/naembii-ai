@@ -27,7 +27,8 @@ NonEmptySecret = Annotated[SecretStr, Field(min_length=1)]
 # 요리 세션·사용자 식별자를 가리는 HMAC 키입니다. 빈 키로도 HMAC은 그럴듯한
 # 값을 뱉기 때문에, 되돌리기 어렵다는 전제가 깨진 줄 모른 채 원본이 국외로
 # 나갑니다. 지금은 그 사고만 막는 하한이며, 이 길이가 전수 대입을 막아 주지는
-# 않습니다 — 실제 강도 확보는 T-027에서 다룹니다.
+# 않습니다. 배포 키 강도는 배포 설정이 소유하며, dev·prod에는 64자 키가
+# 주입된 상태를 2026-08-27 확인했습니다.
 _MIN_PSEUDONYM_KEY_CHARS = 5
 PseudonymKey = Annotated[SecretStr, Field(min_length=_MIN_PSEUDONYM_KEY_CHARS)]
 

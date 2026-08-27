@@ -18,6 +18,9 @@ from naembii_ai.config import (
     RealtimeSettings,
     Settings,
 )
+from naembii_ai.modules.cooking_assistant.api.v1.contract import (
+    COOKING_ASSISTANT_WEBSOCKET_PATH,
+)
 from naembii_ai.modules.cooking_assistant.application.connection_lifecycle import (
     AUTH_OR_PROTOCOL_CLOSE_CODE,
     INTERNAL_ERROR_CLOSE_CODE,
@@ -46,7 +49,7 @@ from naembii_ai.modules.cooking_assistant.domain import (
     VerifiedPrincipal,
 )
 
-WEBSOCKET_PATH = "/v1/ai/realtime"
+WEBSOCKET_PATH = COOKING_ASSISTANT_WEBSOCKET_PATH
 AUTHORIZATION_HEADERS = {"Authorization": "present"}
 COOKING_SESSION_ID = "01926abc-1234-7890-abcd-123456789001"
 
@@ -149,6 +152,7 @@ class StubAgentSessionFactory:
 
 def create_settings(
     *,
+    environment: AppEnvironment = AppEnvironment.TEST,
     attach_timeout_seconds: float = 1.0,
     shutdown_grace_seconds: float = 1.0,
     max_text_frame_bytes: int = 1024,
@@ -158,7 +162,7 @@ def create_settings(
 ) -> Settings:
     """외부 연결이 필요 없는 완전한 테스트 설정을 만듭니다."""
     return Settings(
-        environment=AppEnvironment.TEST,
+        environment=environment,
         auth=AuthSettings(jwt_secret="unused-test-value-0123456789abcdef"),
         backend=BackendSettings(
             base_url="https://backend.example.test",
@@ -693,3 +697,42 @@ def test_health_and_readiness_are_available_with_adapters() -> None:
     assert health_response.json() == {"status": "ok"}
     assert readiness_response.status_code == 200
     assert readiness_response.json() == {"status": "ready"}
+    assert str(app.url_path_for("cooking_assistant_realtime_v1")) == (
+        COOKING_ASSISTANT_WEBSOCKET_PATH
+    )
+
+
+def test_http_api_docs_describe_health_endpoints_outside_production() -> None:
+    adapters, _, _, _ = create_adapters()
+    app = create_app(create_settings(environment=AppEnvironment.DEVELOPMENT), adapters)
+
+    with TestClient(app) as client:
+        docs_response = client.get("/docs")
+        redoc_response = client.get("/redoc")
+        openapi_response = client.get("/openapi.json")
+
+    assert docs_response.status_code == 200
+    assert redoc_response.status_code == 200
+    assert openapi_response.status_code == 200
+    assert set(openapi_response.json()["paths"]) == {"/healthz", "/readyz"}
+
+
+def test_production_hides_http_docs_without_hiding_health_endpoints() -> None:
+    adapters, _, _, _ = create_adapters()
+    app = create_app(create_settings(environment=AppEnvironment.PRODUCTION), adapters)
+
+    with TestClient(app) as client:
+        docs_statuses = [
+            client.get(path).status_code for path in ("/docs", "/redoc", "/openapi.json")
+        ]
+        health_response = client.get("/healthz")
+        readiness_response = client.get("/readyz")
+
+    assert docs_statuses == [404, 404, 404]
+    assert health_response.status_code == 200
+    assert health_response.json() == {"status": "ok"}
+    assert readiness_response.status_code == 200
+    assert readiness_response.json() == {"status": "ready"}
+    assert str(app.url_path_for("cooking_assistant_realtime_v1")) == (
+        COOKING_ASSISTANT_WEBSOCKET_PATH
+    )

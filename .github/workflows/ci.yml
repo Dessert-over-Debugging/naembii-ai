@@ -46,5 +46,21 @@ jobs:
       # pre-commit은 커밋 단계 훅만 돌리므로(pre-push 훅 미포함),
       # mypy와 pytest는 로컬 pre-push 훅과 동일하게 명시적으로 실행한다.
       - run: uv run pre-commit run --all-files
+      - run: uv run python scripts/generate_cooking_assistant_asyncapi.py --check
+
+      # 공식 AsyncAPI CLI 6은 Node 24 이상을 요구한다. 생성 drift와 별개로
+      # AsyncAPI 3 문서 자체가 규격에 맞는지도 깨끗한 러너에서 검사한다.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Disable AsyncAPI CLI analytics
+        run: npx --yes @asyncapi/cli@6.0.2 config analytics --disable
+      - name: Validate AsyncAPI contract
+        run: >-
+          npx --yes @asyncapi/cli@6.0.2 validate
+          docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml
+          --diagnostics-format github-actions
+          --fail-severity error
+
       - run: uv run mypy src
       - run: uv run pytest

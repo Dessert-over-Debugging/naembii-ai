@@ -9,6 +9,9 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from naembii_ai.main import create_production_app, main
+from naembii_ai.modules.cooking_assistant.api.v1.contract import (
+    COOKING_ASSISTANT_WEBSOCKET_PATH,
+)
 from naembii_ai.modules.cooking_assistant.application.connection_lifecycle import (
     AUTH_OR_PROTOCOL_CLOSE_CODE,
 )
@@ -95,7 +98,7 @@ def test_production_app_serves_realtime_route_with_real_verifier(
         TestClient(app) as client,
         pytest.raises(WebSocketDisconnect) as closed,
         client.websocket_connect(
-            "/v1/ai/realtime",
+            COOKING_ASSISTANT_WEBSOCKET_PATH,
             headers={"Authorization": f"Bearer {admin_token}"},
         ),
     ):

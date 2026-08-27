@@ -11,7 +11,7 @@
   added cleanly.
 - This repository never accesses the product database directly. Backend and
   client integrations are API contracts, not shortcuts around them.
-- Repository-local Claude Skills are limited to the four workflow skills in
+- Repository-local Claude Skills are limited to the five workflow skills in
   `.claude/skills/` (see "Agent workflow skills" below). Do not add or broaden
   skills without explicit user approval.
 - Do not create `.env.example` or commit local secrets.
@@ -26,8 +26,9 @@
 ## Agent workflow skills
 
 The former hold on repository skills was lifted on 2026-07-23 (ADR-0001),
-scoped to these four development-workflow skills. A dedicated security/policy
-review skill remains intentionally out of scope. Every `AGENTS.md` that
+scoped to four development-workflow skills; a fifth, `naembii-change-sync`,
+was approved by ADR-0005. A dedicated security/policy review skill remains
+intentionally out of scope. Every `AGENTS.md` that
 applies to a path (root through nested, cumulative; the nearer document wins
 on conflict) stays authoritative; skills operationalize those rules and never
 override them.
@@ -41,6 +42,8 @@ override them.
 - `codex-review` — independent read-only review via the Codex MCP before a
   commit/PR or at a material checkpoint; Codex reports, Claude adjudicates and
   applies accepted fixes.
+- `naembii-change-sync` — synchronize task state, progress evidence, durable
+  docs, and linked GitHub issues before every commit or PR action (ADR-0005).
 
 ## Start every implementation task
 

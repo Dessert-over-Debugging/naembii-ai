@@ -290,6 +290,8 @@ uv run mypy src
 
 | 문서 | 언제 보면 되나요? |
 | :--- | :--- |
+| [WebSocket AsyncAPI](docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml) | 클라이언트 이벤트·payload·PCM·close code 계약을 볼 때 |
+| [API 계약 운영](docs/runbooks/api-contract-maintenance.md) | 이벤트 변경, AsyncAPI 생성, CI 검증과 문서 공개 정책을 확인할 때 |
 | [로컬 실행 가이드](docs/runbooks/local-run.md) | 실제 Backend 연결, Vertex AI, 하네스 동작까지 자세히 볼 때 |
 | [테스트 가이드](tests/README.md) | 자동 테스트와 iOS·브라우저 수동 검증을 실행할 때 |
 | [배포 운영 규칙](deploy/README.md) | 이미지 push, 환경 분리, ECS·ALB·도메인 운영 시 |

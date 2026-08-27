@@ -55,8 +55,8 @@ def test_a_short_pseudonym_key_is_rejected() -> None:
     """빈 키로도 HMAC은 그럴듯한 값을 뱉습니다.
 
     되돌리기 어렵다는 전제가 깨진 줄 모른 채 원본 식별자가 국외로 나가므로,
-    적어도 실수로 비워 둔 값은 기동에서 걸러야 합니다. 이 하한이 전수 대입을
-    막아 주지는 않습니다(T-027).
+    적어도 실수로 비워 둔 값은 기동에서 걸러야 합니다. 실제 배포 키의 강도는
+    배포 설정이 별도로 보장합니다.
     """
     with pytest.raises(ValueError):
         LangfuseSettings(

@@ -79,3 +79,14 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Done: 커밋 `e0114fe`(fix: block internal tool response leakage in assistant transcripts)를 `hotfix/response-exposure`에 작성하고 origin에 push했다. 작성자 wjm 단독, 트레일러 없음. 13개 파일 +596/-7 — 소스 6, 테스트 5, 계약 문서 1, 이 진행 로그 1.
 - Done: push 직전 최종 검증 — pytest 399개, ruff format/check, mypy, pre-commit 전체 훅 통과.
 - Next: `main` 대상 PR 생성(issue #21 참조), 병합 후 development 환경 실왕복 검증(가드 발동은 Langfuse metadata `output_transcript_sanitized`로 확인) → 사용자 명시 승인 후 Production 승격.
+
+## 2026-08-27 저장소 상태 대조 후 완료 처리
+
+- Done: 구현 커밋 `e0114fe`가 PR #24의 merge commit `15f5a04`로 `main`에
+  포함됐고, GitHub issue #21은 `COMPLETED`로 종료됐다.
+- Done: 2026-08-24 수동 production 승격 workflow run `32737339349`가
+  성공했고, 현재 `main`의 `6d8d8d9`를 가리키는 release `v0.1.1`이 생성됐다.
+  이 릴리스에는 전사 가드가 포함된다.
+- Decided: 구현·병합·issue 종료·production 승격까지 확인돼 T-032를 Done으로
+  이동한다. allowlist만으로 잡히지 않는 새로운 유출 형태의 모니터링은 이
+  작업을 다시 여는 조건이지 완료를 막는 잔여 구현으로 보지 않는다.

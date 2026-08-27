@@ -24,10 +24,16 @@
 
 ## WebSocket 계약
 
-- 공개 WebSocket 경로, 인증 방식, 연결 절차, 이벤트 필드, 오류 코드와 종료
-  동작은 Swagger MCP에 등록된 계약을 기준으로 개발합니다.
-- Swagger MCP에서 확인되지 않은 필드나 동작을 추측해 추가하지 않습니다.
-  계약이 누락되거나 모호하면 구현 전에 차이를 문서화하고 확인합니다.
+- 공개 WebSocket 경로, 인증 방식, 이벤트 필드와 오디오 형식은 코드에서 생성한
+  `docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml`, 연결 절차와 종료 의미는
+  `docs/contracts/cooking-assistant-websocket-v1.md`를 기준으로 개발합니다.
+- payload 필드는 Pydantic 모델, 공개 이벤트 목록은 `ClientTextEvent`와
+  `ServerTextEvent` union이 소유합니다. 생성된 YAML이나 외부 게시본을 직접
+  수정하지 않습니다.
+- 공개 계약 조회·수정에 SwaggerHub와 SwaggerHub MCP를 사용하지 않습니다.
+  팀 공유 링크는 GitHub `main`의 생성 AsyncAPI 파일입니다.
+- 저장소 계약이나 사용자 결정에서 확인되지 않은 필드나 동작을 추측해 추가하지
+  않습니다. 계약이 누락되거나 모호하면 구현 전에 차이를 문서화하고 확인합니다.
 - 공개 메시지는 Pydantic 모델로 검증하고 첫 버전부터 이벤트 버전을 명시합니다.
 - WebSocket v1의 client audio는 raw PCM_S16LE mono 16kHz이고 assistant audio는
   raw PCM_S16LE mono 24kHz입니다. 배포 설정으로 이 공개 규격을 바꾸지 않습니다.
