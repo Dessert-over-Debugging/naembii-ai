@@ -2,7 +2,7 @@
 
 이 문서는 Phase 1의 정상 동작을 기준으로 제품 요리 세션 생성부터 요리비서
 WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드와 오디오 형식은
-[저장소 AsyncAPI 1.0.0](../specs/cooking-assistant-websocket-v1.asyncapi.yaml)이
+[저장소 AsyncAPI](../specs/cooking-assistant-websocket-v1.asyncapi.yaml)가
 기준이며, 이 문서는 이벤트 순서와 생명주기 의미를 보완합니다. 클라이언트
 공유용 안정 링크는
 [GitHub main 명세](https://github.com/Dessert-over-Debugging/naembii-ai/blob/main/docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml)입니다.
@@ -10,13 +10,16 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 - Authoritative source: Pydantic `ClientTextEvent`·`ServerTextEvent` union과 공개
   경로·오디오·close code 코드 상수
 - Generated artifact: `docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml`
-  (AsyncAPI 3.1.0, API version 1.0.0)
+  (AsyncAPI 3.1.0, API version 1.1.0)
 - Last verified: 2026-08-27, 코드 생성 결과와 공식 AsyncAPI CLI 6.0.2 검증
 - Publication: GitHub `main`의 생성 AsyncAPI가 공개 협업 링크입니다. 과거
   SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 등록은 무료 플랜 종료 후
   접근할 수 없어 폐기했으며, 앞으로 SwaggerHub와 SwaggerHub MCP를 사용하지 않습니다.
-- 버전 운영: 이번 현행화 결과를 1.0.0 기준선으로 두고, 이후 호환 추가는 minor,
-  하위 호환을 깨는 변경은 새 major와 WebSocket API 버전으로 관리합니다.
+- 버전 운영: 이번 코드 생성 재기준선은 1.1.0입니다. 폐기된 SwaggerHub 1.0.0
+  등록본과 내용이 다르므로(세션 ID 제약 완화, 종료 코드·런타임 의미 공개) 같은
+  버전 번호를 재사용하지 않고 minor를 올려 클라이언트가 재비교하도록 신호를
+  줍니다. 이후 설명 정정·호환 완화는 patch, 호환 추가는 minor, 하위 호환을
+  깨는 변경은 새 major와 WebSocket API 버전으로 관리합니다.
 
 ## 실시간 전사 이벤트
 
@@ -43,12 +46,12 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
   값이라 payload 필드는 바뀌지 않으며, 오디오와 다른 이벤트는 영향을 받지
   않습니다. `input_audio.transcript`(사용자 발화)는 검사하지 않습니다.
 - 계약 반영 상태: 두 이벤트와 payload가 코드에서 생성되는 저장소 AsyncAPI
-  1.0.0에 포함됩니다. 클라이언트 팀 공유는 아직 필요합니다. (상태: 공유 대기)
+  명세에 포함됩니다. 클라이언트 팀 공유는 아직 필요합니다. (상태: 공유 대기)
 
 ## 응답 프레이밍과 발화 입력 규칙 (T-008 서버 구현)
 
 음성 루프 구현이 보장하는 이벤트 순서와 입력 검증 규칙입니다. 이벤트 자체는
-생성 AsyncAPI 1.0.0에 있으며, 여기서는 순서·상태 의미를 보완합니다.
+생성 AsyncAPI에 있으며, 여기서는 순서·상태 의미를 보완합니다.
 
 서버→클라이언트 응답 프레이밍(하나의 interaction):
 
@@ -141,7 +144,7 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 
 도구를 실행하는 주체는 서버가 아니라 클라이언트입니다. 서버는 모델이 고른
 명령을 `tool.call`로 넘기고 `tool.result`를 기다린 뒤, 그 결과를 모델에
-돌려줍니다. 생성 AsyncAPI 1.0.0에 `tool.call`·`tool.result` payload가 있으며,
+돌려줍니다. 생성 AsyncAPI에 `tool.call`·`tool.result` payload가 있으며,
 여기서는 발행 조건과 시간 제약, 경계 동작을 보완합니다.
 
 발행 조건과 식별자:
@@ -256,7 +259,7 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
   전달합니다 — 유효성 판정은 백엔드 소유입니다
   (`docs/contracts/backend-internal-api.md` 참조). 존재하지 않는 ID
   (마이그레이션 이전 UUID 포함)는 백엔드가 거부해 close 1011로 끝납니다.
-- 계약 반영 상태: 생성 AsyncAPI 1.0.0은 이 필드를 `string`, `minLength: 1`,
+- 계약 반영 상태: 생성 AsyncAPI는 이 필드를 `string`, `minLength: 1`,
   `maxLength: 64`로 명시합니다. 클라이언트 공유는 아직 필요합니다.
   (상태: 공유 대기)
 
@@ -575,10 +578,14 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
 
 - `session.attach`는 `AWAITING_ATTACH` 진입 후 설정된 attach timeout 안에
   도착해야 하며, 초과 시 close 1008로 종료합니다.
-- `assistant.close`는 어느 상태에서든 수신 가능하고 항상 동일한 정리 경로
+- `assistant.close`는 수신 루프가 활성인 상태(`AWAITING_ATTACH`,
+  `UPSTREAM_CONNECTING`, `READY`)에서 수신되며 항상 동일한 정리 경로
   (runtime 정리 → `assistant.closed` → close 1000)를 사용합니다. 업스트림 연결을
   기다리는 `UPSTREAM_CONNECTING` 구간에서도 소켓 수신을 함께 대기하므로 종료
-  요청이 즉시 처리됩니다.
+  요청이 즉시 처리됩니다. 단, `session.attach` 소비 후 backend bootstrap 응답을
+  기다리는 구간은 소켓을 수신하지 않아 이때 보낸 close는 bootstrap이 끝난 뒤
+  처리되고, bootstrap이 먼저 실패하면 `assistant.closed` 없이 close 1011로
+  끝날 수 있습니다(개선 추적: `docs/tasks.md` T-017).
 - `assistant.ready(accepting_audio=true)`의 의미는 **에이전트 런타임이 사용자
   오디오 입력을 읽기 시작했다**는 것입니다. 근거는 ADK가 Provider live 연결이
   열린 뒤에야 입력 큐를 읽는 송신 루프에 들어간다는 점이며, Gemini의
@@ -616,19 +623,24 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
   편이 근본적입니다. 공개 계약을 좁히는 변경이라 합의가 필요합니다.
   (담당: AI 서버 → 클라이언트·백엔드 제안, 상태: 미합의)
 - WebSocket close code 정책: 생성 AsyncAPI의 `x-websocket-close-codes`에 정상
-  종료(1000), 인증·프로토콜 위반(1008), 크기 초과(1009), 내부 오류(1011),
-  용량 초과(1013)를 현재 서버 동작대로 명시했습니다. 클라이언트가 세부 원인을
-  이 코드만으로 구분할 수는 없으며, 의존 범위는 팀 합의가 필요합니다.
+  종료(1000), 프로토콜 위반(1008), 크기 초과(1009), 내부 오류(1011), 용량
+  초과(1013)를 명시했습니다. 인증 실패와 용량 초과는 WebSocket 수락 전에
+  판정되어 실제 클라이언트에는 close code가 아닌 HTTP 403 handshake 거절로
+  나타나며(1013은 와이어에서 관측 불가), 이 관측 의미도 명세에 함께 적었습니다.
+  handshake 실패를 HTTP 응답으로 계약화할지, 수락 후 close code로 바꿀지는
+  팀 합의가 필요합니다. 클라이언트가 세부 원인을 코드만으로 구분할 수는 없으며,
+  의존 범위 합의도 남아 있습니다.
   (담당: AI 서버 → 클라이언트 팀 공유 필요, 상태: 문서화 완료·의존 범위 미합의)
 - 프레임 크기 제한: 텍스트·바이너리 프레임 최대 크기는 서버 설정
   (`max_text_frame_bytes`·`max_binary_frame_bytes`)으로 강제하며 초과 시
   close 1009로 종료합니다. 공개 명세에는 아직 제한값이 없으므로 클라이언트와
   공유가 필요합니다. (상태: 미합의)
 - attach 전 `assistant.close`: 현재 서버는 `session.attach` 없이 도착한
-  `assistant.close`도 정상 종료 경로(assistant.closed → 1000)로 처리합니다.
-  클라이언트가 실제로 이 시퀀스를 보내는 경우가 있는지 확인이 필요하며,
-  불필요하다면 프로토콜 위반(1008)으로 좁힐 수 있습니다.
-  (담당: 클라이언트 팀 확인, 상태: 미합의)
+  `assistant.close`도 정상 종료 경로(assistant.closed → 1000)로 처리하며,
+  생성 AsyncAPI도 이를 attach-first 규칙의 유일한 예외로 명시합니다(두 문서
+  일치). 클라이언트가 실제로 이 시퀀스를 보내는 경우가 있는지 확인이 필요하며,
+  불필요하다면 프로토콜 위반(1008)으로 좁히는 계약 변경을 합의할 수 있습니다.
+  (담당: 클라이언트 팀 확인, 상태: 현행 동작 문서화 완료·축소 여부 미합의)
 - 종료 시 진행 중 응답 처리: 사용자가 `assistant.close`를 보낸 시점에 AI 음성
   출력이 진행 중이면, 현재 서버(T-008)는 큐에 남은 출력을 flush하고 미완료
   interaction을 `assistant.closed`로 암묵 종료하는 잠정 동작을 구현했습니다

@@ -85,9 +85,11 @@ One file per public contract surface, e.g. `websocket-cooking-v1.md`,
 
 **Source-of-truth order differs per surface:**
 
-- Cooking WebSocket (module AGENTS.md): the contract registered in
-  **Swagger MCP** → the versioned Pydantic models implementing it → these
-  docs explaining it.
+- Cooking WebSocket (module AGENTS.md): the versioned Pydantic unions and
+  public constants → the **code-generated AsyncAPI artifact**
+  (`docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml`) published from
+  them → these docs explaining it. SwaggerHub/Swagger MCP are retired and
+  must not be consulted.
 - Backend internal API (root AGENTS.md): the **backend-provided versioned
   contract** → the typed client/port implementing it → these docs.
 - No confirmed upstream contract yet: write only the typed port and an

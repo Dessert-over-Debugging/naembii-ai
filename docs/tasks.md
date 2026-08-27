@@ -5,7 +5,7 @@
 
 ## Now
 
-- [ ] T-036 코드 기반 API 명세 생성·공개 — FastAPI HTTP 문서 접근 정책과 WebSocket 코드→AsyncAPI 생성·pre-commit/CI 검증을 확정하고 GitHub `main` 명세를 공개 협업 정본으로 운영, SwaggerHub·SwaggerHub MCP는 사용하지 않음, issue: [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33)
+- [ ] T-036 코드 기반 API 명세 생성·공개 — FastAPI HTTP 문서 접근 정책과 WebSocket 코드→AsyncAPI 생성·pre-commit/CI 검증을 확정하고 GitHub `main` 명세(1.1.0 재기준선)를 공개 협업 정본으로 운영, SwaggerHub·SwaggerHub MCP는 사용하지 않음, progress: [docs/progress/T-036-api-contract-generation.md](progress/T-036-api-contract-generation.md), issue: [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33)
 
 ## Next
 
@@ -25,6 +25,7 @@
 - [ ] T-041 CI/CD 브랜치 전략 재구성 — dev 머지 시 dev 자동 배포, main 머지 시 검증된 digest의 prod 자동 승격으로 전환, issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)
 - [ ] T-042 영상 seek 후 요리 단계 동기화 협의 — player state 소유자인 클라이언트와 타임라인·단계 매핑 및 책임을 합의한 뒤 계약화, issue: [GitHub #20](https://github.com/Dessert-over-Debugging/naembii-ai/issues/20)
 - [ ] T-043 prod 이미지 ECR 취약점 재검토 — 실제 승격 대상 digest의 최신 스캔·도달 가능성·기반 이미지 대응을 검증, issue: [GitHub #19](https://github.com/Dessert-over-Debugging/naembii-ai/issues/19)
+- [ ] T-045 계약 생성기·드리프트 게이트 견고화 — PR #39 교차 리뷰에서 수용·유예한 항목: `discriminator`라는 이름의 dict 키를 위치 불문 삭제하는 `_rewrite_definition_references` 수정(현재 tool.call·tool.result 유니온의 태그 정보가 스펙에서 빠짐), messages 딕셔너리의 이벤트 키 중복 시 조용한 덮어쓰기 가드, 오디오 포맷·제목의 모델 파생 전환, 수기 작성된 인증·호스트·close 코드 서술의 원본 교차 검증(테스트 또는 pre-commit 범위 확대), `x-*` 의미론 계약 테스트 추가, CI의 드리프트 검사 3중 중복 제거와 npm 캐시·CLI 버전 리터럴 단일화, `/v1/ai/realtime` 하드코딩 사본 정리(deploy/ecs/task-definition.json·tests 2곳) (2026-08-27)
 
 ## Done
 

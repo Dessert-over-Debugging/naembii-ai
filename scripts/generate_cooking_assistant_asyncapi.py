@@ -220,7 +220,9 @@ def build_asyncapi_document() -> dict[str, Any]:
         "id": "urn:naembii:cooking-assistant:websocket:v1",
         "info": {
             "title": "Naembii Cooking Assistant Realtime API",
-            "version": "1.0.0",
+            # 1.1.0: 폐기된 SwaggerHub 1.0.0 등록본과 구분되는 코드 생성 재기준선입니다.
+            # (세션 ID 제약 완화, 종료 코드·런타임 의미 공개, 관측 가능한 동작으로 서술 정정)
+            "version": "1.1.0",
             "description": (
                 "Naembii Client와 AI 서비스가 실시간 요리 음성·화면 명령을 교환하는 "
                 "WebSocket v1 공개 계약입니다."
@@ -253,7 +255,9 @@ def build_asyncapi_document() -> dict[str, Any]:
                 "title": "요리비서 실시간 연결",
                 "description": (
                     "하나의 연결에서 JSON text event와 raw PCM binary frame을 함께 교환합니다. "
-                    "클라이언트가 보내는 첫 text event는 session.attach여야 합니다."
+                    "클라이언트가 보내는 첫 text event는 session.attach여야 합니다. 유일한 "
+                    "예외로 attach 전에 assistant.close가 도착하면 서버는 정상 종료 경로"
+                    "(assistant.closed 송신 후 close 1000)로 처리합니다."
                 ),
                 "servers": [
                     {"$ref": "#/servers/development"},
@@ -323,7 +327,11 @@ def build_asyncapi_document() -> dict[str, Any]:
             {
                 "code": AUTH_OR_PROTOCOL_CLOSE_CODE,
                 "name": "AUTH_OR_PROTOCOL_VIOLATION",
-                "description": "인증 실패, attach timeout 또는 공개 순서 위반입니다.",
+                "description": (
+                    "attach timeout, 중복 session.attach 또는 공개 순서·형식 위반입니다. "
+                    "인증 실패는 WebSocket 수락 전에 판정되어 이 close code가 아니라 "
+                    "HTTP 403 handshake 거절로 나타납니다."
+                ),
             },
             {
                 "code": MESSAGE_TOO_BIG_CLOSE_CODE,
@@ -338,11 +346,19 @@ def build_asyncapi_document() -> dict[str, Any]:
             {
                 "code": OVER_CAPACITY_CLOSE_CODE,
                 "name": "OVER_CAPACITY",
-                "description": "프로세스 또는 사용자별 동시 연결 한도를 넘었습니다.",
+                "description": (
+                    "프로세스 또는 사용자별 동시 연결 한도를 넘었습니다. 이 판정도 "
+                    "WebSocket 수락 전에 이루어지므로 클라이언트에는 close code가 아니라 "
+                    "HTTP 403 handshake 거절로 나타납니다."
+                ),
             },
         ],
         "x-runtime-semantics": {
-            "sessionAttach": "WebSocket 연결 후 첫 text event여야 합니다.",
+            "sessionAttach": (
+                "WebSocket 연결 후 첫 text event여야 합니다. 유일한 예외는 attach 전 "
+                "assistant.close이며, 이 경우 정상 종료 경로(assistant.closed → close 1000)"
+                "로 처리됩니다."
+            ),
             "clientVad": (
                 "binary 입력은 input_audio.started와 input_audio.ended 사이에서만 허용됩니다."
             ),
@@ -351,8 +367,10 @@ def build_asyncapi_document() -> dict[str, Any]:
                 "response.audio.ended와 response.completed를 보내지 않습니다."
             ),
             "toolCall": (
-                "tool.call의 command_id와 같은 tool.result가 올 때까지 "
-                "해당 모델 도구 호출을 기다립니다."
+                "tool.call의 command_id와 같은 tool.result를 배포 설정의 회신 상한"
+                "(client_command_timeout_seconds) 안에서만 기다립니다. 상한 초과 시 "
+                "모델에는 CLIENT_TIMEOUT 실패로 전달되고 이후 도착한 tool.result는 "
+                "무시됩니다. barge-in과 연결 종료도 대기를 취소합니다."
             ),
             "terminalEvent": "assistant.closed 뒤에는 서버 text event를 보내지 않습니다.",
         },
@@ -362,7 +380,8 @@ def build_asyncapi_document() -> dict[str, Any]:
                 "ServerTextEvent",
             ],
             "generator": "scripts/generate_cooking_assistant_asyncapi.py",
-            "generatedArtifact": str(OUTPUT_PATH.relative_to(REPOSITORY_ROOT)),
+            # Windows 경로 구분자가 공개 문서에 새지 않도록 항상 POSIX 표기를 씁니다.
+            "generatedArtifact": OUTPUT_PATH.relative_to(REPOSITORY_ROOT).as_posix(),
             "editPolicy": (
                 "payload schema는 Pydantic 모델에서, 이벤트 추가·삭제는 "
                 "방향별 union에서 수정합니다."
@@ -387,7 +406,8 @@ def _check_output(expected: str) -> int:
     if not OUTPUT_PATH.exists():
         print(f"AsyncAPI artifact is missing: {OUTPUT_PATH}", file=sys.stderr)
         return 1
-    if OUTPUT_PATH.read_text(encoding="utf-8") != expected:
+    # 텍스트 읽기는 개행을 자동 변환해 Windows CRLF 오염을 숨기므로 바이트로 비교합니다.
+    if OUTPUT_PATH.read_bytes() != expected.encode("utf-8"):
         print(
             "AsyncAPI artifact is stale. Run: "
             "uv run python scripts/generate_cooking_assistant_asyncapi.py",
@@ -401,10 +421,12 @@ def _check_output(expected: str) -> int:
 def _write_output(rendered: str) -> int:
     """로컬 hook에서 생성 파일만 갱신하고 staging 여부는 사람에게 맡깁니다."""
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if OUTPUT_PATH.exists() and OUTPUT_PATH.read_text(encoding="utf-8") == rendered:
+    # 개행 변환 없는 바이트 비교·기록이어야 Windows에서도 항상 같은 산출물이 나옵니다.
+    rendered_bytes = rendered.encode("utf-8")
+    if OUTPUT_PATH.exists() and OUTPUT_PATH.read_bytes() == rendered_bytes:
         print(f"AsyncAPI artifact is unchanged: {OUTPUT_PATH.relative_to(REPOSITORY_ROOT)}")
         return 0
-    OUTPUT_PATH.write_text(rendered, encoding="utf-8")
+    OUTPUT_PATH.write_bytes(rendered_bytes)
     print(f"AsyncAPI artifact updated: {OUTPUT_PATH.relative_to(REPOSITORY_ROOT)}")
     return 0
 

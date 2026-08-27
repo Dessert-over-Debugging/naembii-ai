@@ -68,3 +68,38 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   통과했다.
 - Next: PR 리뷰 결과를 반영하고 `dev` merge 후, 후속 `main` 반영과 승인된
   production 승격에서 공개 링크·HTTP 문서 접근 정책을 확인한다.
+
+## 2026-08-27T22:04:01+0900 Claude×Codex 교차 리뷰 라운드 — 합의 4건 PR 코멘트
+
+- Done: PR #39에 Claude 다단계 리뷰(검증 통과 15건: contract-accuracy 4,
+  generator 잠재 버그 2, drift/governance 9)와 Codex MCP read-only 리뷰
+  (F-001~F-004, high 없음)를 각각 수행하고, 양측 합의 4건을
+  [PR 코멘트](https://github.com/Dessert-over-Debugging/naembii-ai/pull/39#issuecomment-5439537242)로 게시했다.
+- Done: 합의 4건 — (1) 1008/1013은 accept 전 판정이라 와이어에서 관측 불가
+  (HTTP 403), (2) 스펙의 attach-first 강제가 서버의 pre-attach `assistant.close`
+  수용과 상충, (3) toolCall 의미론이 ~3초 타임아웃·late-result 폐기 누락,
+  (4) 계약 문서의 "어느 상태에서든 close 수신" 서술이 bootstrap 직렬 구간과
+  상충(기존 T-017과 동일 공백). 각각 `connection_lifecycle.py:379-381,470-479,
+  382-383`, `client_commands.py:334`로 코드 검증 완료.
+- Decided: Codex의 "production host가 dev를 가리킨다" 계열 오탐은
+  deploy/README.md 컷오버 기록으로 반박·기각. 수정 반영은 리뷰 합의 후 별도
+  체크포인트로 진행한다.
+- Next: 합의 4건의 스펙 문구·버전 표기 수정 방향을 확정하고 PR에 반영한다.
+
+## 2026-08-27T22:22:34+0900 교차 리뷰 합의 반영 — 문서 방향 정정과 1.1.0 재기준선
+
+- Done: 사용자 결정(런타임 로직 불변)에 따라 합의 4건을 문서·스펙 방향으로
+  정정 — 1008/1013의 pre-accept HTTP 403 관측 의미 명시, pre-attach
+  `assistant.close`를 attach-first의 유일한 예외로 명세화, toolCall 의미론에
+  회신 상한·CLIENT_TIMEOUT·late-result 폐기 반영, 계약 문서의 close 수신 보장을
+  수신 루프 활성 상태로 한정(T-017 링크). 변경: 생성기·생성 YAML·계약 문서.
+- Decided: API 버전을 1.0.0 → 1.1.0으로 재기준선. 폐기된 SwaggerHub 1.0.0
+  등록본과 내용이 달라 같은 번호 재사용은 클라이언트 재비교 신호를 없애기 때문
+  (버전 정책: docs/runbooks/api-contract-maintenance.md). CLAUDE.md 스킬 목록
+  4→5 정정, SwaggerHub 잔존 참조 3곳(codex-review·naembii-docs SKILL, backend
+  계약 문서) 정리, 생성기 바이트 비교·POSIX 경로 전환.
+- Done: Codex 검증 라운드 — F-001·F-003·F-004 해소 확인, F-002 부분 확인 후
+  후속 지적 R-001~R-003(상태명·버전 라벨·바이트 비교) 전건 수용·반영.
+  유예 항목은 T-045로 등재. 검증: pre-commit 13 hooks·mypy 41 files·414 tests
+  통과, `--check` 드리프트 없음.
+- Next: commit·push 후 PR #39 본문 갱신과 클린 CI 확인.
