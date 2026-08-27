@@ -103,3 +103,20 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   유예 항목은 T-045로 등재. 검증: pre-commit 13 hooks·mypy 41 files·414 tests
   통과, `--check` 드리프트 없음.
 - Next: commit·push 후 PR #39 본문 갱신과 클린 CI 확인.
+
+## 2026-08-27T22:55:22+0900 PR #39 dev 병합
+
+- Done: 리뷰 반영 커밋 `c046eb5`까지 포함한 PR #39을 dev에 병합(머지 커밋
+  `9600f38`, 클린 CI verify 통과). 1.1.0 재기준선 계약이 dev에 반영됨.
+- Next: dev → main 반영으로 공개 GitHub 링크 활성화, 별도 승인된 production
+  승격 후 HTTP 문서 라우트 검증, 생성 AsyncAPI 링크 클라이언트 팀 공유.
+
+## 2026-08-27T23:45:13+0900 사용자 결정으로 태스크 종료 — issue #33 close
+
+- Decided: 사용자 결정으로 T-036을 Done으로 옮기고 GitHub #33을 종료한다.
+  구현·검증·dev 병합(9600f38)·교차 리뷰 반영까지 완료가 근거이며, 남은 후속은
+  태스크 재개 없이 기존 절차에서 흡수된다 — 공개 GitHub 링크는 다음 dev→main
+  반영 시 자동 활성화, production 문서 라우트 404 검증은 별도 승인된 승격
+  절차에서 확인, 클라이언트 공유는 main 링크 활성화 후 수행.
+- Done: docs/tasks.md에서 T-036을 Done으로 이동, issue #33에 완료 증거와 남은
+  후속을 코멘트로 남기고 종료.
