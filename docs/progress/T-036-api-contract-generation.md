@@ -58,3 +58,13 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   원격 branch tracking 설정과 PR base/head(`dev` ← `feat/swagger-api-spec-alignment`)
   확인.
 - Next: PR #39의 깨끗한 GitHub Actions CI를 확인하고 리뷰 결과를 반영한다.
+
+## 2026-08-27T21:18:17+0900 PR clean-runner CI 통과
+
+- Verified: PR #39의 GitHub Actions CI run
+  [33070988288](https://github.com/Dessert-over-Debugging/naembii-ai/actions/runs/33070988288)
+  `verify`가 2분 20초에 성공 — clean runner에서 locked sync, 13개 pre-commit hook,
+  AsyncAPI artifact drift, Node 24·CLI 6.0.2 규격 검증, mypy, 414 tests가 모두
+  통과했다.
+- Next: PR 리뷰 결과를 반영하고 `dev` merge 후, 후속 `main` 반영과 승인된
+  production 승격에서 공개 링크·HTTP 문서 접근 정책을 확인한다.
