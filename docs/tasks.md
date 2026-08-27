@@ -7,11 +7,12 @@
 
 - [ ] T-036 코드 기반 API 명세 생성·공개 — FastAPI HTTP 문서 접근 정책과 WebSocket 코드→AsyncAPI 생성·pre-commit/CI 검증을 확정하고 GitHub `main` 명세(1.1.0 재기준선)를 공개 협업 정본으로 운영, SwaggerHub·SwaggerHub MCP는 사용하지 않음, progress: [docs/progress/T-036-api-contract-generation.md](progress/T-036-api-contract-generation.md), issue: [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33)
 
+- [ ] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 요리비서 프롬프트에 고유어 문맥을 제공하고 Gemini Live 실제 전사와 필수 평가 시나리오로 오전사 감소·회귀 여부 검증, 사용자 결정(2026-08-27)으로 T-037·T-038보다 우선 진행, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md), issue: [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37)
+
 ## Next
 
 - [ ] T-037 `player.seek` 영상 범위 점검 — 현재 0 이상 가드와 영상 길이 상한의 책임 주체를 확인하고 경계값·실패 계약을 테스트, blocked-by: T-036, issue: [GitHub #32](https://github.com/Dessert-over-Debugging/naembii-ai/issues/32)
 - [ ] T-038 중단 응답의 Langfuse 부분 전사 기록 — export 활성 시 종료 시점까지 수신한 안전한 assistant 전사를 `output_transcript_partial` 표식과 함께 보존, blocked-by: T-037, issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31)
-- [ ] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 요리비서 프롬프트에 고유어 문맥을 제공하고 Gemini Live 실제 전사와 필수 평가 시나리오로 오전사 감소·회귀 여부 검증, blocked-by: T-038, issue: [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37)
 - [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 연결 한도·runtime 격리·backpressure·실패 및 종료 정리를 재현 가능한 부하 시나리오로 검증, blocked-by: T-039, issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38)
 
 ## Later

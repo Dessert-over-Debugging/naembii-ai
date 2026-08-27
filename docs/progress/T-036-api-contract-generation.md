@@ -103,3 +103,10 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   유예 항목은 T-045로 등재. 검증: pre-commit 13 hooks·mypy 41 files·414 tests
   통과, `--check` 드리프트 없음.
 - Next: commit·push 후 PR #39 본문 갱신과 클린 CI 확인.
+
+## 2026-08-27T22:55:22+0900 PR #39 dev 병합
+
+- Done: 리뷰 반영 커밋 `c046eb5`까지 포함한 PR #39을 dev에 병합(머지 커밋
+  `9600f38`, 클린 CI verify 통과). 1.1.0 재기준선 계약이 dev에 반영됨.
+- Next: dev → main 반영으로 공개 GitHub 링크 활성화, 별도 승인된 production
+  승격 후 HTTP 문서 라우트 검증, 생성 AsyncAPI 링크 클라이언트 팀 공유.

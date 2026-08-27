@@ -111,6 +111,25 @@ def test_instruction_declares_external_content_as_reference_data() -> None:
     assert "참고 데이터" in instruction
 
 
+def test_instruction_names_assistant_and_wake_word() -> None:
+    instruction = build_system_instruction(create_prompt_context())
+
+    assert "음성 요리비서 '뽀글이'" in instruction
+    assert "[호출어]" in instruction
+    assert "'뽀글아'" in instruction
+
+
+def test_instruction_tolerates_known_wake_word_mistranscriptions() -> None:
+    instruction = build_system_instruction(create_prompt_context())
+
+    # 실전사에서 관측된 대표 오전사 표기가 호출로 이해되도록 프롬프트에 남아야 합니다.
+    assert "'뽀그라'" in instruction
+    assert "'보그라'" in instruction
+    assert "'오그라'" in instruction
+    # 비슷한 소리가 다른 낱말의 일부일 때의 오탐 방어 문구도 함께 유지합니다.
+    assert "오그라들다" in instruction
+
+
 def test_instruction_describes_timer_states() -> None:
     without_timer = build_system_instruction(create_prompt_context(timer=None))
     with_timer = build_system_instruction(
