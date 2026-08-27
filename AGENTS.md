@@ -227,3 +227,17 @@ product cooking session to completed, cancelled, or expired.
   does. Update documentation in the same change as behavior or contract changes.
 - When requirements are ambiguous, surface the decision and its consequences
   before encoding a hard-to-reverse implementation choice.
+
+## Task, issue, and change handoff
+
+- `docs/tasks.md` is the single source of truth for work state. Keep material
+  repository work mapped to a permanent T-NNN task and keep issue-only work
+  represented there as well.
+- Before every commit and pull request action, run the repository workflow in
+  `.claude/skills/naembii-change-sync/SKILL.md`.
+- In the same change, synchronize the affected task state, append-only progress
+  evidence, and any changed contract, ADR, runbook, or schema. Do not create
+  empty progress entries for trivial changes that affect no tracked task.
+- When GitHub writes are authorized, keep linked issue scope and status aligned
+  with the repository records. Never close an unresolved issue; require the
+  solution on the intended branch and checkable completion evidence.

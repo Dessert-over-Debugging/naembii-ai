@@ -98,3 +98,15 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Done: 리뷰 요약과 머지 가능 판정을 [PR #34 댓글](https://github.com/Dessert-over-Debugging/naembii-ai/pull/34#issuecomment-5392696462)로
   게시.
 - Next: 팀 머지 → dev 실왕복 검증(iOS attach 문자열 직렬화 확인) → prod 승격.
+
+## 2026-08-27 병합·production 승격 확인 후 완료 처리
+
+- Done: PR #34가 merge commit `dc92251`로 `dev`에 병합됐고, PR #35가 merge
+  commit `6d8d8d9`로 `main`에 병합됐다. 구현 커밋 `4fceee3`과 계약·테스트 변경이
+  현재 기본 브랜치에 모두 포함돼 있다.
+- Done: 2026-08-24 수동 production 승격 workflow run `32737339349`가 성공했고,
+  release `v0.1.1`이 생성됐다. 승격된 `main`에는 숫자 문자열 cooking session ID
+  지원이 포함된다.
+- Decided: AI 서버의 ID 마이그레이션 구현·검증·병합·배포 범위가 끝나 T-035를
+  Done으로 이동한다. iOS가 `session.attach` 값을 JSON 문자열로 보내는지 확인하는
+  항목은 공개 계약의 클라이언트 확인 사항으로 유지하며 서버 구현 완료를 막지 않는다.

@@ -5,26 +5,35 @@
 
 ## Now
 
-- [ ] T-035 요리 세션 ID를 UUID에서 문자열로 전환 — owner: claude, branch: fix/cooking-session-id-string, spec: docs/contracts/cooking-assistant-websocket-v1.md — Backend PK Long 마이그레이션으로 attach가 close 1008 되는 프로덕션 장애 대응(3개 경계 타입 전환·하네스·계약 문서), progress: [docs/progress/T-035-cooking-session-id-string.md](progress/T-035-cooking-session-id-string.md)
-
 ## Next
-- [ ] T-032 내부 도구 응답의 사용자 전사 노출 차단 — 코드 v0.1.0 병합 완료, CI/CD 파이프라인으로 dev 자동 배포까지 반영됨(2026-08-10). 남은 것: dev 실왕복 검증 후 `Promote to Production` 첫 승격(사용자 결정으로 릴리스는 추후 실행). issue: [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21), progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) (2026-08-10)
-- [ ] T-025 설정 소유권 정리 — `config.yaml` 제거, 값마다 소유자를 하나로. 근거: `config.yaml`은 이미지에 복사되므로(deploy/Dockerfile) 코드 기본값과 릴리스 주기가 같아 별도 계층이 유연성을 주지 못하고, 지금 fail-closed가 거꾸로임 — 프레임·큐·타임아웃 12개는 이미지가 항상 채워 줘 "필수"가 형식적이고, 정작 보편 기본값이 없어야 할 `max_connections`는 100 fallback으로 fail open. 정리 기준: 이식 가능한 가드레일 → 코드 기본값, 보편 정답 없는 값(자격증명·엔드포인트·모델·environment·max_connections) → 기본값 없는 필수, 환경마다 실제로 다른 값만 → 배포 오버라이드. 파급: config.py 12개 필드, config.yaml 삭제, Dockerfile COPY, config.local.yaml 템플릿 2곳(docs/runbooks/local-run.md·tests/README.md), tests/unit/test_config.py. 코덱스 자문 후 결정 (2026-07-26)
-- [ ] T-028 전사·도구 호출 외부 반출 ADR 작성 — 모듈 `AGENTS.md`가 "결정 배경과 국외 이전·보존 정책은 해당 ADR을 따릅니다"라고 참조하는데 그 문서가 없음. 담아야 할 것: 대화 내용을 외부 관측 도구로 내보내기로 한 결정과 근거, 반출 항목 목록(전사·토큰·도구 인자와 결과·레시피 제목·가명 식별자)과 제외 항목(오디오·토큰·원본 식별자), 보존 기간, 국외 이전(현재 Langfuse 일본 리전), kill switch 운용. 보존 기간과 국외 이전 고지는 제품·법무 결정이라 사용자 확인 필요 (2026-07-29)
-- [ ] T-012 에이전트 프롬프트 평가 시나리오 구축(정상·모호·위험 요청, 레시피 텍스트 주입 시도, 도구 실패·클라이언트 명령 실패) — 사용자 결정(2026-07-25)으로 T-008 선행 조건 해제, 사용자가 별도 평가 파이프라인 구축 예정
+
+- [ ] T-036 Swagger API 명세 연결·현행화 — FastAPI HTTP 문서와 SwaggerHub WebSocket AsyncAPI의 소유권·접근 정책·코드 정합성을 검증하고 안정적인 명세 링크를 확정, issue: [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33)
+- [ ] T-037 `player.seek` 영상 범위 점검 — 현재 0 이상 가드와 영상 길이 상한의 책임 주체를 확인하고 경계값·실패 계약을 테스트, blocked-by: T-036, issue: [GitHub #32](https://github.com/Dessert-over-Debugging/naembii-ai/issues/32)
+- [ ] T-038 중단 응답의 Langfuse 부분 전사 기록 — export 활성 시 종료 시점까지 수신한 안전한 assistant 전사를 `output_transcript_partial` 표식과 함께 보존, blocked-by: T-037, issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31)
+- [ ] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 요리비서 프롬프트에 고유어 문맥을 제공하고 Gemini Live 실제 전사와 필수 평가 시나리오로 오전사 감소·회귀 여부 검증, blocked-by: T-038, issue: [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37)
+- [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 연결 한도·runtime 격리·backpressure·실패 및 종료 정리를 재현 가능한 부하 시나리오로 검증, blocked-by: T-039, issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38)
 
 ## Later
 
-- [ ] T-020 발화 시점 문맥 주입의 프롬프트 비용 측정과 정책 결정 — 주입 1회는 약 48자지만 발화마다 대화 이력에 남아 긴 요리 세션에서 입력 토큰이 누적됨. 재검토 대상은 두 가지: ① T-019가 안전을 위해 의도적으로 두지 않은 중복 억제(근거: docs/contracts/cooking-assistant-websocket-v1.md "발화 시점 문맥 주입"), ② 주입 줄에 남길 필드(레시피 메타는 이미 attach 시 시스템 프롬프트로 한 번 들어감). 실제 세션 길이 분포에서 비용을 먼저 측정한 뒤 결정 — 사용자 코드 리뷰 중 제기 (2026-07-26)
-- [ ] T-018 끼어들기 이후 "새 응답" 구분용 인과 표식 제안 — 클라이언트가 옛 응답 이벤트를 로컬 근거(id 집합·발화 종료 시점)로만 걸러내고 있어, 지연이 발화 길이를 넘으면 구분 불가. 응답 이벤트에 발화 세대를 싣거나 발화 경계 처리 확인 이벤트를 두는 안을 클라이언트·백엔드와 합의 후 계약 반영 (spec: docs/contracts/cooking-assistant-websocket-v1.md open questions)
+- [ ] T-025 설정 소유권 정리 — `config.yaml` 제거, 값마다 소유자를 하나로. 근거: `config.yaml`은 이미지에 복사되므로(deploy/Dockerfile) 코드 기본값과 릴리스 주기가 같아 별도 계층이 유연성을 주지 못하고, 지금 fail-closed가 거꾸로임 — 프레임·큐·타임아웃 12개는 이미지가 항상 채워 줘 "필수"가 형식적이고, 정작 보편 기본값이 없어야 할 `max_connections`는 100 fallback으로 fail open. 정리 기준: 이식 가능한 가드레일 → 코드 기본값, 보편 정답 없는 값(자격증명·엔드포인트·모델·environment·max_connections) → 기본값 없는 필수, 환경마다 실제로 다른 값만 → 배포 오버라이드. 파급: config.py 12개 필드, config.yaml 삭제, Dockerfile COPY, config.local.yaml 템플릿 2곳(docs/runbooks/local-run.md·tests/README.md), tests/unit/test_config.py. 코덱스 자문 후 결정 (2026-07-26)
+- [ ] T-028 전사·도구 호출 외부 반출 ADR 작성 — 모듈 `AGENTS.md`가 "결정 배경과 국외 이전·보존 정책은 해당 ADR을 따릅니다"라고 참조하는데 그 문서가 없음. 담아야 할 것: 대화 내용을 외부 관측 도구로 내보내기로 한 결정과 근거, 반출 항목 목록(전사·토큰·도구 인자와 결과·레시피 제목·가명 식별자)과 제외 항목(오디오·토큰·원본 식별자), 보존 기간, 국외 이전(현재 Langfuse 일본 리전), kill switch 운용. 보존 기간과 국외 이전 고지는 제품·법무 결정이라 사용자 확인 필요 (2026-07-29)
+- [ ] T-012 에이전트 프롬프트 평가 시나리오 구축(정상·모호·위험 요청, 레시피 텍스트 주입 시도, 도구 실패·클라이언트 명령 실패) — 사용자 결정(2026-07-25)으로 T-008 선행 조건 해제, 사용자가 별도 평가 파이프라인 구축 예정. T-039에 필요한 범위는 해당 작업에서 먼저 검증하고, 이 항목은 전체 평가 체계로 유지
 - [ ] T-017 준비 단계 전체에서 종료 요청 관측 — T-015가 업스트림 대기 구간을 해결했지만 backend bootstrap 호출 구간(최대 request_timeout_seconds)은 여전히 `assistant.close`·연결 해제를 관측하지 못함. 같은 race 패턴을 bootstrap에도 적용할지 결정
-- [ ] T-016 ADK 세션 메모리 성장 대응 — ADK 2.5.0이 입력 오디오를 세션 내내 무제한 리스트에 캐시하고(`flows/llm_flows/audio_cache_manager.py`의 `input_realtime_cache`), `send_content`로 넣는 텍스트도 `append_event`로 세션 이벤트 목록에 계속 쌓임(`base_llm_flow.py`의 live 요청 처리). 후자는 발화마다 약 48자로 오디오·응답 이벤트에 비해 미미하지만 상한이 없다는 성질은 같음. SDK 업그레이드 추적 또는 live 연결 주기적 갱신 정책으로 세션 메모리 상한 확보
-- [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain)
-- [ ] T-027 가명화 HMAC 키의 최소 길이 상향 제안 — 지금 하한은 5자이며 실수로 비워 둔 값만 막습니다. 5자 키는 원본↔가명 쌍이 하나만 알려져도 전수 대입으로 복구되고, 키가 복구되면 그 키로 만든 Langfuse의 모든 가명이 함께 되짚힙니다(요리 세션·사용자 식별자). 실사용자 데이터가 들어가기 전에 32자 이상으로 올리거나, 로컬·테스트와 배포 환경을 나눠 배포에만 강한 하한을 두는 안을 검토(선례: 진단 로그의 환경별 분기). 사용자 결정으로 지금은 빈 값 차단만 적용 (2026-07-29)
+- [ ] T-016 ADK 세션 메모리 성장 대응 — ADK 2.5.0이 입력 오디오를 세션 내내 무제한 리스트에 캐시하고(`flows/llm_flows/audio_cache_manager.py`의 `input_realtime_cache`), `send_content`로 넣는 텍스트도 `append_event`로 세션 이벤트 목록에 계속 쌓임(`base_llm_flow.py`의 live 요청 처리). 후자는 발화마다 약 48자로 오디오·응답 이벤트에 비해 미미하지만 상한이 없다는 성질은 같음. SDK 업그레이드 추적 또는 live 연결 주기적 갱신 정책으로 세션 메모리 상한 확보, issue: [GitHub #12](https://github.com/Dessert-over-Debugging/naembii-ai/issues/12)
+- [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain) — issue: [GitHub #5](https://github.com/Dessert-over-Debugging/naembii-ai/issues/5)
+- [ ] T-041 CI/CD 브랜치 전략 재구성 — dev 머지 시 dev 자동 배포, main 머지 시 검증된 digest의 prod 자동 승격으로 전환, issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)
+- [ ] T-042 영상 seek 후 요리 단계 동기화 협의 — player state 소유자인 클라이언트와 타임라인·단계 매핑 및 책임을 합의한 뒤 계약화, issue: [GitHub #20](https://github.com/Dessert-over-Debugging/naembii-ai/issues/20)
+- [ ] T-043 prod 이미지 ECR 취약점 재검토 — 실제 승격 대상 digest의 최신 스캔·도달 가능성·기반 이미지 대응을 검증, issue: [GitHub #19](https://github.com/Dessert-over-Debugging/naembii-ai/issues/19)
 
 ## Done
 
+- [x] T-044 커밋·PR task/progress 동기화 규칙 구축 — 저장소 스킬과 root 규칙, ADR-0005를 추가하고 현재 로드맵·GitHub 이슈를 양방향 동기화, progress: [docs/progress/T-044-change-synchronization.md](progress/T-044-change-synchronization.md) — 2026-08-27
+
+- [x] T-035 요리 세션 ID를 UUID에서 문자열로 전환 — 3개 경계 타입·하네스·계약 문서를 Backend PK Long 마이그레이션에 맞게 수정, PR #34 dev 병합 후 PR #35 main 병합, `v0.1.1` production 승격 완료, progress: [docs/progress/T-035-cooking-session-id-string.md](progress/T-035-cooking-session-id-string.md) — 2026-08-27
+
 - [x] T-034 음성 타이머 상한을 99분 59초로 정정 — [PR #30](https://github.com/Dessert-over-Debugging/naembii-ai/pull/30) main 머지(2026-08-10), progress: [docs/progress/T-034-timer-cap-99m59s.md](progress/T-034-timer-cap-99m59s.md) — 2026-08-24
+
+- [x] T-032 내부 도구 응답의 사용자 전사 노출 차단 — assistant 전사 가드와 Langfuse 발동 표식 구현·회귀 테스트, [GitHub #21](https://github.com/Dessert-over-Debugging/naembii-ai/issues/21) 완료 종료, PR #24 main 병합 후 `v0.1.1` production 승격 완료, progress: [docs/progress/T-032-response-exposure.md](progress/T-032-response-exposure.md) — 2026-08-27
 
 - [x] T-031 dev·prod CI/CD 경계 설계 및 구축 — trunk-keyed 단일 빌드·digest 승격 설계(코덱스 자문 수렴, adr: docs/adr/0004-trunk-keyed-dev-rollout.md), PR·push CI 검증 + main 머지 시 빌드·ECR(+스캔)·dev 자동 롤아웃 + prod 승격 workflow_dispatch(태그·릴리스 자동 생성) 구축, 샌드박스 SCP의 STS 차단으로 OIDC 대신 dev·prod 분리 IAM 사용자 2명+Secrets 인증, 파이프라인 3회 실전 성공(빌드 2분45초·롤아웃 3분30초), PR #26·#27·#28·#29 — 첫 prod 승격은 운영 행위로 T-032에 이관 — 2026-08-10
 
