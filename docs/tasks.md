@@ -5,8 +5,6 @@
 
 ## Now
 
-- [ ] T-036 코드 기반 API 명세 생성·공개 — FastAPI HTTP 문서 접근 정책과 WebSocket 코드→AsyncAPI 생성·pre-commit/CI 검증을 확정하고 GitHub `main` 명세(1.1.0 재기준선)를 공개 협업 정본으로 운영, SwaggerHub·SwaggerHub MCP는 사용하지 않음, progress: [docs/progress/T-036-api-contract-generation.md](progress/T-036-api-contract-generation.md), issue: [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33)
-
 - [ ] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 요리비서 프롬프트에 고유어 문맥을 제공하고 Gemini Live 실제 전사와 필수 평가 시나리오로 오전사 감소·회귀 여부 검증, 사용자 결정(2026-08-27)으로 T-037·T-038보다 우선 진행, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md), issue: [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37)
 
 ## Next
@@ -29,6 +27,8 @@
 - [ ] T-045 계약 생성기·드리프트 게이트 견고화 — PR #39 교차 리뷰에서 수용·유예한 항목: `discriminator`라는 이름의 dict 키를 위치 불문 삭제하는 `_rewrite_definition_references` 수정(현재 tool.call·tool.result 유니온의 태그 정보가 스펙에서 빠짐), messages 딕셔너리의 이벤트 키 중복 시 조용한 덮어쓰기 가드, 오디오 포맷·제목의 모델 파생 전환, 수기 작성된 인증·호스트·close 코드 서술의 원본 교차 검증(테스트 또는 pre-commit 범위 확대), `x-*` 의미론 계약 테스트 추가, CI의 드리프트 검사 3중 중복 제거와 npm 캐시·CLI 버전 리터럴 단일화, `/v1/ai/realtime` 하드코딩 사본 정리(deploy/ecs/task-definition.json·tests 2곳) (2026-08-27)
 
 ## Done
+
+- [x] T-036 코드 기반 API 명세 생성·공개 — Pydantic→AsyncAPI 3.1.0 생성기·pre-commit/CI 드리프트 게이트·프로덕션 HTTP 문서 비활성화 구현(1.1.0 재기준선), 교차 리뷰 합의 반영 후 PR #39 dev 병합, SwaggerHub·SwaggerHub MCP 영구 폐기, [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33) 사용자 결정으로 종료 — 공개 링크는 다음 dev→main 반영 시 활성화되고 prod 문서 라우트 검증은 승격 절차에서 확인, progress: [docs/progress/T-036-api-contract-generation.md](progress/T-036-api-contract-generation.md) — 2026-08-27
 
 - [x] T-044 커밋·PR task/progress 동기화 규칙 구축 — 저장소 스킬과 root 규칙, ADR-0005를 추가하고 현재 로드맵·GitHub 이슈를 양방향 동기화, progress: [docs/progress/T-044-change-synchronization.md](progress/T-044-change-synchronization.md) — 2026-08-27
 
