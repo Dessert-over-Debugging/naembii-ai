@@ -43,3 +43,18 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   GitHub #33은 OPEN 상태임을 확인했다.
 - Next: 구현 변경을 commit·push하고 `dev` 대상 PR을 만든 뒤, PR 링크와 GitHub
   issue의 낡은 SwaggerHub 기준을 현재 저장소 생성 계약으로 동기화한다.
+
+## 2026-08-27T21:14:23+0900 구현 commit·push와 dev 대상 PR 생성
+
+- Done: 구현·계약·테스트·task/progress를 commit `e566b33`으로 묶어
+  `feat/swagger-api-spec-alignment`에 push하고 [PR #39](https://github.com/Dessert-over-Debugging/naembii-ai/pull/39)를
+  `dev` 대상으로 생성했다. 브랜치 생성 전 사용자 지시에 따라 최신 `main`을 로컬
+  `dev`에 fast-forward했으므로, PR에는 `origin/dev`에 아직 없던 완료된 T-044
+  변경 동기화 규칙도 함께 들어간다.
+- Done: GitHub #33 본문을 저장소 생성 AsyncAPI 정본, SwaggerHub·SwaggerHub MCP
+  영구 미사용, production HTTP 문서 비활성화, 검증 결과와 남은 완료 조건으로
+  갱신했다. PR은 미해결 issue를 자동 종료하지 않도록 `Relates to #33`으로 연결했다.
+- Verified: commit hook의 생성·형식·보안 hook 통과, push hook의 mypy·pytest 통과,
+  원격 branch tracking 설정과 PR base/head(`dev` ← `feat/swagger-api-spec-alignment`)
+  확인.
+- Next: PR #39의 깨끗한 GitHub Actions CI를 확인하고 리뷰 결과를 반영한다.
