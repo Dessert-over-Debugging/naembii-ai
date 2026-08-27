@@ -5,7 +5,6 @@
 
 ## Now
 
-- [ ] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 프롬프트에 호출어 정체성·오전사 허용·응답 최소화·주제 잠금 반영, 음성 Kore 고정, 실전사 확인 결과 프롬프트만으로 입력 전사 교정 불가 → 사용자 결정(2026-08-28)으로 호출어 오디오는 클라이언트가 절단 후 전송(클라이언트 팀 인계), 남은 것은 PR #40 머지, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md), issue: [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37)
 
 ## Next
 
@@ -27,6 +26,8 @@
 - [ ] T-045 계약 생성기·드리프트 게이트 견고화 — PR #39 교차 리뷰에서 수용·유예한 항목: `discriminator`라는 이름의 dict 키를 위치 불문 삭제하는 `_rewrite_definition_references` 수정(현재 tool.call·tool.result 유니온의 태그 정보가 스펙에서 빠짐), messages 딕셔너리의 이벤트 키 중복 시 조용한 덮어쓰기 가드, 오디오 포맷·제목의 모델 파생 전환, 수기 작성된 인증·호스트·close 코드 서술의 원본 교차 검증(테스트 또는 pre-commit 범위 확대), `x-*` 의미론 계약 테스트 추가, CI의 드리프트 검사 3중 중복 제거와 npm 캐시·CLI 버전 리터럴 단일화, `/v1/ai/realtime` 하드코딩 사본 정리(deploy/ecs/task-definition.json·tests 2곳) (2026-08-27)
 
 ## Done
+
+- [x] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 프롬프트에 호출어 정체성·오전사 허용·응답 최소화·전역 요리 주제 잠금 반영(Codex 교차검증 2라운드 수렴), 음성 Kore 고정, 실전사 검증으로 프롬프트 한계 확정 후 호출어 오디오 클라이언트 절단 결정·인계, PR #40 dev 병합, [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37) 완료 종료, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md) — 2026-08-28
 
 - [x] T-036 코드 기반 API 명세 생성·공개 — Pydantic→AsyncAPI 3.1.0 생성기·pre-commit/CI 드리프트 게이트·프로덕션 HTTP 문서 비활성화 구현(1.1.0 재기준선), 교차 리뷰 합의 반영 후 PR #39 dev 병합, SwaggerHub·SwaggerHub MCP 영구 폐기, [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33) 사용자 결정으로 종료 — 공개 링크는 다음 dev→main 반영 시 활성화되고 prod 문서 라우트 검증은 승격 절차에서 확인, progress: [docs/progress/T-036-api-contract-generation.md](progress/T-036-api-contract-generation.md) — 2026-08-27
 
