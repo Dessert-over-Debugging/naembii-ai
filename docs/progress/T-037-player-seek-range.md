@@ -62,3 +62,13 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   [PR #41](https://github.com/Dessert-over-Debugging/naembii-ai/pull/41)
   생성. PR 본문에 문제·수정·검증·태스크 동기화 기록, Relates to #32.
 - Next: PR #41 dev 병합 후 issue #32 종료, T-037 Done 이동.
+
+## 2026-08-28T17:00:08+0900 태스크 완료 문서를 PR에 선반영 (사용자 지시)
+
+- Done: 사용자 지시("문서 작업하고 commit 해서 읽고 머지할 수 있게")에 따라
+  `docs/tasks.md`의 T-037 Done 이동과 T-038 blocked-by 해소를 이 PR 브랜치에
+  포함. Done 항목은 PR #41 자체에 실려 있어 병합되는 시점에 사실과 일치하며,
+  병합 전 dev에는 존재하지 않으므로 선기록이 아님을 항목에 명시.
+- Decided: 병합 후 별도 북키핑 커밋(dev 직접 푸시) 없이 이 PR 하나로 태스크
+  문서까지 완결한다 — T-039 때의 병합 후 커밋 방식 대신 사용자 요청 반영.
+- Next: 병합 후 남는 유일한 작업은 GitHub issue #32 종료(완료 코멘트 포함).
