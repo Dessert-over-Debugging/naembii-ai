@@ -57,7 +57,9 @@ class _RecipeStepWire(_WireModel):
     step_index: _NonNegativeInt = Field(alias="stepIndex")
     instruction: _NonEmptyString = Field(alias="instruction")
     video_start_ms: _NonNegativeInt | None = Field(default=None, alias="videoStartMs")
-    video_end_ms: _NonNegativeInt | None = Field(default=None, alias="videoEndMs")
+    # Backend 계약상 모든 단계에 영상 끝 시각이 있어(2026-08-28 팀 확인) 필수로
+    # 검증합니다. seek 상한의 근거라 없으면 bootstrap 자체를 실패시킵니다.
+    video_end_ms: _NonNegativeInt = Field(alias="videoEndMs")
 
 
 # 재료 단계

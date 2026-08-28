@@ -467,7 +467,9 @@ def create_prompt_context() -> PromptContext:
                 started_at=datetime(2026, 7, 24, tzinfo=UTC),
             ),
             recipe=RecipeContext(recipe_id="recipe-a", name="김치찌개", summary=None),
-            steps=(RecipeStepContext(step_index=0, instruction="김치를 썹니다."),),
+            steps=(
+                RecipeStepContext(step_index=0, instruction="김치를 썹니다.", video_end_ms=90_000),
+            ),
             ingredients=(IngredientContext(name="김치"),),
         ),
         initial_client_context=ClientCookingContext(

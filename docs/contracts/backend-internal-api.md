@@ -49,6 +49,11 @@ service; they are listed there for end-to-end context only.
   it is treated as idempotent: bounded retry with backoff is allowed within the
   attach timeout. Timeouts come from `BackendSettings`
   (`connect_timeout_seconds`, `request_timeout_seconds`).
+- Every recipe step carries `videoEndMs` (team-confirmed 2026-08-28). The AI
+  service depends on it as the trusted upper bound for model-issued
+  `player.seek` positions, so the adapter validates it as **required** and a
+  response missing it on any step fails the bootstrap (fail closed).
+  `videoStartMs` remains optional.
 - A bootstrap failure closes only the WebSocket attach attempt. It must never
   mutate or be interpreted as a change to the product cooking session.
 

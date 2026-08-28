@@ -8,8 +8,7 @@
 
 ## Next
 
-- [ ] T-037 `player.seek` 영상 범위 점검 — 현재 0 이상 가드와 영상 길이 상한의 책임 주체를 확인하고 경계값·실패 계약을 테스트, blocked-by: T-036, issue: [GitHub #32](https://github.com/Dessert-over-Debugging/naembii-ai/issues/32)
-- [ ] T-038 중단 응답의 Langfuse 부분 전사 기록 — export 활성 시 종료 시점까지 수신한 안전한 assistant 전사를 `output_transcript_partial` 표식과 함께 보존, blocked-by: T-037, issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31)
+- [ ] T-038 중단 응답의 Langfuse 부분 전사 기록 — export 활성 시 종료 시점까지 수신한 안전한 assistant 전사를 `output_transcript_partial` 표식과 함께 보존, blocked-by: T-037(해소), issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31)
 - [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 연결 한도·runtime 격리·backpressure·실패 및 종료 정리를 재현 가능한 부하 시나리오로 검증, blocked-by: T-039, issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38)
 
 ## Later
@@ -27,6 +26,7 @@
 
 ## Done
 
+- [x] T-037 `player.seek` 영상 범위 가드 — 발행 전 거절 가드로 상한 검사 추가(초과 시 모델 전용 `SEEK_POSITION_OUT_OF_RANGE`, 공개 payload 변경 없음), 상한은 backend 단계 `videoEndMs` 최댓값(팀 확인에 따라 모든 단계 필수로 강화, 누락 시 bootstrap fail-closed), 계약 문서 2곳 갱신(websocket-v1 상한 규칙·클라이언트 clamp 책임, backend-internal-api 필수 필드), Codex 교차검증 2라운드 수렴·사용자 직접 리뷰 승인, [PR #41](https://github.com/Dessert-over-Debugging/naembii-ai/pull/41) dev 병합으로 완료(이 항목은 그 PR에 포함되어 병합 시점에 유효), [GitHub #32](https://github.com/Dessert-over-Debugging/naembii-ai/issues/32)는 병합 후 종료, progress: [docs/progress/T-037-player-seek-range.md](progress/T-037-player-seek-range.md) — 2026-08-28
 - [x] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 프롬프트에 호출어 정체성·오전사 허용·응답 최소화·전역 요리 주제 잠금 반영(Codex 교차검증 2라운드 수렴), 음성 Kore 고정, 실전사 검증으로 프롬프트 한계 확정 후 호출어 오디오 클라이언트 절단 결정·인계, PR #40 dev 병합, [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37) 완료 종료, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md) — 2026-08-28
 
 - [x] T-036 코드 기반 API 명세 생성·공개 — Pydantic→AsyncAPI 3.1.0 생성기·pre-commit/CI 드리프트 게이트·프로덕션 HTTP 문서 비활성화 구현(1.1.0 재기준선), 교차 리뷰 합의 반영 후 PR #39 dev 병합, SwaggerHub·SwaggerHub MCP 영구 폐기, [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33) 사용자 결정으로 종료 — 공개 링크는 다음 dev→main 반영 시 활성화되고 prod 문서 라우트 검증은 승격 절차에서 확인, progress: [docs/progress/T-036-api-contract-generation.md](progress/T-036-api-contract-generation.md) — 2026-08-27
