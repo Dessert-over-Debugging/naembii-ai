@@ -49,7 +49,10 @@ class RecipeStepContext(_DomainModel):
     step_index: NonNegativeInt
     instruction: NonEmptyString  # 조리 지시 내용
     video_start_ms: NonNegativeInt | None = None
-    video_end_ms: NonNegativeInt | None = None
+    # Backend 계약상 모든 단계에 영상 끝 시각이 있습니다(2026-08-28 팀 확인).
+    # seek 상한의 근거가 되므로 없는 응답은 bootstrap에서 거부합니다.
+    # NOTE: 없는게 말이 안됨 -> 레시피 파싱할 때 무조건 들어가 있음 (설령 구간이 겹치더라도)
+    video_end_ms: NonNegativeInt
 
 
 class IngredientContext(_DomainModel):

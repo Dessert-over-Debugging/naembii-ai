@@ -393,6 +393,7 @@ def create_bootstrap_context() -> BootstrapContext:
             RecipeStepContext(
                 step_index=0,
                 instruction="첫 단계를 진행합니다.",
+                video_end_ms=600_000,
             ),
         ),
         ingredients=(IngredientContext(name="재료"),),
@@ -1220,6 +1221,7 @@ async def test_utterance_start_updates_current_client_context() -> None:
     flow.client_commands = ClientCommandBridge(
         runtime=runtime,
         allowed_step_indexes=frozenset({0}),
+        max_seek_position_ms=600_000,
         timeout_seconds=1.0,
         max_pending_commands=4,
     )
@@ -1851,6 +1853,7 @@ async def test_correlated_tool_result_updates_the_stored_client_context() -> Non
     bridge = ClientCommandBridge(
         runtime=runtime,
         allowed_step_indexes=frozenset({0, 1, 2}),
+        max_seek_position_ms=600_000,
         timeout_seconds=1.0,
         max_pending_commands=4,
     )
@@ -1874,6 +1877,97 @@ async def test_correlated_tool_result_updates_the_stored_client_context() -> Non
     assert flow.current_client_context.current_step_index == 2
 
     await asyncio.wait_for(command, timeout=1.0)
+    await runtime.close(flush=False)
+
+
+async def test_wired_seek_bound_is_the_maximum_video_end_across_steps() -> None:
+    # 상한이 마지막 단계의 끝이 아니라 모든 단계 video_end_ms의 최댓값임을
+    # 프로덕션 배선(_create_client_command_bridge)으로 고정합니다.
+    runtime_connection = StubConnection([])
+    runtime = SessionRuntime(
+        connection=runtime_connection,
+        inbound_queue_capacity=2,
+        outbound_queue_capacity=4,
+        shutdown_grace_seconds=1.0,
+    )
+    flow = _ConnectionFlow(
+        settings=RealtimeSettings(
+            attach_timeout_seconds=1.0,
+            shutdown_grace_seconds=1.0,
+            max_text_frame_bytes=1024,
+            max_binary_frame_bytes=1024,
+            max_utterance_bytes=1024,
+            inbound_queue_capacity=2,
+            outbound_queue_capacity=4,
+            max_connections=2,
+            max_connections_per_principal=1,
+            client_command_timeout_seconds=1.0,
+            max_pending_client_commands=4,
+        ),
+        token_verifier=StubTokenVerifier(),
+        session_bootstrap=StubBootstrap(),
+        agent_session_factory=StubAgentSessionFactory(),
+        registry=ConnectionRegistry(max_connections=2, max_connections_per_principal=1),
+        connection=StubConnection([]),
+    )
+    flow.runtime = runtime
+    prompt_context = PromptContext(
+        bootstrap_context=BootstrapContext(
+            session=BootstrapSession(
+                cooking_session_id="01926abc-1234-7890-abcd-123456789001",
+                recipe_id="recipe-a",
+                status="ACTIVE",
+                started_at=datetime(2026, 7, 23, tzinfo=UTC),
+            ),
+            recipe=RecipeContext(recipe_id="recipe-a", name="테스트 요리", summary=None),
+            steps=(
+                # 최댓값을 가운데 단계에 둬, 첫 단계·마지막 단계·최솟값 어느
+                # 하나를 상한으로 잘못 배선해도 이 테스트가 실패하게 합니다.
+                RecipeStepContext(
+                    step_index=0, instruction="첫 단계를 진행합니다.", video_end_ms=480_000
+                ),
+                RecipeStepContext(
+                    step_index=1, instruction="둘째 단계를 진행합니다.", video_end_ms=600_000
+                ),
+                RecipeStepContext(
+                    step_index=2, instruction="셋째 단계를 진행합니다.", video_end_ms=300_000
+                ),
+            ),
+            ingredients=(IngredientContext(name="재료"),),
+        ),
+        initial_client_context=ClientCookingContext(
+            current_step_index=0,
+            video_position_ms=0,
+            playback_state="PAUSED",
+            timer=None,
+        ),
+    )
+
+    flow._create_client_command_bridge(prompt_context)
+    bridge = flow.client_commands
+    assert bridge is not None
+    bridge.notify_interaction_open(uuid4())
+
+    bridge.observe_pending_calls(["call-1"])
+    exceeded = await asyncio.wait_for(
+        bridge.execute(call_id="call-1", name="player.seek", arguments={"position_ms": 600_001}),
+        timeout=1.0,
+    )
+    bridge.observe_pending_calls(["call-2"])
+    at_max = asyncio.create_task(
+        bridge.execute(call_id="call-2", name="player.seek", arguments={"position_ms": 600_000})
+    )
+    await runtime_connection.wait_for_stream(
+        lambda stream: any(getattr(event, "type", None) == "tool.call" for event in stream)
+    )
+    tool_call = next(event for event in runtime_connection.sent_events if event.type == "tool.call")
+    bridge.resolve(create_tool_result_event(tool_call.payload.command_id).payload)
+    outcome = await asyncio.wait_for(at_max, timeout=1.0)
+
+    assert exceeded["error_code"] == "SEEK_POSITION_OUT_OF_RANGE"
+    assert tool_call.payload.name == "player.seek"
+    assert tool_call.payload.arguments.position_ms == 600_000
+    assert outcome["status"] == "SUCCEEDED"
     await runtime.close(flush=False)
 
 

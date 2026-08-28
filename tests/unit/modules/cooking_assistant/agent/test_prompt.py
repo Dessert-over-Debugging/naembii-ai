@@ -41,8 +41,12 @@ def create_prompt_context(
                 summary=summary,
             ),
             steps=(
-                RecipeStepContext(step_index=0, instruction="김치를 먹기 좋게 썹니다."),
-                RecipeStepContext(step_index=1, instruction=step2_instruction),
+                RecipeStepContext(
+                    step_index=0, instruction="김치를 먹기 좋게 썹니다.", video_end_ms=90_000
+                ),
+                RecipeStepContext(
+                    step_index=1, instruction=step2_instruction, video_end_ms=180_000
+                ),
             ),
             ingredients=(
                 IngredientContext(name="김치", quantity_text="300그램"),

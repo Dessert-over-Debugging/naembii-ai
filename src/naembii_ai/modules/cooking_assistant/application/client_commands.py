@@ -34,6 +34,8 @@ _INVALID_ARGUMENTS: Final = "INVALID_ARGUMENTS"
 _STEP_NOT_IN_RECIPE: Final = "STEP_NOT_IN_RECIPE"
 # 타이머 요청이 제품 상한(99분 59초)을 넘음
 _TIMER_DURATION_EXCEEDED: Final = "TIMER_DURATION_EXCEEDED"
+# seek 위치가 레시피 영상 구간의 끝을 넘음
+_SEEK_POSITION_OUT_OF_RANGE: Final = "SEEK_POSITION_OUT_OF_RANGE"
 # 동시에 대기할 수 있는 명령 수 초과
 _TOO_MANY_PENDING_COMMANDS: Final = "TOO_MANY_PENDING_COMMANDS"
 # 사용자가 말을 시작해 이 명령이 무효가 됨
@@ -107,6 +109,9 @@ class ClientCommandBridge:
         *,
         runtime: SessionRuntime,
         allowed_step_indexes: frozenset[int],
+        # seek 상한입니다. Backend 계약상 모든 단계에 영상 끝 시각이 있어,
+        # bootstrap이 준 단계들의 video_end_ms 최댓값이 들어옵니다.
+        max_seek_position_ms: int,
         timeout_seconds: float,
         max_pending_commands: int,
         # 이 브리지와 같은 연결에 속한 관측입니다. 추적을 끈 배포는 아무 일도
@@ -117,10 +122,13 @@ class ClientCommandBridge:
             raise ValueError("timeout_seconds must be positive")
         if max_pending_commands <= 0:
             raise ValueError("max_pending_commands must be positive")
+        if max_seek_position_ms < 0:
+            raise ValueError("max_seek_position_ms must be non-negative")
 
         self._telemetry = telemetry or NullCookingAssistantTelemetry()
         self._runtime = runtime
         self._allowed_step_indexes = allowed_step_indexes
+        self._max_seek_position_ms = max_seek_position_ms
         self._timeout_seconds = timeout_seconds
         self._max_pending_commands = max_pending_commands  # 최대 동시 실행 가능한 명령 개수
 
@@ -230,6 +238,10 @@ class ClientCommandBridge:
         timer_rejection = self._reject_excessive_timer(payload)
         if timer_rejection is not None:
             return _CommandOutcome(self._failure(timer_rejection, command_name=name))
+
+        seek_rejection = self._reject_out_of_range_seek(payload)
+        if seek_rejection is not None:
+            return _CommandOutcome(self._failure(seek_rejection, command_name=name))
 
         # 게이트를 기다리는 명령까지 세어야 여러 도구가 동시에 한도를 넘지 않습니다.
         if len(self._pending) + self._reserved >= self._max_pending_commands:
@@ -447,6 +459,14 @@ class ClientCommandBridge:
             return None
         if payload.arguments.duration_ms > _MAX_TIMER_DURATION_MS:
             return _TIMER_DURATION_EXCEEDED
+        return None
+
+    def _reject_out_of_range_seek(self, payload: ToolCallPayload) -> str | None:
+        """레시피 영상 구간의 끝을 넘는 위치로 이동하지 않도록 막습니다."""
+        if payload.name != "player.seek":
+            return None
+        if payload.arguments.position_ms > self._max_seek_position_ms:
+            return _SEEK_POSITION_OUT_OF_RANGE
         return None
 
     def _close_gates(self, error_code: str) -> None:

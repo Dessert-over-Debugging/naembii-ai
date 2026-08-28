@@ -115,6 +115,7 @@ def create_bridge(
     runtime: SessionRuntime,
     *,
     allowed_step_indexes: frozenset[int] = frozenset({0, 1, 2}),
+    max_seek_position_ms: int = 600_000,
     timeout_seconds: float = 0.5,
     max_pending_commands: int = 2,
     telemetry: RecordingToolTelemetry | None = None,
@@ -122,6 +123,7 @@ def create_bridge(
     return ClientCommandBridge(
         runtime=runtime,
         allowed_step_indexes=allowed_step_indexes,
+        max_seek_position_ms=max_seek_position_ms,
         timeout_seconds=timeout_seconds,
         max_pending_commands=max_pending_commands,
         telemetry=telemetry,
@@ -297,6 +299,47 @@ async def test_timer_beyond_99m59s_is_rejected_without_publishing() -> None:
         "client_state": None,
     }
     assert tool_call.payload.name == "timer.start"
+    assert at_limit["status"] == "SUCCEEDED"
+    await runtime.close(flush=False)
+
+
+async def test_seek_beyond_recipe_video_end_is_rejected_without_publishing() -> None:
+    # 모델이 밀리초·초 혼동 등으로 만든 범위 밖 위치가 그대로 클라이언트에
+    # 전달되지 않게 막습니다. 상한을 넘으면 발행하지 않고, 정확히 상한이면
+    # 발행합니다.
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    max_position_ms = 600_000
+    bridge = create_bridge(runtime, max_seek_position_ms=max_position_ms)
+    bridge.notify_interaction_open(uuid4())
+
+    bridge.observe_pending_calls(["call-1"])
+    exceeded = await asyncio.wait_for(
+        bridge.execute(
+            call_id="call-1",
+            name="player.seek",
+            arguments={"position_ms": max_position_ms + 1},
+        ),
+        timeout=1.0,
+    )
+    bridge.observe_pending_calls(["call-2"])
+    at_limit_task = asyncio.create_task(
+        bridge.execute(
+            call_id="call-2",
+            name="player.seek",
+            arguments={"position_ms": max_position_ms},
+        )
+    )
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    at_limit = await asyncio.wait_for(at_limit_task, timeout=1.0)
+
+    assert exceeded == {
+        "status": "FAILED",
+        "error_code": "SEEK_POSITION_OUT_OF_RANGE",
+        "client_state": None,
+    }
+    assert tool_call.payload.name == "player.seek"
     assert at_limit["status"] == "SUCCEEDED"
     await runtime.close(flush=False)
 
