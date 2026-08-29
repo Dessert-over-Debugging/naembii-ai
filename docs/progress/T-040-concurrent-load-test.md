@@ -99,3 +99,31 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Validated: `uv run pre-commit run --all-files`, `uv run pytest` 425 passed(기존
   의존성 경고 5건), `uv run mypy src tests/manual/cooking_assistant_load.py` 42개
   파일, `uv run python -m py_compile tests/manual/cooking_assistant_load.py` 통과.
+
+## 2026-08-29T20:04:09+0900 장기 부하 1008 원인 분리와 periodic-audio 실행기 보강
+
+- Done: 단계 유지 중 `audio_interval_seconds`마다 열린 사용자에게만 M4A 음성을
+  반복 전송하고 사용자·회차별 fixture를 순환하도록 실행기를 보강했다. `0`은 기존
+  동작처럼 단계 시작 음성만 보내므로 범용 capacity 기본값은 `1→5→10→20→30`,
+  60초 hold, periodic 비활성으로 복원했다. 실제 interval은 안전한 결과 JSON에
+  기록하고 반복 전송 실패도 사용자별 기계 오류 코드로만 남긴다.
+- Observed: 30명·60초 단기 부하는 ready/open 30명, 실패 0, close 1000 전원으로
+  통과했다(CPU 최대 19.06%, 메모리 최대 11.30%, ALB 거절·Task 재시작 0). 이후
+  Task 11에서 30명·10분·60초 간격 동일 음성을 보내자 ready 30명 뒤 Provider
+  `1008` 30건이 3분 33초~7분 45초에 발생해 Client `1011` 30건으로 끝났다. CPU
+  최대 15.48%, 메모리 최대 10.84%, ALB 거절·Task 재시작 증거는 없었다.
+- Observed: 같은 10분·60초 간격 음성을 1명에게만 보낸 대조군도 응답 4회와
+  `tool.call` 2회 뒤 4분 4초에 Provider `1008` → Client `1011`로 종료됐다. 따라서
+  ECS 포화나 동시 사용자 수는 이 종료의 필수 원인이 아니다. 음성 스트리밍과
+  function calling 중 1008을 보고한 upstream
+  `https://github.com/google/adk-python/issues/4679`과 유사하지만 인과는 미확정이다.
+- Validated: 변경 Python 파일의 `uv run ruff format --check`, `uv run ruff check`,
+  `uv run mypy`, `uv run python -m py_compile`과 실행 파일 `--help`가 통과했다. YAML을
+  외부 요청 없이 로드해 stages `(1,5,10,20,30)`, hold 60초, interval 0초, 로컬
+  M4A 5개와 범용 결과 경로를 확인했다. 이어서 `uv run pre-commit run --all-files`,
+  `uv run pytest` 430 passed(기존 의존성 경고 5건),
+  `uv run mypy src tests/manual/cooking_assistant_load.py` 42개 파일도 통과했다.
+- Next: Gemini Developer API와 Vertex AI 경로 A/B 또는 tool.call 없는 음성 대조로
+  1008 원인을 더 분리한다. issue #38은 열린 상태로 유지하며, 최신 결과는
+  `https://github.com/Dessert-over-Debugging/naembii-ai/issues/38#issuecomment-5461242319`에
+  동기화했다.

@@ -67,6 +67,7 @@ class LoadConfig:
     ready_timeout_seconds: float
     close_timeout_seconds: float
     audio_chunk_ms: int
+    audio_interval_seconds: float
     audio: tuple[bytes, ...]
     complete_sessions: bool
     output: Path | None
@@ -507,6 +508,48 @@ async def _connect_stage(users: list[VirtualUser], ramp_seconds: float) -> None:
     )
 
 
+async def _hold_stage(
+    *,
+    users: list[VirtualUser],
+    config: LoadConfig,
+    stage_index: int,
+    run_id: str,
+) -> None:
+    """단계 유지 중 설정된 간격으로 열린 사용자에게 테스트 음성을 보냅니다."""
+    deadline = time.monotonic() + config.stage_hold_seconds
+    utterance_round = 1
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        interval = config.audio_interval_seconds
+        await asyncio.sleep(remaining if interval <= 0 else min(interval, remaining))
+        if interval <= 0 or time.monotonic() >= deadline:
+            continue
+        open_users = [user for user in users if user.is_open]
+        if not config.audio or not open_users:
+            continue
+        print(
+            f"[{run_id}] 유지 중 {utterance_round}회차 음성을 {len(open_users)}명에게 전송합니다.",
+            flush=True,
+        )
+        outcomes = await asyncio.gather(
+            *(
+                user.send_utterance(
+                    config.audio[
+                        (user.ordinal + stage_index + utterance_round - 1) % len(config.audio)
+                    ]
+                )
+                for user in open_users
+            ),
+            return_exceptions=True,
+        )
+        for user, outcome in zip(open_users, outcomes, strict=True):
+            if isinstance(outcome, Exception) and user.result.error_code is None:
+                user.result.error_code = _safe_exception_code("AUDIO_SEND", outcome)
+        utterance_round += 1
+
+
 async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
     """사용자 준비, 단계별 연결, 선택 음성, 종료와 세션 완료를 한 번 수행합니다."""
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -615,7 +658,12 @@ async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
                         if isinstance(outcome, Exception) and user.result.error_code is None:
                             user.result.error_code = _safe_exception_code("AUDIO_SEND", outcome)
 
-                await asyncio.sleep(config.stage_hold_seconds)
+                await _hold_stage(
+                    users=users[:target],
+                    config=config,
+                    stage_index=stage_index,
+                    run_id=run_id,
+                )
                 current_results = user_results[:target]
                 stage_result = StageResult(
                     target_users=target,
@@ -682,6 +730,7 @@ async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
             "audio_samples": len(config.audio),
             "audio_bytes": sum(len(audio) for audio in config.audio),
             "audio_chunk_ms": config.audio_chunk_ms,
+            "audio_interval_seconds": config.audio_interval_seconds,
             "complete_sessions": config.complete_sessions,
             "interrupted": interrupted,
             "abort_reason": abort_reason,
@@ -935,6 +984,7 @@ def _config_from_file(config_path: Path) -> LoadConfig:
         "close_timeout_seconds",
         "audio_glob",
         "audio_chunk_ms",
+        "audio_interval_seconds",
         "max_audio_bytes",
         "complete_sessions",
         "output",
@@ -960,6 +1010,7 @@ def _config_from_file(config_path: Path) -> LoadConfig:
     audio_chunk_ms = _required_positive_int(document, "audio_chunk_ms")
     if not 20 <= audio_chunk_ms <= 100:
         raise LoadTestFailure("CONFIG_AUDIO_CHUNK_MS_MUST_BE_BETWEEN_20_AND_100")
+    audio_interval_seconds = _required_non_negative_float(document, "audio_interval_seconds")
     max_audio_bytes = _required_positive_int(document, "max_audio_bytes")
     complete_sessions = _required_boolean(document, "complete_sessions")
     confirm_dev_data_writes = _required_boolean(document, "confirm_dev_data_writes")
@@ -991,6 +1042,7 @@ def _config_from_file(config_path: Path) -> LoadConfig:
         ready_timeout_seconds=ready_timeout_seconds,
         close_timeout_seconds=close_timeout_seconds,
         audio_chunk_ms=audio_chunk_ms,
+        audio_interval_seconds=audio_interval_seconds,
         audio=audio,
         complete_sessions=complete_sessions,
         output=output,

@@ -8,7 +8,7 @@
 
 ## Next
 
-- [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 외부 dev 실부하 1·5·10명 통과(CPU 최대 6.30%, 메모리 최대 8.64%, Task 재시작·ALB 거절 0), 20명 ramp는 Gemini Provider `APIError` 1건으로 중단해 판정 보류, Backend 신규 사용자 동시 session start는 MySQL lock 경합 500 확인, Provider 원인·Backend blocker 해소 후 20→30 및 격리·backpressure·종료 정리 재검증, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
+- [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 30명 단기 부하는 통과했으나 60초 간격 동일 음성 장기 부하에서 30명 전원과 1명 대조군 모두 Gemini Provider `1008` → Client `1011` 종료를 재현해 ECS 동시성은 필수 원인에서 제외, periodic-audio 실행기 보강 완료, Vertex AI 경로 A/B 또는 tool.call 없는 음성 대조와 Backend 신규 사용자 session start MySQL lock 경합 해소 대기, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
 
 ## Later
 

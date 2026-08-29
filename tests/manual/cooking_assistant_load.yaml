@@ -18,6 +18,8 @@ close_timeout_seconds: 10
 # M4A는 실행 시점에 16kHz mono PCM_S16LE로 변환하고 단계마다 순환 사용합니다.
 audio_glob: fixtures/private/*.m4a
 audio_chunk_ms: 20
+# 0이면 단계 시작 시에만 보내며, 장기 유지 대조군은 원하는 초 간격으로 바꿉니다.
+audio_interval_seconds: 0
 max_audio_bytes: 1048576
 
 complete_sessions: true
