@@ -100,6 +100,22 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   의존성 경고 5건), `uv run mypy src tests/manual/cooking_assistant_load.py` 42개
   파일, `uv run python -m py_compile tests/manual/cooking_assistant_load.py` 통과.
 
+## 2026-08-29T16:24:20+0900 Provider API 오류 코드 안전 관측 hotfix
+
+- Done: ADK가 최종적으로 다시 던진 `google.genai.errors.APIError`에 한해 숫자
+  `code`를 `provider_error_code` 구조화 로그 필드로 남긴다. 예외 메시지, `status`,
+  `details`, 응답 객체는 읽거나 기록하지 않고 기존 배포 환경의 예외 메시지 제거도
+  유지한다.
+- Validated: 해당 어댑터 회귀 테스트 61개, 전체 `uv run pytest` 426개(기존 의존성
+  경고 5건), `uv run mypy src` 41개 파일, 변경 Python 파일의 Ruff format/check가
+  통과했고 `uv run pre-commit run --all-files` 전체 훅도 통과했다. 회귀 테스트는
+  가짜 409 응답의 숫자 코드만 남고 Provider 메시지와 요청 내용은 JSON 로그에
+  포함되지 않음을 확인한다.
+- Decided: 이번 hotfix는 로그 관측만 추가하며 Provider/ADK 재시도 조건, Client
+  WebSocket 종료, 공개 계약을 바꾸지 않는다. 따라서 T-040과 issue #38은 열린
+  상태로 유지하고, main dev 롤아웃 뒤 동일한 30명 장기 부하에서 실제 종료 코드를
+  확인한 후 복구 정책을 결정한다.
+
 ## 2026-08-29T20:04:09+0900 장기 부하 1008 원인 분리와 periodic-audio 실행기 보강
 
 - Done: 단계 유지 중 `audio_interval_seconds`마다 열린 사용자에게만 M4A 음성을
@@ -127,3 +143,15 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   1008 원인을 더 분리한다. issue #38은 열린 상태로 유지하며, 최신 결과는
   `https://github.com/Dessert-over-Debugging/naembii-ai/issues/38#issuecomment-5461242319`에
   동기화했다.
+
+## 2026-08-29T20:06:48+0900 main hotfix를 dev에 역병합
+
+- Done: `origin/main`의 Provider 숫자 오류 코드 hotfix를 dev에 병합하고,
+  `docs/tasks.md`는 완료된 T-038을 Done에 유지하면서 최신 T-040 상태를 선택했다.
+  T-040 progress는 dev 실부하·실행기 기록과 main hotfix 기록을 시간순으로 모두
+  보존해 append-only 이력을 잃지 않았다.
+- Validated: 통합 상태에서 `uv run pre-commit run --all-files`,
+  `uv run pytest` 431 passed(기존 의존성 경고 5건),
+  `uv run mypy src tests/manual/cooking_assistant_load.py` 42개 파일이 통과했다.
+- Decided: 이 병합은 dev와 main의 hotfix 기준을 맞추기 위한 역병합이며, 사용자
+  확인 전 PR #43을 main에 병합하거나 AWS 배포하지 않는다.

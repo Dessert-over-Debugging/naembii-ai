@@ -19,6 +19,7 @@ from google.adk.sessions import InMemorySessionService
 from google.adk.telemetry import ContentCapturingMode, TelemetryConfig
 from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from naembii_ai.config import AgentSettings
@@ -544,6 +545,7 @@ class AdkAgentSession:
                     AgentSessionStreamError("agent event stream failed"),
                     error_type=type(error).__name__,
                     diagnostic_message="Provider event stream raised an unexpected exception.",
+                    provider_error_code=_safe_provider_error_code(error),
                     exc_info=True,
                 )
                 return
@@ -836,6 +838,7 @@ class AdkAgentSession:
         *,
         error_type: str,
         diagnostic_message: str,
+        provider_error_code: int | None = None,
         # 예상하지 못한 예외를 잡은 자리에서만 켭니다. 큐 초과나 형식 위반처럼
         # 이미 알고 있는 조건에는 요약을 남기지 않습니다.
         exc_info: bool = False,
@@ -848,6 +851,7 @@ class AdkAgentSession:
             error_code=_AGENT_STREAM_FAILED,
             diagnostic_message=diagnostic_message,
             error_type=error_type,
+            provider_error_code=provider_error_code,
             exc_info=exc_info,
         )
         if not self._failure.done():
@@ -857,6 +861,16 @@ class AdkAgentSession:
     def _consume_close_exception(task: asyncio.Task[None]) -> None:
         if not task.cancelled():
             task.exception()
+
+
+def _safe_provider_error_code(error: Exception) -> int | None:
+    """Provider 응답 본문 없이 GenAI 숫자 오류 코드만 반환합니다."""
+    if not isinstance(error, genai_errors.APIError):
+        return None
+    code = error.code
+    if isinstance(code, bool) or not isinstance(code, int):
+        return None
+    return code
 
 
 class AdkAgentSessionFactory:
