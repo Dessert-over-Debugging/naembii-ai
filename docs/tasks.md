@@ -8,7 +8,6 @@
 
 ## Next
 
-- [ ] T-038 중단 응답의 Langfuse 부분 전사 기록 — export 활성 시 종료 시점까지 수신한 안전한 assistant 전사를 `output_transcript_partial` 표식과 함께 보존, blocked-by: T-037(해소), issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31)
 - [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 외부 dev 실부하 1·5·10명 통과(CPU 최대 6.30%, 메모리 최대 8.64%, Task 재시작·ALB 거절 0), 20명 ramp는 Gemini Provider `APIError` 1건으로 중단해 판정 보류, Backend 신규 사용자 동시 session start는 MySQL lock 경합 500 확인, Provider 원인·Backend blocker 해소 후 20→30 및 격리·backpressure·종료 정리 재검증, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
 
 ## Later
@@ -26,6 +25,7 @@
 
 ## Done
 
+- [x] T-038 중단 응답의 Langfuse 전사 기록 — export 활성 시 중단된 응답도 그때까지 받은 안전한 assistant 전사를 `output`으로 generation 종료에 기록(빈 전사·kill switch 비활성 시 미반출), 중단 사실은 기존 `outcome`·`status_message`가 이미 담으므로 파생 표식은 두지 않음(초안의 `output_transcript_partial`은 사용자·Codex 리뷰에서 `outcome`+`output` 존재로 완전히 파생되고 Provider 완료 후 무효화 경로에서는 "partial"이 거짓임을 확인해 제거), `output` 계산을 `update` 인자로 되돌려 실패 시에도 `finally`가 span을 닫는 불변식 복구(실패 주입 0→1 span), truncation·sanitized 표식이 중단과 독립임을 두 결말로 회귀 고정, Codex 교차검증 low 4건 전부 수용, 전체 430 tests·format·lint·type 통과, [PR #44](https://github.com/Dessert-over-Debugging/naembii-ai/pull/44)에 포함되어 dev 병합 시 유효, issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31), progress: [docs/progress/T-038-langfuse-partial-transcript.md](progress/T-038-langfuse-partial-transcript.md) — 2026-08-29
 - [x] T-037 `player.seek` 영상 범위 가드 — 발행 전 거절 가드로 상한 검사 추가(초과 시 모델 전용 `SEEK_POSITION_OUT_OF_RANGE`, 공개 payload 변경 없음), 상한은 backend 단계 `videoEndMs` 최댓값(팀 확인에 따라 모든 단계 필수로 강화, 누락 시 bootstrap fail-closed), 계약 문서 2곳 갱신(websocket-v1 상한 규칙·클라이언트 clamp 책임, backend-internal-api 필수 필드), Codex 교차검증 2라운드 수렴·사용자 직접 리뷰 승인, [PR #41](https://github.com/Dessert-over-Debugging/naembii-ai/pull/41) dev 병합으로 완료(이 항목은 그 PR에 포함되어 병합 시점에 유효), [GitHub #32](https://github.com/Dessert-over-Debugging/naembii-ai/issues/32)는 병합 후 종료, progress: [docs/progress/T-037-player-seek-range.md](progress/T-037-player-seek-range.md) — 2026-08-28
 - [x] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 프롬프트에 호출어 정체성·오전사 허용·응답 최소화·전역 요리 주제 잠금 반영(Codex 교차검증 2라운드 수렴), 음성 Kore 고정, 실전사 검증으로 프롬프트 한계 확정 후 호출어 오디오 클라이언트 절단 결정·인계, PR #40 dev 병합, [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37) 완료 종료, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md) — 2026-08-28
 
