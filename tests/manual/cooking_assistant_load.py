@@ -67,6 +67,7 @@ class LoadConfig:
     ready_timeout_seconds: float
     close_timeout_seconds: float
     audio_chunk_ms: int
+    audio_interval_seconds: float
     audio: tuple[bytes, ...]
     complete_sessions: bool
     output: Path | None
@@ -138,17 +139,27 @@ class RecipeCatalog:
                 if not isinstance(items, list):
                     raise LoadTestFailure("RECIPE_LIST_INVALID_RESPONSE")
                 recipe_ids = tuple(
-                    item["id"]
+                    recipe_id
                     for item in items
                     if isinstance(item, dict)
-                    and isinstance(item.get("id"), int)
-                    and not isinstance(item["id"], bool)
-                    and item["id"] > 0
+                    and (recipe_id := _parse_positive_numeric_id(item.get("id"))) is not None
                 )
                 if not recipe_ids:
                     raise LoadTestFailure("RECIPE_LIST_EMPTY")
                 self._recipe_ids = recipe_ids
             return secrets.choice(self._recipe_ids)
+
+
+def _parse_positive_numeric_id(raw_id: object) -> int | None:
+    """Backend Long ID의 JSON 숫자 문자열 계약을 양의 정수로 검증합니다."""
+    if isinstance(raw_id, bool):
+        return None
+    if isinstance(raw_id, int):
+        return raw_id if raw_id > 0 else None
+    if isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdigit():
+        parsed = int(raw_id)
+        return parsed if parsed > 0 else None
+    return None
 
 
 class VirtualUser:
@@ -448,10 +459,11 @@ async def _provision_session(
         if not session_response.is_success:
             raise LoadTestFailure(f"SESSION_START_HTTP_{session_response.status_code}")
         try:
-            cooking_session_id = session_response.json()["id"]
+            raw_cooking_session_id = session_response.json()["id"]
         except (KeyError, TypeError, ValueError) as error:
             raise LoadTestFailure("SESSION_START_INVALID_RESPONSE") from error
-        if not isinstance(cooking_session_id, int) or cooking_session_id < 1:
+        cooking_session_id = _parse_positive_numeric_id(raw_cooking_session_id)
+        if cooking_session_id is None:
             raise LoadTestFailure("SESSION_START_INVALID_RESPONSE")
 
     result.provision_ms = _milliseconds(time.monotonic() - started_at)
@@ -496,6 +508,48 @@ async def _connect_stage(users: list[VirtualUser], ramp_seconds: float) -> None:
     )
 
 
+async def _hold_stage(
+    *,
+    users: list[VirtualUser],
+    config: LoadConfig,
+    stage_index: int,
+    run_id: str,
+) -> None:
+    """단계 유지 중 설정된 간격으로 열린 사용자에게 테스트 음성을 보냅니다."""
+    deadline = time.monotonic() + config.stage_hold_seconds
+    utterance_round = 1
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        interval = config.audio_interval_seconds
+        await asyncio.sleep(remaining if interval <= 0 else min(interval, remaining))
+        if interval <= 0 or time.monotonic() >= deadline:
+            continue
+        open_users = [user for user in users if user.is_open]
+        if not config.audio or not open_users:
+            continue
+        print(
+            f"[{run_id}] 유지 중 {utterance_round}회차 음성을 {len(open_users)}명에게 전송합니다.",
+            flush=True,
+        )
+        outcomes = await asyncio.gather(
+            *(
+                user.send_utterance(
+                    config.audio[
+                        (user.ordinal + stage_index + utterance_round - 1) % len(config.audio)
+                    ]
+                )
+                for user in open_users
+            ),
+            return_exceptions=True,
+        )
+        for user, outcome in zip(open_users, outcomes, strict=True):
+            if isinstance(outcome, Exception) and user.result.error_code is None:
+                user.result.error_code = _safe_exception_code("AUDIO_SEND", outcome)
+        utterance_round += 1
+
+
 async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
     """사용자 준비, 단계별 연결, 선택 음성, 종료와 세션 완료를 한 번 수행합니다."""
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -507,6 +561,8 @@ async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
     stage_results: list[StageResult] = []
     completion_errors: list[str] = []
     exit_code = 0
+    interrupted = False
+    abort_reason: str | None = None
 
     timeout = httpx.Timeout(config.request_timeout_seconds)
     async with httpx.AsyncClient(
@@ -539,7 +595,8 @@ async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
                 new_indexes = range(connected_target, target)
                 print(
                     f"[{run_id}] Backend에 새 가상 사용자 "
-                    f"{target - connected_target}명 준비를 시작합니다."
+                    f"{target - connected_target}명 준비를 시작합니다.",
+                    flush=True,
                 )
                 provisioned = await asyncio.gather(*(provision(index) for index in new_indexes))
                 new_sessions = [
@@ -560,13 +617,34 @@ async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
                     for index, session in zip(new_indexes, new_sessions, strict=True)
                 ]
                 users.extend(new_users)
-                print(f"[{run_id}] 동시 연결 목표를 {target}명으로 올립니다.")
+                print(f"[{run_id}] 동시 연결 목표를 {target}명으로 올립니다.", flush=True)
                 await _connect_stage(new_users, config.stage_ramp_seconds)
                 connected_target = target
 
                 open_users = [user for user in users[:target] if user.is_open]
+                if len(open_users) != target:
+                    stage_result = StageResult(
+                        target_users=target,
+                        ready_users=sum(result.ready for result in user_results[:target]),
+                        open_users=len(open_users),
+                        failed_users=sum(
+                            result.error_code is not None for result in user_results[:target]
+                        ),
+                        hold_seconds=0,
+                    )
+                    stage_results.append(stage_result)
+                    abort_reason = "TARGET_CONNECTION_LOSS_BEFORE_AUDIO"
+                    exit_code = 1
+                    print(
+                        f"[{run_id}] target={target} open={len(open_users)}라 단계를 중단합니다.",
+                        flush=True,
+                    )
+                    break
                 if config.audio:
-                    print(f"[{run_id}] 준비된 {len(open_users)}명에게 테스트 음성을 전송합니다.")
+                    print(
+                        f"[{run_id}] 준비된 {len(open_users)}명에게 테스트 음성을 전송합니다.",
+                        flush=True,
+                    )
                     utterance_results = await asyncio.gather(
                         *(
                             user.send_utterance(
@@ -580,7 +658,12 @@ async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
                         if isinstance(outcome, Exception) and user.result.error_code is None:
                             user.result.error_code = _safe_exception_code("AUDIO_SEND", outcome)
 
-                await asyncio.sleep(config.stage_hold_seconds)
+                await _hold_stage(
+                    users=users[:target],
+                    config=config,
+                    stage_index=stage_index,
+                    run_id=run_id,
+                )
                 current_results = user_results[:target]
                 stage_result = StageResult(
                     target_users=target,
@@ -592,15 +675,24 @@ async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
                 stage_results.append(stage_result)
                 print(
                     f"[{run_id}] target={target} ready={stage_result.ready_users} "
-                    f"open={stage_result.open_users} failed={stage_result.failed_users}"
+                    f"open={stage_result.open_users} failed={stage_result.failed_users}",
+                    flush=True,
                 )
+                if stage_result.open_users != target or stage_result.failed_users:
+                    abort_reason = "TARGET_CONNECTION_LOSS_DURING_HOLD"
+                    exit_code = 1
+                    break
+        except asyncio.CancelledError:
+            interrupted = True
+            abort_reason = "INTERRUPTED_BY_OPERATOR"
+            exit_code = 130
         finally:
             if users:
-                print(f"[{run_id}] 열린 WebSocket을 정상 종료합니다.")
+                print(f"[{run_id}] 열린 WebSocket을 정상 종료합니다.", flush=True)
                 await asyncio.gather(*(user.close() for user in users), return_exceptions=True)
 
             if config.complete_sessions and sessions:
-                print(f"[{run_id}] 생성한 요리 세션을 완료 처리합니다.")
+                print(f"[{run_id}] 생성한 요리 세션을 완료 처리합니다.", flush=True)
                 completion_semaphore = asyncio.Semaphore(config.provision_concurrency)
                 completed = await asyncio.gather(
                     *(
@@ -638,7 +730,10 @@ async def _run_load(config: LoadConfig) -> tuple[dict[str, object], int]:
             "audio_samples": len(config.audio),
             "audio_bytes": sum(len(audio) for audio in config.audio),
             "audio_chunk_ms": config.audio_chunk_ms,
+            "audio_interval_seconds": config.audio_interval_seconds,
             "complete_sessions": config.complete_sessions,
+            "interrupted": interrupted,
+            "abort_reason": abort_reason,
         },
         "stages": [asdict(result) for result in stage_results],
         "summary": _build_summary(user_results, completion_errors),
@@ -889,6 +984,7 @@ def _config_from_file(config_path: Path) -> LoadConfig:
         "close_timeout_seconds",
         "audio_glob",
         "audio_chunk_ms",
+        "audio_interval_seconds",
         "max_audio_bytes",
         "complete_sessions",
         "output",
@@ -914,6 +1010,7 @@ def _config_from_file(config_path: Path) -> LoadConfig:
     audio_chunk_ms = _required_positive_int(document, "audio_chunk_ms")
     if not 20 <= audio_chunk_ms <= 100:
         raise LoadTestFailure("CONFIG_AUDIO_CHUNK_MS_MUST_BE_BETWEEN_20_AND_100")
+    audio_interval_seconds = _required_non_negative_float(document, "audio_interval_seconds")
     max_audio_bytes = _required_positive_int(document, "max_audio_bytes")
     complete_sessions = _required_boolean(document, "complete_sessions")
     confirm_dev_data_writes = _required_boolean(document, "confirm_dev_data_writes")
@@ -945,6 +1042,7 @@ def _config_from_file(config_path: Path) -> LoadConfig:
         ready_timeout_seconds=ready_timeout_seconds,
         close_timeout_seconds=close_timeout_seconds,
         audio_chunk_ms=audio_chunk_ms,
+        audio_interval_seconds=audio_interval_seconds,
         audio=audio,
         complete_sessions=complete_sessions,
         output=output,
@@ -977,14 +1075,14 @@ def main() -> int:
 
     report, exit_code = asyncio.run(_run_load(config))
     summary = report["summary"]
-    print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
+    print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True), flush=True)
     if config.output is not None:
         config.output.parent.mkdir(parents=True, exist_ok=True)
         config.output.write_text(
             json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-        print(f"결과 저장: {config.output}")
+        print(f"결과 저장: {config.output}", flush=True)
     return exit_code
 
 

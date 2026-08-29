@@ -7,10 +7,10 @@ ws_url: wss://ai-dev.naembii.com/v1/ai/realtime
 recipe_seed: cooking-assistant-load
 
 stages: [1, 5, 10, 20, 30]
-stage_hold_seconds: 300
-stage_ramp_seconds: 60
+stage_hold_seconds: 60
+stage_ramp_seconds: 30
 
-provision_concurrency: 5
+provision_concurrency: 1
 request_timeout_seconds: 10
 ready_timeout_seconds: 20
 close_timeout_seconds: 10
@@ -18,10 +18,12 @@ close_timeout_seconds: 10
 # M4A는 실행 시점에 16kHz mono PCM_S16LE로 변환하고 단계마다 순환 사용합니다.
 audio_glob: fixtures/private/*.m4a
 audio_chunk_ms: 20
+# 0이면 단계 시작 시에만 보내며, 장기 유지 대조군은 원하는 초 간격으로 바꿉니다.
+audio_interval_seconds: 0
 max_audio_bytes: 1048576
 
 complete_sessions: true
-output: /tmp/naembii-cooking-assistant-load.json
+output: /tmp/naembii-cooking-assistant-capacity-ramp.json
 
 # dev DB에 게스트·동의·refresh hash·요리 세션이 남는다는 명시 확인입니다.
 confirm_dev_data_writes: true

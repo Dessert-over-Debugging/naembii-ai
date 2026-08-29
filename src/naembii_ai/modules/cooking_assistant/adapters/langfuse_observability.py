@@ -628,14 +628,11 @@ class LangfuseCookingAssistantTelemetry:
         try:
             interaction.generation.update(
                 input=self._transcript_value(utterance.transcript if utterance else None),
-                # 사용자 결정: 중단된 응답은 텍스트를 남기지 않고 중단 사실만
-                # 남깁니다. 끝까지 재생되지 않은 말이라 응답으로 읽으면 오해를
-                # 부릅니다.
-                output=(
-                    self._transcript_value(interaction.transcript)
-                    if outcome == "completed"
-                    else None
-                ),
+                # 중단된 응답도 그때까지 받은 전사를 남깁니다. 어떤 응답 도중
+                # 끼어들었는지는 이 텍스트가 있어야 읽힙니다. 끝까지 전달되지
+                # 않았다는 사실은 `outcome`이 말하므로 같은 뜻의 표식을 따로
+                # 두지 않습니다.
+                output=self._transcript_value(interaction.transcript),
                 usage_details=interaction.usage or None,
                 metadata=metadata,
                 status_message=outcome,
