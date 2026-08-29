@@ -625,15 +625,14 @@ class LangfuseCookingAssistantTelemetry:
             # 실제로 전달된 부분이며, 이 표식이 "여기서 잘렸다"를 알려
             # 오탐/유출 판별의 근거가 됩니다.
             metadata["output_transcript_sanitized"] = True
-        output = self._transcript_value(interaction.transcript)
-        if outcome == "interrupted" and output is not None:
-            # 중단 시점까지 받은 안전한 전사이며, 완성된 답변으로 읽히지 않게
-            # 응답 결말과 별도로 부분 전사임을 표시합니다.
-            metadata["output_transcript_partial"] = True
         try:
             interaction.generation.update(
                 input=self._transcript_value(utterance.transcript if utterance else None),
-                output=output,
+                # 중단된 응답도 그때까지 받은 전사를 남깁니다. 어떤 응답 도중
+                # 끼어들었는지는 이 텍스트가 있어야 읽힙니다. 끝까지 전달되지
+                # 않았다는 사실은 `outcome`이 말하므로 같은 뜻의 표식을 따로
+                # 두지 않습니다.
+                output=self._transcript_value(interaction.transcript),
                 usage_details=interaction.usage or None,
                 metadata=metadata,
                 status_message=outcome,

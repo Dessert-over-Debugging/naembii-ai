@@ -24,6 +24,7 @@ from naembii_ai.modules.cooking_assistant.adapters.langfuse_observability import
 from naembii_ai.modules.cooking_assistant.application.ports import (
     AgentTokenUsage,
     AgentTranscript,
+    InteractionOutcome,
 )
 
 _INPUT = "langfuse.observation.input"
@@ -187,7 +188,6 @@ def test_final_transcript_without_deltas_is_recorded_in_full() -> None:
     generation = generations(exporter)[0]
     assert attribute(generation, _INPUT) == "다음 단계"
     assert attribute(generation, _OUTPUT) == "네, 다음 단계입니다."
-    assert attribute(generation, "langfuse.observation.metadata.output_transcript_partial") is None
 
 
 def test_several_finished_segments_in_one_utterance_are_kept() -> None:
@@ -231,10 +231,19 @@ def test_speech_during_barge_in_does_not_land_in_the_interrupted_response() -> N
     # 중단된 응답의 입력은 그 응답이 답하던 첫 발화여야 합니다.
     assert attribute(interrupted, _INPUT) == "이거 언제까지 끓여?"
     assert attribute(completed, _INPUT) == "아니 그거 말고"
+    # 출력도 같은 경계를 지켜야 합니다. 중단된 응답의 전사도 이제 반출되므로,
+    # 귀속이 어긋나면 남의 응답 내용이 그대로 나갑니다.
+    assert attribute(interrupted, _OUTPUT) == "십 분 정도"
+    assert attribute(completed, _OUTPUT) == "네, 말씀하세요."
 
 
-def test_interrupted_response_keeps_partial_text_usage_and_outcome() -> None:
-    """중단된 응답은 수신한 부분 전사와 사용량을 중단 표식과 함께 남깁니다."""
+def test_interrupted_response_keeps_its_transcript_usage_and_outcome() -> None:
+    """중단된 응답도 그때까지 받은 전사와 사용량을 중단 결말과 함께 남깁니다.
+
+    어떤 응답 도중 끼어들었는지는 이 텍스트가 있어야 읽힙니다. 전달되지 않은
+    응답이라는 사실은 `outcome`·`status_message`가 말하므로 별도 표식은 두지
+    않습니다.
+    """
     telemetry, client, exporter = create_telemetry("interrupted")
     open_connection(telemetry)
     telemetry.begin_utterance(step_index=3, turn_number=1)
@@ -249,16 +258,14 @@ def test_interrupted_response_keeps_partial_text_usage_and_outcome() -> None:
     generation = generations(exporter)[0]
     assert attribute(generation, _OUTPUT) == "먼저 양파를"
     assert attribute(generation, "langfuse.observation.metadata.outcome") == "interrupted"
-    partial = attribute(generation, "langfuse.observation.metadata.output_transcript_partial")
-    assert partial is True
     assert attribute(generation, "langfuse.observation.status_message") == "interrupted"
     assert attribute(generation, _USAGE) == '{"input_other": 3, "output_other": 2}'
     # 입력은 남깁니다. 사용자가 무엇을 물었는지가 중단을 읽는 근거입니다.
     assert attribute(generation, _INPUT) == "계속 말해줘"
 
 
-def test_interrupted_response_without_transcript_has_no_partial_marker() -> None:
-    """실제 부분 전사가 없으면 중단돼도 output과 partial 표식을 만들지 않습니다."""
+def test_interrupted_response_without_a_transcript_sends_no_output() -> None:
+    """받은 전사가 없으면 중단돼도 output을 만들지 않고 결말만 남깁니다."""
     telemetry, client, exporter = create_telemetry("interrupted-empty")
     open_connection(telemetry)
     telemetry.begin_utterance(step_index=3, turn_number=1)
@@ -269,7 +276,33 @@ def test_interrupted_response_without_transcript_has_no_partial_marker() -> None
 
     generation = generations(exporter)[0]
     assert attribute(generation, _OUTPUT) is None
-    assert attribute(generation, "langfuse.observation.metadata.output_transcript_partial") is None
+    assert attribute(generation, "langfuse.observation.metadata.outcome") == "interrupted"
+
+
+def test_interrupted_outcome_can_carry_a_complete_transcript() -> None:
+    """`interrupted`는 텍스트가 생성 도중 잘렸다는 뜻이 아닙니다.
+
+    런타임은 Provider가 끝낸 턴이라도 클라이언트 발화 시작이 그 응답을 이미
+    무효화했다면 중단으로 마감합니다(`connection_lifecycle`의 늦은 완료 경로).
+    그때 버퍼에는 전문이 들어 있고, 그대로 남깁니다. 그래서 결말만 보고
+    "여기서 잘렸다"고 읽으면 안 됩니다(모듈 AGENTS.md).
+    """
+    telemetry, client, exporter = create_telemetry("interrupted-complete")
+    open_connection(telemetry)
+    telemetry.begin_utterance(step_index=2, turn_number=1)
+    telemetry.record_transcript(user_final("다음 단계 알려줘"))
+    telemetry.begin_interaction(interaction_id=uuid4())
+    telemetry.record_transcript(assistant_delta("양파를 볶은 뒤 "))
+    telemetry.record_transcript(assistant_delta("마늘을 넣으세요."))
+    # Provider가 턴을 끝내 전문을 다시 실어 보냈습니다(델타가 있었으므로 빈 완료).
+    telemetry.record_transcript(assistant_final(""))
+    telemetry.end_interaction(outcome="interrupted")
+    telemetry.end_connection(outcome="completed")
+    client.flush()
+
+    generation = generations(exporter)[0]
+    assert attribute(generation, _OUTPUT) == "양파를 볶은 뒤 마늘을 넣으세요."
+    assert attribute(generation, "langfuse.observation.metadata.outcome") == "interrupted"
 
 
 def test_only_the_increase_since_the_last_reading_is_charged() -> None:
@@ -380,7 +413,9 @@ def test_usage_without_an_open_response_is_kept_on_the_connection() -> None:
 
 
 @pytest.mark.parametrize("outcome", ["completed", "interrupted"])
-def test_transcript_export_disabled_sends_no_text_but_keeps_usage(outcome: Any) -> None:
+def test_transcript_export_disabled_sends_no_text_but_keeps_usage(
+    outcome: InteractionOutcome,
+) -> None:
     """kill switch를 내리면 텍스트만 빠지고 운영 지표는 남습니다."""
     telemetry, client, exporter = create_telemetry(
         f"no-export-{outcome}", transcript_export_enabled=False
@@ -398,20 +433,23 @@ def test_transcript_export_disabled_sends_no_text_but_keeps_usage(outcome: Any) 
     generation = generations(exporter)[0]
     assert attribute(generation, _INPUT) is None
     assert attribute(generation, _OUTPUT) is None
-    assert attribute(generation, "langfuse.observation.metadata.output_transcript_partial") is None
     assert attribute(generation, _USAGE) == '{"input_other": 3, "output_other": 2}'
     assert attribute(generation, "langfuse.observation.metadata.step_index") == 1
 
 
-def test_interrupted_transcript_can_be_partial_and_truncated() -> None:
-    """중단과 길이 상한은 별도 원인이므로 두 표식을 함께 남깁니다."""
-    telemetry, client, exporter = create_telemetry("truncate", max_transcript_chars=5)
+@pytest.mark.parametrize("outcome", ["completed", "interrupted"])
+def test_transcript_over_the_limit_is_truncated_and_marked(outcome: InteractionOutcome) -> None:
+    """연결별 메모리를 지키되, 잘렸다는 사실을 숨기지 않습니다.
+
+    길이 상한은 중단과 무관한 원인이므로 두 결말에서 같게 남아야 합니다.
+    """
+    telemetry, client, exporter = create_telemetry(f"truncate-{outcome}", max_transcript_chars=5)
     open_connection(telemetry)
     telemetry.begin_utterance(step_index=0, turn_number=1)
     telemetry.record_transcript(user_final("가나다라마바사"))
     telemetry.begin_interaction(interaction_id=uuid4())
     telemetry.record_transcript(assistant_delta("아자차카타파하"))
-    telemetry.end_interaction(outcome="interrupted")
+    telemetry.end_interaction(outcome=outcome)
     telemetry.end_connection(outcome="completed")
     client.flush()
 
@@ -420,25 +458,27 @@ def test_interrupted_transcript_can_be_partial_and_truncated() -> None:
     assert attribute(generation, _OUTPUT) == "아자차카타"
     assert attribute(generation, "langfuse.observation.metadata.input_truncated") is True
     assert attribute(generation, "langfuse.observation.metadata.output_truncated") is True
-    partial = attribute(generation, "langfuse.observation.metadata.output_transcript_partial")
-    assert partial is True
 
 
-def test_interrupted_sanitized_response_keeps_delivered_partial_text() -> None:
+@pytest.mark.parametrize("outcome", ["completed", "interrupted"])
+def test_sanitized_response_keeps_delivered_text_and_marks_the_fact(
+    outcome: InteractionOutcome,
+) -> None:
     """가드 발동 응답은 차단 직전까지 전달된 텍스트와 발동 표식을 함께 남깁니다.
 
     사용자 결정: Langfuse는 개발자 전용 관측이고 버퍼에는 가드를 통과해
     이미 클라이언트로 나간 조각만 있으므로, 소급 삭제 없이 진단 근거로
     보존합니다. 빈 완료 신호는 기존 commit("") 경로로 델타를 확정합니다.
+    가드 발동은 중단과 무관한 원인이므로 두 결말에서 같게 남아야 합니다.
     """
-    telemetry, client, exporter = create_telemetry("sanitized-keep")
+    telemetry, client, exporter = create_telemetry(f"sanitized-keep-{outcome}")
     open_connection(telemetry)
     telemetry.begin_utterance(step_index=1, turn_number=1)
     telemetry.record_transcript(user_final("일시정지 해줘"))
     telemetry.begin_interaction(interaction_id=uuid4())
     telemetry.record_transcript(assistant_delta("네, 영상을"))
     telemetry.record_transcript(assistant_sanitized())
-    telemetry.end_interaction(outcome="interrupted")
+    telemetry.end_interaction(outcome=outcome)
     telemetry.end_connection(outcome="completed")
     client.flush()
 
@@ -448,8 +488,6 @@ def test_interrupted_sanitized_response_keeps_delivered_partial_text() -> None:
     assert attribute(generation, _OUTPUT) == "네, 영상을"
     sanitized = attribute(generation, "langfuse.observation.metadata.output_transcript_sanitized")
     assert sanitized is True
-    partial = attribute(generation, "langfuse.observation.metadata.output_transcript_partial")
-    assert partial is True
 
 
 def test_sanitized_turn_preserves_already_committed_segments() -> None:
