@@ -9,7 +9,7 @@
 ## Next
 
 - [ ] T-038 중단 응답의 Langfuse 부분 전사 기록 — export 활성 시 종료 시점까지 수신한 안전한 assistant 전사를 `output_transcript_partial` 표식과 함께 보존, blocked-by: T-037(해소), issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31)
-- [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 외부 dev E2E 부하 실행기 구현 완료, 연결 한도·runtime 격리·backpressure·실패 및 종료 정리의 실제 단계 부하 검증 대기, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
+- [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 외부 dev 실부하 1·5·10명 통과(CPU 최대 6.30%, 메모리 최대 8.64%, Task 재시작·ALB 거절 0), 20명 ramp는 Gemini Provider `APIError` 1건으로 중단해 판정 보류, Backend 신규 사용자 동시 session start는 MySQL lock 경합 500 확인, Provider 원인·Backend blocker 해소 후 20→30 및 격리·backpressure·종료 정리 재검증, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
 
 ## Later
 

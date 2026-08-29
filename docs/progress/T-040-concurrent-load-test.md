@@ -49,3 +49,53 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Decided: 이 검증은 실행기 자체와 기존 회귀 suite의 정적·결정적 게이트이며 실제
   dev Backend 쓰기, AI WebSocket, Gemini 호출은 포함하지 않는다. 실제 부하 결과가
   없으므로 T-040 완료 조건과 issue #38은 계속 열린 상태다.
+
+## 2026-08-29T15:21:58+0900 dev 배포·실부하 1차 실행 — 10명 통과, 20명 전 중단
+
+- Done: PR #42를 main에 병합한 workflow `33237203032`가 이미지 빌드 2분 33초,
+  dev 롤아웃 2분 59초로 성공했다. `naembii-ai-dev:10` Task 1개(1 vCPU/2GiB),
+  health/readiness 정상, Auto Scaling 없음 상태에서 외부 노트북 부하를 실행했다.
+- Done: 1명 smoke에서 Backend 준비 120.819ms, WSS handshake 46.324ms,
+  `session.attached` 100.889ms, `assistant.ready` 733.281ms, 발화 종료→첫 음성
+  1,569.597ms, binary 12프레임/89,790bytes, 정상 close 1000과 cooking session
+  완료를 확인했다. 같은 구간 ECS CPU 최대 약 3%, 메모리 최대 약 6.1%, ALB
+  거절 0, 애플리케이션 오류 0이었다.
+- Found: 5분 idle 유지 시 첫 연결의 Gemini stream이 약 2분 38초 뒤
+  `google.genai.errors.APIError` → `AGENT_STREAM_FAILED`/`AGENT_SESSION_FAILED`로
+  종료됐다. 신규 4명 Backend session start를 동시 실행하자 3건이 HTTP 500이었고,
+  `/ecs/naembii-be-dev` 예외 집계는 `MySQLTransactionRollbackException` →
+  `CannotAcquireLockException` 3건이었다. 서로 다른 신규 사용자도 기존 ACTIVE를
+  찾는 `PESSIMISTIC_WRITE` 조회가 빈 범위/gap lock에서 경합하는 것으로 추론한다.
+- Done: 원인 분리를 위해 Backend provisioning을 1개씩 순차화하고 단계당 60초,
+  ramp 30초로 capacity ramp를 재실행했다. 1명·5명·10명은 ready/open 전원,
+  실패 0으로 통과했다. 20명 ramp에서 최초 연결 하나가 시작 4분 12초 뒤 다시
+  Provider `APIError`로 종료되어 음성 전송 대상이 19명으로 줄었고, 30명으로
+  올리지 않고 중단했다.
+- Observed: capacity ramp 전체 ECS CPU 최대 6.30%, 메모리 최대 8.64%, ALB
+  ActiveConnectionCount 최대 43(양쪽 TCP 연결 포함), ALB 거절 0, Task 재시작 0.
+  중단 뒤 ALB 활성 연결은 다음 1분에 baseline 2로 돌아왔고 health/readiness는
+  유지됐다. 인프라 포화 증거는 없고 현재 확인된 정상 동시 처리량은 10명이며,
+  20명은 Provider 실패 때문에 판정 불가다.
+- Found: 운영자 Ctrl-C가 19개 클라이언트 소켓을 먼저 닫아 서버의
+  `assistant.closed` 전송에 `RuntimeWriterError` 19건을 만들고 partial JSON 및
+  Backend session 완료를 남기지 못했다. 실행기에 목표 연결 손실 자동 중단과
+  SIGINT 흡수 후 정상 WebSocket 정리·session 완료·partial report 생성을 추가했다.
+- Data: 진단과 두 실행으로 dev에 테스트 게스트 약 28건이 생성됐고, 중단 때문에
+  제품 요리 세션 약 21건은 완료 호출 없이 남았다. 공개 삭제 API가 없으므로
+  Backend 팀의 dev 정리 대상이다. 토큰·사용자 ID·세션 ID·전사·원본 음성은
+  로컬 결과나 진행 기록에 저장하지 않았다.
+- Next: Provider `APIError`의 안전한 상태 코드 관측을 보강하고 동일 연결의 조기
+  종료가 preview Live API 제한·quota·ADK resumption 중 어디서 발생하는지 분리한다.
+  Backend는 신규 사용자 동시 start lock 경합을 별도 수정해야 한다. 두 blocker가
+  해소되기 전 20→30 재실행과 Auto Scaling 결정은 보류한다.
+
+## 2026-08-29T15:23:15+0900 실부하 피드백 반영 후 회귀 검증
+
+- Done: Backend가 recipe/session Long ID를 JSON 숫자 문자열로 내보내는 실제 계약을
+  공통 양의 ID 파서에 반영했다. 목표 연결 손실을 음성 전송 전·hold 후 자동 감지해
+  다음 단계로 올리지 않고, 운영자 SIGINT도 잡아 열린 WebSocket과 Backend session을
+  정리한 뒤 partial report를 만들도록 수정했다. capacity 기본 설정은 Backend lock
+  경합을 피하는 순차 provisioning과 60초 hold/30초 ramp로 확정했다.
+- Validated: `uv run pre-commit run --all-files`, `uv run pytest` 425 passed(기존
+  의존성 경고 5건), `uv run mypy src tests/manual/cooking_assistant_load.py` 42개
+  파일, `uv run python -m py_compile tests/manual/cooking_assistant_load.py` 통과.
