@@ -20,3 +20,6 @@ htmlcov/
 .env.*
 config.local.yaml
 .DS_Store
+
+# 개인 음성 부하 테스트 원본은 로컬에서만 사용합니다.
+tests/manual/fixtures/private/

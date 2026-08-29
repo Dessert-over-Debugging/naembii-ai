@@ -10,7 +10,7 @@ from typing import Literal, TypeAlias
 from fastapi import FastAPI, Response, status
 from pydantic import BaseModel, ConfigDict
 
-from naembii_ai.config import Settings
+from naembii_ai.config import AppEnvironment, Settings
 from naembii_ai.core.logging import get_logger, log_event
 from naembii_ai.modules.cooking_assistant.api.router import (
     router as cooking_assistant_router,
@@ -134,7 +134,15 @@ def create_app(
                             exc_info=True,
                         )
 
-    app = FastAPI(lifespan=lifespan)
+    # 협업용 공개 계약은 저장소 AsyncAPI가 소유합니다. production에서는 핵심
+    # WebSocket을 표현하지 못하는 FastAPI 문서 라우트를 불필요하게 노출하지 않습니다.
+    http_docs_enabled = settings.environment is not AppEnvironment.PRODUCTION
+    app = FastAPI(
+        lifespan=lifespan,
+        docs_url="/docs" if http_docs_enabled else None,
+        redoc_url="/redoc" if http_docs_enabled else None,
+        openapi_url="/openapi.json" if http_docs_enabled else None,
+    )
     app.include_router(cooking_assistant_router)
 
     @app.get("/healthz", response_model=HealthResponse)

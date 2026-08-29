@@ -2,9 +2,10 @@
 
 from fastapi import APIRouter
 
+from .contract import API_V1_PREFIX
 from .websocket import router as websocket_router
 
-router = APIRouter(prefix="/v1")
+router = APIRouter(prefix=API_V1_PREFIX)
 router.include_router(websocket_router)
 
 __all__ = ["router"]

@@ -55,6 +55,8 @@ dev = [
     "respx>=0.22.0,<1.0.0",
     # formatter, linter, import 정렬을 하나의 빠른 도구로 처리합니다.
     "ruff>=0.9.0,<1.0.0",
+    # Pydantic 공개 계약에서 사람이 검토할 AsyncAPI YAML 산출물을 생성합니다.
+    "pyyaml>=6.0.3,<7.0.0",
 ]
 
 [build-system]

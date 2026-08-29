@@ -2,14 +2,24 @@
 
 이 문서는 Phase 1의 정상 동작을 기준으로 제품 요리 세션 생성부터 요리비서
 WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드와 오디오 형식은
-[SwaggerHub Realtime API 1.0.0](https://app.swaggerhub.com/apis/asm-308/naembii-cooking-assistant-realtime/1.0.0)이
-기준이며, 이 문서는 이벤트 순서와 생명주기 의미를 보완합니다. 실패 경로,
-클라이언트 WebSocket 재연결과 백그라운드 동작은 현재 범위에서 제외합니다.
+[저장소 AsyncAPI](../specs/cooking-assistant-websocket-v1.asyncapi.yaml)가
+기준이며, 이 문서는 이벤트 순서와 생명주기 의미를 보완합니다. 클라이언트
+공유용 안정 링크는
+[GitHub main 명세](https://github.com/Dessert-over-Debugging/naembii-ai/blob/main/docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml)입니다.
 
-- Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 1.0.0 (AsyncAPI 3.0.0)
-- Last verified: 2026-07-25
-- 버전 운영: draft 단계에서는 단일 버전 1.0.0만 유지하기로 결정
-  (2026-07-24, 팀 수동 정리 — 별도 1.1.0을 만들지 않고 1.0.0을 갱신)
+- Authoritative source: Pydantic `ClientTextEvent`·`ServerTextEvent` union과 공개
+  경로·오디오·close code 코드 상수
+- Generated artifact: `docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml`
+  (AsyncAPI 3.1.0, API version 1.1.0)
+- Last verified: 2026-08-27, 코드 생성 결과와 공식 AsyncAPI CLI 6.0.2 검증
+- Publication: GitHub `main`의 생성 AsyncAPI가 공개 협업 링크입니다. 과거
+  SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 등록은 무료 플랜 종료 후
+  접근할 수 없어 폐기했으며, 앞으로 SwaggerHub와 SwaggerHub MCP를 사용하지 않습니다.
+- 버전 운영: 이번 코드 생성 재기준선은 1.1.0입니다. 폐기된 SwaggerHub 1.0.0
+  등록본과 내용이 다르므로(세션 ID 제약 완화, 종료 코드·런타임 의미 공개) 같은
+  버전 번호를 재사용하지 않고 minor를 올려 클라이언트가 재비교하도록 신호를
+  줍니다. 이후 설명 정정·호환 완화는 patch, 호환 추가는 minor, 하위 호환을
+  깨는 변경은 새 major와 WebSocket API 버전으로 관리합니다.
 
 ## 실시간 전사 이벤트
 
@@ -35,15 +45,13 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
   하나로 현재 구간을 닫습니다. 빈 완료 조각은 기존 계약이 이미 허용하는
   값이라 payload 필드는 바뀌지 않으며, 오디오와 다른 이벤트는 영향을 받지
   않습니다. `input_audio.transcript`(사용자 발화)는 검사하지 않습니다.
-- 계약 반영 상태: 서버 구현 완료. 등록된 1.0.0에 전사 메시지가 병합되어
-  있음을 2026-07-25 레지스트리 조회로 확인했습니다(재등록 완료). 클라이언트
-  팀 공유는 아직 필요합니다. (상태: 공유 대기)
+- 계약 반영 상태: 두 이벤트와 payload가 코드에서 생성되는 저장소 AsyncAPI
+  명세에 포함됩니다. 클라이언트 팀 공유는 아직 필요합니다. (상태: 공유 대기)
 
 ## 응답 프레이밍과 발화 입력 규칙 (T-008 서버 구현)
 
-음성 루프 구현이 보장하는 이벤트 순서와 입력 검증 규칙입니다. 이벤트
-자체는 등록된 1.0.0 정의에 이미 존재하며, 여기서는 순서·상태 의미만
-보완합니다.
+음성 루프 구현이 보장하는 이벤트 순서와 입력 검증 규칙입니다. 이벤트 자체는
+생성 AsyncAPI에 있으며, 여기서는 순서·상태 의미를 보완합니다.
 
 서버→클라이언트 응답 프레이밍(하나의 interaction):
 
@@ -136,8 +144,8 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 
 도구를 실행하는 주체는 서버가 아니라 클라이언트입니다. 서버는 모델이 고른
 명령을 `tool.call`로 넘기고 `tool.result`를 기다린 뒤, 그 결과를 모델에
-돌려줍니다. 등록된 1.0.0의 `tool.call`·`tool.result` 정의는 그대로이며,
-여기서는 발행 조건과 시간 제약, 경계 동작만 보완합니다.
+돌려줍니다. 생성 AsyncAPI에 `tool.call`·`tool.result` payload가 있으며,
+여기서는 발행 조건과 시간 제약, 경계 동작을 보완합니다.
 
 발행 조건과 식별자:
 
@@ -153,6 +161,10 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 - `timer.start`의 `duration_ms`는 최대 99분 59초(5,999,000ms)입니다. 초과 요청은
   `tool.call`을 만들지 않고 모델에게 실패로 돌려줘, 모델이 사용자에게 허용
   범위를 안내하게 합니다.
+- `player.seek`의 `position_ms`는 0 이상이어야 하며(계약 스키마), 상한은
+  backend가 모든 단계에 주는 영상 끝(`videoEndMs`)의 최댓값입니다. 초과 요청은
+  `tool.call`을 만들지 않고 모델에게 실패로 돌려줍니다. 서버는 이 밖의 영상
+  길이를 추정하지 않습니다.
 
 클라이언트가 지켜야 할 것:
 
@@ -166,6 +178,10 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 - `tool.result`의 `client_context`는 **명령 실행 이후의 상태**여야 합니다.
   서버는 이 스냅샷을 모델의 함수 응답에 함께 실어, 모델이 결과를 사실로
   확인하게 합니다.
+- 서버 검사를 통과한 `player.seek`도 실제 영상 범위를 넘을 수 있습니다(영상
+  길이의 진실 원천은 클라이언트). 그 경우 클라이언트가 재생 가능한 위치로
+  clamp해 적용하거나 `FAILED`와 안정적인 `error_code`로 회신하고, 실제 적용된
+  위치를 `client_context.video_position_ms`로 돌려줍니다.
 - 성공 결과에도 `error_code: null`을 명시해야 합니다(계약상 필수 필드).
 
 서버 동작:
@@ -251,9 +267,9 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
   전달합니다 — 유효성 판정은 백엔드 소유입니다
   (`docs/contracts/backend-internal-api.md` 참조). 존재하지 않는 ID
   (마이그레이션 이전 UUID 포함)는 백엔드가 거부해 close 1011로 끝납니다.
-- 계약 반영 상태: 등록된 Realtime 1.0.0의 이 필드가 UUID 형식이면 문자열로
-  갱신이 필요합니다(레지스트리 정의 조회가 실패해 미확인). 클라이언트 공유도
-  필요합니다. (상태: 공유 대기)
+- 계약 반영 상태: 생성 AsyncAPI는 이 필드를 `string`, `minLength: 1`,
+  `maxLength: 64`로 명시합니다. 클라이언트 공유는 아직 필요합니다.
+  (상태: 공유 대기)
 
 ## Sequence diagram
 
@@ -570,10 +586,14 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
 
 - `session.attach`는 `AWAITING_ATTACH` 진입 후 설정된 attach timeout 안에
   도착해야 하며, 초과 시 close 1008로 종료합니다.
-- `assistant.close`는 어느 상태에서든 수신 가능하고 항상 동일한 정리 경로
+- `assistant.close`는 수신 루프가 활성인 상태(`AWAITING_ATTACH`,
+  `UPSTREAM_CONNECTING`, `READY`)에서 수신되며 항상 동일한 정리 경로
   (runtime 정리 → `assistant.closed` → close 1000)를 사용합니다. 업스트림 연결을
   기다리는 `UPSTREAM_CONNECTING` 구간에서도 소켓 수신을 함께 대기하므로 종료
-  요청이 즉시 처리됩니다.
+  요청이 즉시 처리됩니다. 단, `session.attach` 소비 후 backend bootstrap 응답을
+  기다리는 구간은 소켓을 수신하지 않아 이때 보낸 close는 bootstrap이 끝난 뒤
+  처리되고, bootstrap이 먼저 실패하면 `assistant.closed` 없이 close 1011로
+  끝날 수 있습니다(개선 추적: `docs/tasks.md` T-017).
 - `assistant.ready(accepting_audio=true)`의 의미는 **에이전트 런타임이 사용자
   오디오 입력을 읽기 시작했다**는 것입니다. 근거는 ADK가 Provider live 연결이
   열린 뒤에야 입력 큐를 읽는 송신 루프에 들어간다는 점이며, Gemini의
@@ -599,7 +619,7 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
   공통 어휘가 필요합니다. (담당: 클라이언트 팀 제안 → AI 서버 합의, 상태: 미합의)
 - 성공 결과의 `error_code` 필수-null: `ToolExecutionSucceeded`는 `error_code`를
   **필수 필드이면서 값이 반드시 null**로 정의하고 있어, 클라이언트가 필드를
-  생략하면 거부됩니다. 기본값을 주어 생략을 허용하는 편이 낫지만, 등록 명세를
+  생략하면 거부됩니다. 기본값을 주어 생략을 허용하는 편이 낫지만, 공개 계약을
   넓히는 변경이라 합의가 필요합니다. 그 전까지는 클라이언트가 `null`을 명시해야
   합니다. (담당: AI 서버 → 클라이언트·백엔드 제안, 상태: 미합의)
 - 회신 상한 3초의 적정성: 모바일 네트워크와 앱 백그라운드 전환에서 이 상한이
@@ -610,20 +630,25 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
   옮기는 시점에 길이를 자르고 값으로만 읽히게 감싸지만, 닫힌 어휘(enum)로 좁히는
   편이 근본적입니다. 공개 계약을 좁히는 변경이라 합의가 필요합니다.
   (담당: AI 서버 → 클라이언트·백엔드 제안, 상태: 미합의)
-- WebSocket close code 정책: Realtime 1.0.0 명세는 오류 이벤트를 의도적으로
-  제외하고 있어, 인증 실패·프로토콜 위반(1008), 프레임 크기 초과(1009),
-  용량 초과(1013), 내부 오류(1011)의 close code 매핑은 현재 AI 서버 내부
-  정책입니다. 클라이언트가 이 코드에 의존하려면 백엔드·클라이언트와 합의 후
-  명세에 승격해야 합니다. (담당: AI 서버 → 클라이언트 팀 공유 필요, 상태: 미합의)
+- WebSocket close code 정책: 생성 AsyncAPI의 `x-websocket-close-codes`에 정상
+  종료(1000), 프로토콜 위반(1008), 크기 초과(1009), 내부 오류(1011), 용량
+  초과(1013)를 명시했습니다. 인증 실패와 용량 초과는 WebSocket 수락 전에
+  판정되어 실제 클라이언트에는 close code가 아닌 HTTP 403 handshake 거절로
+  나타나며(1013은 와이어에서 관측 불가), 이 관측 의미도 명세에 함께 적었습니다.
+  handshake 실패를 HTTP 응답으로 계약화할지, 수락 후 close code로 바꿀지는
+  팀 합의가 필요합니다. 클라이언트가 세부 원인을 코드만으로 구분할 수는 없으며,
+  의존 범위 합의도 남아 있습니다.
+  (담당: AI 서버 → 클라이언트 팀 공유 필요, 상태: 문서화 완료·의존 범위 미합의)
 - 프레임 크기 제한: 텍스트·바이너리 프레임 최대 크기는 서버 설정
   (`max_text_frame_bytes`·`max_binary_frame_bytes`)으로 강제하며 초과 시
   close 1009로 종료합니다. 공개 명세에는 아직 제한값이 없으므로 클라이언트와
   공유가 필요합니다. (상태: 미합의)
 - attach 전 `assistant.close`: 현재 서버는 `session.attach` 없이 도착한
-  `assistant.close`도 정상 종료 경로(assistant.closed → 1000)로 처리합니다.
-  클라이언트가 실제로 이 시퀀스를 보내는 경우가 있는지 확인이 필요하며,
-  불필요하다면 프로토콜 위반(1008)으로 좁힐 수 있습니다.
-  (담당: 클라이언트 팀 확인, 상태: 미합의)
+  `assistant.close`도 정상 종료 경로(assistant.closed → 1000)로 처리하며,
+  생성 AsyncAPI도 이를 attach-first 규칙의 유일한 예외로 명시합니다(두 문서
+  일치). 클라이언트가 실제로 이 시퀀스를 보내는 경우가 있는지 확인이 필요하며,
+  불필요하다면 프로토콜 위반(1008)으로 좁히는 계약 변경을 합의할 수 있습니다.
+  (담당: 클라이언트 팀 확인, 상태: 현행 동작 문서화 완료·축소 여부 미합의)
 - 종료 시 진행 중 응답 처리: 사용자가 `assistant.close`를 보낸 시점에 AI 음성
   출력이 진행 중이면, 현재 서버(T-008)는 큐에 남은 출력을 flush하고 미완료
   interaction을 `assistant.closed`로 암묵 종료하는 잠정 동작을 구현했습니다
@@ -641,12 +666,6 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
   실어 주는 방식, ② 서버가 발화 경계 처리를 확인해 주는 이벤트입니다. 둘 다 공개
   계약 변경이라 현재는 도입하지 않습니다.
   (상태: 현재 완화책 유지·드문 잔여 위험 수용·추가 변경 계획 없음)
-- 완료된 턴에 대한 끼어들기 처리(등록된 문구와의 차이): 등록된 1.0.0은
-  `input_audio.started`가 "직전 interaction의 대기 출력을 무효화한다"고만 적고
-  있어, 그 응답이 이미 완료된 경우까지 포함하는지가 정해지지 않았습니다. 서버는
-  "진행 중인 응답만 무효화"로 구현했습니다. 아래 항목의 결정과 같은 사안이며,
-  클라이언트 확인 후 필요하면 등록 명세 문구를 좁혀야 합니다.
-  (담당: AI 서버 → 클라이언트 팀 확인, 상태: 서버 동작 확정·명세 문구 미정리)
 - 완료된 턴에 대한 끼어들기 처리: 사용자가 `input_audio.started`를 보낸 시점에
   Provider가 이미 그 응답을 완료했다면, 서버는 그 턴을 중단으로 보지 않고
   `response.audio.ended`·`response.completed`를 그대로 보냅니다(대기 오디오는
@@ -654,4 +673,5 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
   의존하는 상태 기계를 만들었다면 이 경계에서 어긋날 수 있으므로 확인이
   필요합니다. 대안은 완료 턴의 종단 이벤트도 억제하는 것이지만, 그러면
   클라이언트가 종료되지 않는 interaction을 스스로 정리해야 합니다.
-  (담당: 클라이언트 팀 확인, 상태: 서버 동작 확정·클라이언트 미합의)
+  생성 AsyncAPI와 이 문서는 "진행 중인 응답만 중단"으로 명시합니다.
+  (담당: 클라이언트 팀 확인, 상태: 서버·명세 동작 확정·클라이언트 미합의)

@@ -94,7 +94,9 @@ logger = get_logger(__name__)
 # 무엇이 일어났는지는 error_code와 diagnostic_message가 구분합니다.
 _LIFECYCLE_EVENT: Final = "cooking_assistant_connection_lifecycle"
 
-# 공개 계약은 오류 이벤트를 의도적으로 생략했으며 이 종료 코드 매핑은 추후 합의가 필요합니다.
+# 공개 계약은 오류 이벤트를 의도적으로 생략합니다. 이 종료 코드 매핑은 생성 AsyncAPI의
+# x-websocket-close-codes로 공개되므로, 코드를 추가·변경하면 생성기와 계약 테스트를
+# 같은 변경에서 갱신해야 합니다. 클라이언트의 의존 범위 합의는 계약 문서 open question 참조.
 # 정상 처리 또는 클라이언트 요청에 따른 연결 종료
 NORMAL_CLOSE_CODE: Final = 1000
 # 인증 실패 또는 프로토콜 정책 위반에 따른 연결 종료
@@ -531,7 +533,16 @@ class _ConnectionFlow:
         self.client_commands = ClientCommandBridge(  # 실제 집합에서 인덱스 기반으로 정보 뽑기
             runtime=runtime,
             allowed_step_indexes=frozenset(
-                step.step_index for step in prompt_context.bootstrap_context.steps
+                step.step_index
+                for step in prompt_context.bootstrap_context.steps
+                # 반복문 돌면서 step_index 넣기
+            ),
+            # Backend 계약상 모든 단계에 영상 끝 시각이 있으므로, 그 최댓값이
+            # 모델 seek의 상한입니다(영상 길이 자체는 추정하지 않습니다).
+            max_seek_position_ms=max(
+                step.video_end_ms
+                for step in prompt_context.bootstrap_context.steps
+                # 영상 마지막 최대 ms 찾기
             ),
             timeout_seconds=self.settings.client_command_timeout_seconds,
             max_pending_commands=self.settings.max_pending_client_commands,

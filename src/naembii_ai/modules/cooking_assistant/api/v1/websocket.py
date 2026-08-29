@@ -1,4 +1,4 @@
-"""Swagger MCP 계약에 맞춰 요리비서 WebSocket v1을 제공합니다."""
+"""저장소의 생성 AsyncAPI 계약에 맞춰 요리비서 WebSocket v1을 제공합니다."""
 
 from dataclasses import dataclass
 from typing import Literal, Protocol, cast
@@ -6,6 +6,7 @@ from typing import Literal, Protocol, cast
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 
 from .codec import decode_client_text_event, encode_server_text_event
+from .contract import COOKING_ASSISTANT_REALTIME_PATH
 from .protocol import (
     AssistantAudioChunk,
     ClientAudioChunk,
@@ -149,7 +150,7 @@ def _get_frame_limits(websocket: WebSocket) -> _FrameLimits:
 router = APIRouter()
 
 
-@router.websocket("/ai/realtime", name="cooking_assistant_realtime_v1")
+@router.websocket(COOKING_ASSISTANT_REALTIME_PATH, name="cooking_assistant_realtime_v1")
 async def cooking_assistant_realtime(websocket: WebSocket) -> None:
     """요리비서 v1 연결을 application 연결 처리기에 전달합니다."""
     handler = _get_connection_handler(websocket)

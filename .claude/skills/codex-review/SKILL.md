@@ -62,8 +62,9 @@ First read every AGENTS.md on the path from the repo root to each file under
 review — they apply cumulatively and the nearer one wins on conflict (this
 repo has them at the root, in the module and api subtrees, and in tests/).
 Findings must respect their boundaries (no DB access, transport-agnostic
-core, adapter isolation, typed models at network boundaries, Swagger MCP as
-the public WebSocket contract source of truth).
+core, adapter isolation, typed models at network boundaries, the
+code-generated AsyncAPI artifact in `docs/specs/` as the public WebSocket
+contract source of truth — SwaggerHub/Swagger MCP are retired).
 
 Scope: <base branch and merge-base SHA; committed/staged/unstaged/untracked
 as chosen; file list>. Inspect the diffs yourself with git.

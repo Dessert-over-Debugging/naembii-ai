@@ -139,6 +139,20 @@ async def test_absent_optional_fields_map_to_none() -> None:
     assert context.ingredients[0].quantity_text is None
 
 
+async def test_missing_video_end_ms_raises_session_bootstrap_error() -> None:
+    # 모든 단계의 videoEndMs는 seek 상한의 근거라 필수입니다(2026-08-28 팀 확인).
+    # 없는 응답은 조용히 통과시키지 않고 bootstrap 자체를 실패시킵니다.
+    payload = create_valid_payload()
+    steps = payload["steps"]
+    assert isinstance(steps, list)
+    steps[1].pop("videoEndMs")
+
+    with pytest.raises(SessionBootstrapError):
+        await bootstrap_with_handler(
+            httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+        )
+
+
 @pytest.mark.parametrize("status_code", [401, 500])
 async def test_non_200_error_response_raises_session_bootstrap_error(
     status_code: int,

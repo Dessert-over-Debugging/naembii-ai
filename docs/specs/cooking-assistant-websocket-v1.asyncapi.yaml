@@ -1,0 +1,925 @@
+# 이 파일은 scripts/generate_cooking_assistant_asyncapi.py가 자동 생성합니다.
+# payload 필드는 Pydantic 모델에서 바꾸고, 이벤트 추가·삭제는 ClientTextEvent 또는
+# ServerTextEvent union에서 명시적으로 등록한 뒤 생성기를 다시 실행합니다.
+asyncapi: 3.1.0
+id: urn:naembii:cooking-assistant:websocket:v1
+info:
+  title: Naembii Cooking Assistant Realtime API
+  version: 1.1.0
+  description: Naembii Client와 AI 서비스가 실시간 요리 음성·화면 명령을 교환하는 WebSocket v1 공개 계약입니다.
+  externalDocs:
+    description: 이벤트 순서와 생명주기 의미를 포함한 저장소 계약 문서
+    url: https://github.com/Dessert-over-Debugging/naembii-ai/blob/main/docs/contracts/cooking-assistant-websocket-v1.md
+servers:
+  development:
+    host: ai-dev.naembii.com
+    protocol: wss
+    description: 개발 클라이언트 통합 검증 환경입니다.
+    security:
+    - $ref: '#/components/securitySchemes/userAccessToken'
+  production:
+    host: ai.naembii.com
+    protocol: wss
+    description: 운영 클라이언트 연결 환경입니다.
+    security:
+    - $ref: '#/components/securitySchemes/userAccessToken'
+channels:
+  cookingAssistantRealtime:
+    address: /v1/ai/realtime
+    title: 요리비서 실시간 연결
+    description: 하나의 연결에서 JSON text event와 raw PCM binary frame을 함께 교환합니다. 클라이언트가 보내는 첫 text event는 session.attach여야
+      합니다. 유일한 예외로 attach 전에 assistant.close가 도착하면 서버는 정상 종료 경로(assistant.closed 송신 후 close 1000)로 처리합니다.
+    servers:
+    - $ref: '#/servers/development'
+    - $ref: '#/servers/production'
+    messages:
+      session.attach:
+        $ref: '#/components/messages/session.attach'
+      input_audio.started:
+        $ref: '#/components/messages/input_audio.started'
+      input_audio.ended:
+        $ref: '#/components/messages/input_audio.ended'
+      tool.result:
+        $ref: '#/components/messages/tool.result'
+      assistant.close:
+        $ref: '#/components/messages/assistant.close'
+      input_audio.binary:
+        $ref: '#/components/messages/input_audio.binary'
+      session.attached:
+        $ref: '#/components/messages/session.attached'
+      assistant.ready:
+        $ref: '#/components/messages/assistant.ready'
+      response.started:
+        $ref: '#/components/messages/response.started'
+      input_audio.transcript:
+        $ref: '#/components/messages/input_audio.transcript'
+      response.transcript:
+        $ref: '#/components/messages/response.transcript'
+      tool.call:
+        $ref: '#/components/messages/tool.call'
+      response.audio.started:
+        $ref: '#/components/messages/response.audio.started'
+      response.audio.ended:
+        $ref: '#/components/messages/response.audio.ended'
+      response.completed:
+        $ref: '#/components/messages/response.completed'
+      assistant.closed:
+        $ref: '#/components/messages/assistant.closed'
+      response.audio.binary:
+        $ref: '#/components/messages/response.audio.binary'
+    bindings:
+      ws:
+        method: GET
+        headers:
+          type: object
+          properties:
+            Authorization:
+              type: string
+              pattern: ^Bearer [^\s]+$
+              description: Backend가 발급한 GUEST 또는 MEMBER access JWT입니다. refresh token과 ADMIN token은 허용하지
+                않습니다.
+          required:
+          - Authorization
+          additionalProperties: true
+        bindingVersion: 0.1.0
+operations:
+  receiveClientMessages:
+    action: receive
+    title: 클라이언트 입력 수신
+    summary: AI 서비스가 클라이언트 text event와 입력 오디오를 받습니다.
+    channel:
+      $ref: '#/channels/cookingAssistantRealtime'
+    messages:
+    - $ref: '#/channels/cookingAssistantRealtime/messages/session.attach'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/input_audio.started'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/input_audio.ended'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/tool.result'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/assistant.close'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/input_audio.binary'
+  sendServerMessages:
+    action: send
+    title: 요리비서 출력 전송
+    summary: AI 서비스가 서버 text event와 응답 오디오를 보냅니다.
+    channel:
+      $ref: '#/channels/cookingAssistantRealtime'
+    messages:
+    - $ref: '#/channels/cookingAssistantRealtime/messages/session.attached'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/assistant.ready'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/response.started'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/input_audio.transcript'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/response.transcript'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/tool.call'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/response.audio.started'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/response.audio.ended'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/response.completed'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/assistant.closed'
+    - $ref: '#/channels/cookingAssistantRealtime/messages/response.audio.binary'
+components:
+  securitySchemes:
+    userAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: HS256 서명을 검증하고 exp, sub, iat, role을 요구합니다. GUEST와 MEMBER만 허용합니다.
+  messages:
+    session.attach:
+      name: session.attach
+      title: SessionAttachEvent
+      summary: WebSocket 연결 후 가장 먼저 보내는 세션 연결 이벤트입니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/SessionAttachEvent'
+    input_audio.started:
+      name: input_audio.started
+      title: InputAudioStartedEvent
+      summary: 하나의 client-VAD 음성 입력 시작을 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/InputAudioStartedEvent'
+    input_audio.ended:
+      name: input_audio.ended
+      title: InputAudioEndedEvent
+      summary: 현재 client-VAD 음성 입력의 종료를 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/InputAudioEndedEvent'
+    tool.result:
+      name: tool.result
+      title: ToolResultEvent
+      summary: 클라이언트가 실행한 Tool Call의 결과를 반환합니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ToolResultEvent'
+    assistant.close:
+      name: assistant.close
+      title: AssistantCloseEvent
+      summary: 요리비서 Runtime의 정상 종료를 요청합니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/AssistantCloseEvent'
+    input_audio.binary:
+      name: input_audio.binary
+      title: ClientAudioChunk
+      summary: 클라이언트가 현재 발화의 raw PCM 조각을 보냅니다.
+      contentType: application/octet-stream
+      payload:
+        type: string
+        format: binary
+        description: JSON wrapper 없이 전송하는 raw PCM binary WebSocket frame입니다.
+      x-audio-format:
+        encoding: PCM_S16LE
+        sampleRateHz: 16000
+        sampleSizeBits: 16
+        channels: 1
+        byteOrder: little-endian
+    session.attached:
+      name: session.attached
+      title: SessionAttachedEvent
+      summary: 요리 세션 검증과 prompt 문맥 준비가 끝났음을 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/SessionAttachedEvent'
+    assistant.ready:
+      name: assistant.ready
+      title: AssistantReadyEvent
+      summary: 클라이언트가 음성 전송을 시작할 수 있음을 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/AssistantReadyEvent'
+    response.started:
+      name: response.started
+      title: ResponseStartedEvent
+      summary: AI 응답과 공개 interaction 식별자의 생성을 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ResponseStartedEvent'
+    input_audio.transcript:
+      name: input_audio.transcript
+      title: InputAudioTranscriptEvent
+      summary: 사용자 발화의 실시간 전사를 클라이언트 화면 표시용으로 보냅니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/InputAudioTranscriptEvent'
+    response.transcript:
+      name: response.transcript
+      title: ResponseTranscriptEvent
+      summary: AI 음성 응답의 실시간 전사를 클라이언트 화면 표시용으로 보냅니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ResponseTranscriptEvent'
+    tool.call:
+      name: tool.call
+      title: ToolCallEvent
+      summary: 클라이언트에 허용된 UI 명령 하나의 실행을 요청합니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ToolCallEvent'
+    response.audio.started:
+      name: response.audio.started
+      title: ResponseAudioStartedEvent
+      summary: 해당 interaction의 binary PCM 응답 시작을 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ResponseAudioStartedEvent'
+    response.audio.ended:
+      name: response.audio.ended
+      title: ResponseAudioEndedEvent
+      summary: 해당 interaction의 binary PCM 응답 종료를 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ResponseAudioEndedEvent'
+    response.completed:
+      name: response.completed
+      title: ResponseCompletedEvent
+      summary: 해당 interaction의 전체 응답 완료를 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ResponseCompletedEvent'
+    assistant.closed:
+      name: assistant.closed
+      title: AssistantClosedEvent
+      summary: 요리비서 Runtime 정리가 끝났음을 알립니다.
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/AssistantClosedEvent'
+    response.audio.binary:
+      name: response.audio.binary
+      title: AssistantAudioChunk
+      summary: 서버가 현재 응답의 raw PCM 조각을 보냅니다.
+      contentType: application/octet-stream
+      payload:
+        type: string
+        format: binary
+        description: JSON wrapper 없이 전송하는 raw PCM binary WebSocket frame입니다.
+      x-audio-format:
+        encoding: PCM_S16LE
+        sampleRateHz: 24000
+        sampleSizeBits: 16
+        channels: 1
+        byteOrder: little-endian
+  schemas:
+    AssistantCloseEvent:
+      additionalProperties: false
+      description: 요리비서 Runtime의 정상 종료를 요청합니다.
+      properties:
+        type:
+          const: assistant.close
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/AssistantClosePayload'
+      required:
+      - type
+      - payload
+      title: AssistantCloseEvent
+      type: object
+    AssistantClosePayload:
+      additionalProperties: false
+      description: 정상 종료 요청과 완료 응답이 공유하는 종료 사유입니다.
+      properties:
+        reason:
+          enum:
+          - user_closed
+          - cooking_completed
+          title: Reason
+          type: string
+      required:
+      - reason
+      title: AssistantClosePayload
+      type: object
+    ClientContext:
+      additionalProperties: false
+      description: 클라이언트가 소유하는 플레이어와 요리 진행 상태입니다.
+      properties:
+        current_step_index:
+          minimum: 0
+          title: Current Step Index
+          type: integer
+        video_position_ms:
+          minimum: 0
+          title: Video Position Ms
+          type: integer
+        playback_state:
+          minLength: 1
+          title: Playback State
+          type: string
+        timer:
+          anyOf:
+          - $ref: '#/components/schemas/TimerSnapshot'
+          - type: 'null'
+      required:
+      - current_step_index
+      - video_position_ms
+      - playback_state
+      - timer
+      title: ClientContext
+      type: object
+    EmptyPayload:
+      additionalProperties: false
+      description: 추가 데이터가 없는 이벤트의 빈 payload입니다.
+      properties: {}
+      title: EmptyPayload
+      type: object
+    InputAudioEndedEvent:
+      additionalProperties: false
+      description: 현재 client-VAD 음성 입력의 종료를 알립니다.
+      properties:
+        type:
+          const: input_audio.ended
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/EmptyPayload'
+      required:
+      - type
+      - payload
+      title: InputAudioEndedEvent
+      type: object
+    InputAudioStartedEvent:
+      additionalProperties: false
+      description: 하나의 client-VAD 음성 입력 시작을 알립니다.
+      properties:
+        type:
+          const: input_audio.started
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/InputAudioStartedPayload'
+      required:
+      - type
+      - payload
+      title: InputAudioStartedEvent
+      type: object
+    InputAudioStartedPayload:
+      additionalProperties: false
+      description: 음성 입력 시작 시점의 최신 클라이언트 상태입니다.
+      properties:
+        client_context:
+          $ref: '#/components/schemas/ClientContext'
+      required:
+      - client_context
+      title: InputAudioStartedPayload
+      type: object
+    SessionAttachEvent:
+      additionalProperties: false
+      description: WebSocket 연결 후 가장 먼저 보내는 세션 연결 이벤트입니다.
+      properties:
+        type:
+          const: session.attach
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/SessionAttachPayload'
+      required:
+      - type
+      - payload
+      title: SessionAttachEvent
+      type: object
+    SessionAttachPayload:
+      additionalProperties: false
+      description: 기존 요리 세션과 최초 클라이언트 상태를 전달합니다.
+      properties:
+        cooking_session_id:
+          maxLength: 64
+          minLength: 1
+          title: Cooking Session Id
+          type: string
+        client_context:
+          $ref: '#/components/schemas/ClientContext'
+      required:
+      - cooking_session_id
+      - client_context
+      title: SessionAttachPayload
+      type: object
+    TimerSnapshot:
+      additionalProperties: false
+      description: 클라이언트가 전달한 단일 요리 타이머 상태입니다.
+      properties:
+        state:
+          minLength: 1
+          title: State
+          type: string
+        remaining_ms:
+          minimum: 0
+          title: Remaining Ms
+          type: integer
+      required:
+      - state
+      - remaining_ms
+      title: TimerSnapshot
+      type: object
+    ToolExecutionFailed:
+      additionalProperties: false
+      description: 클라이언트가 Tool Call을 실행하지 못한 결과입니다.
+      properties:
+        status:
+          const: FAILED
+          title: Status
+          type: string
+        error_code:
+          minLength: 1
+          pattern: ^[A-Z][A-Z0-9_]*$
+          title: Error Code
+          type: string
+      required:
+      - status
+      - error_code
+      title: ToolExecutionFailed
+      type: object
+    ToolExecutionSucceeded:
+      additionalProperties: false
+      description: 클라이언트가 Tool Call을 정상적으로 실행한 결과입니다.
+      properties:
+        status:
+          const: SUCCEEDED
+          title: Status
+          type: string
+        error_code:
+          title: Error Code
+          type: 'null'
+      required:
+      - status
+      - error_code
+      title: ToolExecutionSucceeded
+      type: object
+    ToolResultEvent:
+      additionalProperties: false
+      description: 클라이언트가 실행한 Tool Call의 결과를 반환합니다.
+      properties:
+        type:
+          const: tool.result
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/ToolResultPayload'
+      required:
+      - type
+      - payload
+      title: ToolResultEvent
+      type: object
+    ToolResultPayload:
+      additionalProperties: false
+      description: Tool Call 결과와 실행 후 클라이언트 상태를 전달합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        result:
+          oneOf:
+          - $ref: '#/components/schemas/ToolExecutionSucceeded'
+          - $ref: '#/components/schemas/ToolExecutionFailed'
+          title: Result
+        client_context:
+          $ref: '#/components/schemas/ClientContext'
+      required:
+      - command_id
+      - result
+      - client_context
+      title: ToolResultPayload
+      type: object
+    AssistantClosedEvent:
+      additionalProperties: false
+      description: 요리비서 Runtime 정리가 끝났음을 알립니다.
+      properties:
+        type:
+          const: assistant.closed
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/AssistantClosePayload'
+      required:
+      - type
+      - payload
+      title: AssistantClosedEvent
+      type: object
+    AssistantReadyEvent:
+      additionalProperties: false
+      description: 클라이언트가 음성 전송을 시작할 수 있음을 알립니다.
+      properties:
+        type:
+          const: assistant.ready
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/AssistantReadyPayload'
+      required:
+      - type
+      - payload
+      title: AssistantReadyEvent
+      type: object
+    AssistantReadyPayload:
+      additionalProperties: false
+      description: Live Provider가 연결되어 음성을 받을 수 있는 상태입니다.
+      properties:
+        accepting_audio:
+          const: true
+          title: Accepting Audio
+          type: boolean
+      required:
+      - accepting_audio
+      title: AssistantReadyPayload
+      type: object
+    CookingStepGoToArguments:
+      additionalProperties: false
+      description: 클라이언트가 이동할 0부터 시작하는 요리 단계를 전달합니다.
+      properties:
+        step_index:
+          minimum: 0
+          title: Step Index
+          type: integer
+      required:
+      - step_index
+      title: CookingStepGoToArguments
+      type: object
+    CookingStepGoToToolCall:
+      additionalProperties: false
+      description: 클라이언트 화면을 지정한 요리 단계로 이동합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: cooking.step.go_to
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/CookingStepGoToArguments'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: CookingStepGoToToolCall
+      type: object
+    InputAudioTranscriptEvent:
+      additionalProperties: false
+      description: 사용자 발화의 실시간 전사를 클라이언트 화면 표시용으로 보냅니다.
+      properties:
+        type:
+          const: input_audio.transcript
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/TranscriptPayload'
+      required:
+      - type
+      - payload
+      title: InputAudioTranscriptEvent
+      type: object
+    InteractionPayload:
+      additionalProperties: false
+      description: 한 번의 사용자 음성과 AI 응답을 식별합니다.
+      properties:
+        interaction_id:
+          format: uuid
+          title: Interaction Id
+          type: string
+      required:
+      - interaction_id
+      title: InteractionPayload
+      type: object
+    PlayerPauseToolCall:
+      additionalProperties: false
+      description: 현재 위치에서 영상을 일시 정지합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: player.pause
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/EmptyPayload'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: PlayerPauseToolCall
+      type: object
+    PlayerPlayToolCall:
+      additionalProperties: false
+      description: 현재 위치에서 영상을 재생합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: player.play
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/EmptyPayload'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: PlayerPlayToolCall
+      type: object
+    PlayerSeekArguments:
+      additionalProperties: false
+      description: 영상의 절대 이동 위치를 밀리초로 전달합니다.
+      properties:
+        position_ms:
+          minimum: 0
+          title: Position Ms
+          type: integer
+      required:
+      - position_ms
+      title: PlayerSeekArguments
+      type: object
+    PlayerSeekToolCall:
+      additionalProperties: false
+      description: 영상을 지정한 절대 위치로 이동합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: player.seek
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/PlayerSeekArguments'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: PlayerSeekToolCall
+      type: object
+    ResponseAudioEndedEvent:
+      additionalProperties: false
+      description: 해당 interaction의 binary PCM 응답 종료를 알립니다.
+      properties:
+        type:
+          const: response.audio.ended
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/InteractionPayload'
+      required:
+      - type
+      - payload
+      title: ResponseAudioEndedEvent
+      type: object
+    ResponseAudioStartedEvent:
+      additionalProperties: false
+      description: 해당 interaction의 binary PCM 응답 시작을 알립니다.
+      properties:
+        type:
+          const: response.audio.started
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/InteractionPayload'
+      required:
+      - type
+      - payload
+      title: ResponseAudioStartedEvent
+      type: object
+    ResponseCompletedEvent:
+      additionalProperties: false
+      description: 해당 interaction의 전체 응답 완료를 알립니다.
+      properties:
+        type:
+          const: response.completed
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/InteractionPayload'
+      required:
+      - type
+      - payload
+      title: ResponseCompletedEvent
+      type: object
+    ResponseStartedEvent:
+      additionalProperties: false
+      description: AI 응답과 공개 interaction 식별자의 생성을 알립니다.
+      properties:
+        type:
+          const: response.started
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/InteractionPayload'
+      required:
+      - type
+      - payload
+      title: ResponseStartedEvent
+      type: object
+    ResponseTranscriptEvent:
+      additionalProperties: false
+      description: AI 음성 응답의 실시간 전사를 클라이언트 화면 표시용으로 보냅니다.
+      properties:
+        type:
+          const: response.transcript
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/TranscriptPayload'
+      required:
+      - type
+      - payload
+      title: ResponseTranscriptEvent
+      type: object
+    SessionAttachedEvent:
+      additionalProperties: false
+      description: 요리 세션 검증과 prompt 문맥 준비가 끝났음을 알립니다.
+      properties:
+        type:
+          const: session.attached
+          title: Type
+          type: string
+        payload:
+          $ref: '#/components/schemas/SessionAttachedPayload'
+      required:
+      - type
+      - payload
+      title: SessionAttachedEvent
+      type: object
+    SessionAttachedPayload:
+      additionalProperties: false
+      description: Backend 검증이 끝났지만 아직 음성을 받을 수 없는 상태입니다.
+      properties:
+        accepting_audio:
+          const: false
+          title: Accepting Audio
+          type: boolean
+      required:
+      - accepting_audio
+      title: SessionAttachedPayload
+      type: object
+    TimerCancelToolCall:
+      additionalProperties: false
+      description: 현재 타이머를 제거합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: timer.cancel
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/EmptyPayload'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: TimerCancelToolCall
+      type: object
+    TimerPauseToolCall:
+      additionalProperties: false
+      description: 실행 중인 타이머를 일시 정지합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: timer.pause
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/EmptyPayload'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: TimerPauseToolCall
+      type: object
+    TimerResumeToolCall:
+      additionalProperties: false
+      description: 일시 정지된 타이머를 다시 시작합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: timer.resume
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/EmptyPayload'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: TimerResumeToolCall
+      type: object
+    TimerStartArguments:
+      additionalProperties: false
+      description: 클라이언트 타이머의 전체 시간을 밀리초로 전달합니다.
+      properties:
+        duration_ms:
+          minimum: 1
+          title: Duration Ms
+          type: integer
+      required:
+      - duration_ms
+      title: TimerStartArguments
+      type: object
+    TimerStartToolCall:
+      additionalProperties: false
+      description: 클라이언트가 소유하는 단일 타이머를 시작합니다.
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: timer.start
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/TimerStartArguments'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: TimerStartToolCall
+      type: object
+    ToolCallEvent:
+      additionalProperties: false
+      description: 클라이언트에 허용된 UI 명령 하나의 실행을 요청합니다.
+      properties:
+        type:
+          const: tool.call
+          title: Type
+          type: string
+        payload:
+          oneOf:
+          - $ref: '#/components/schemas/PlayerPlayToolCall'
+          - $ref: '#/components/schemas/PlayerPauseToolCall'
+          - $ref: '#/components/schemas/PlayerSeekToolCall'
+          - $ref: '#/components/schemas/TimerStartToolCall'
+          - $ref: '#/components/schemas/TimerPauseToolCall'
+          - $ref: '#/components/schemas/TimerResumeToolCall'
+          - $ref: '#/components/schemas/TimerCancelToolCall'
+          - $ref: '#/components/schemas/CookingStepGoToToolCall'
+          title: Payload
+      required:
+      - type
+      - payload
+      title: ToolCallEvent
+      type: object
+    TranscriptPayload:
+      additionalProperties: false
+      description: '음성 전사 조각 하나입니다.
+
+
+        binary audio와 마찬가지로 interaction 식별자 없이 순서로 연관됩니다.
+
+        finished만 알리는 조각은 text가 비어 있을 수 있습니다.'
+      properties:
+        text:
+          title: Text
+          type: string
+        finished:
+          title: Finished
+          type: boolean
+      required:
+      - text
+      - finished
+      title: TranscriptPayload
+      type: object
+x-websocket-close-codes:
+- code: 1000
+  name: NORMAL_CLOSURE
+  description: 클라이언트 요청 또는 정상적인 연결 종료입니다.
+- code: 1008
+  name: AUTH_OR_PROTOCOL_VIOLATION
+  description: attach timeout, 중복 session.attach 또는 공개 순서·형식 위반입니다. 인증 실패는 WebSocket 수락 전에 판정되어 이 close
+    code가 아니라 HTTP 403 handshake 거절로 나타납니다.
+- code: 1009
+  name: MESSAGE_TOO_BIG
+  description: 텍스트·binary frame 또는 한 발화의 누적 상한을 넘었습니다.
+- code: 1011
+  name: INTERNAL_ERROR
+  description: Backend, Provider 또는 서버 내부 처리 실패입니다.
+- code: 1013
+  name: OVER_CAPACITY
+  description: 프로세스 또는 사용자별 동시 연결 한도를 넘었습니다. 이 판정도 WebSocket 수락 전에 이루어지므로 클라이언트에는 close code가 아니라 HTTP
+    403 handshake 거절로 나타납니다.
+x-runtime-semantics:
+  sessionAttach: WebSocket 연결 후 첫 text event여야 합니다. 유일한 예외는 attach 전 assistant.close이며, 이 경우 정상 종료 경로(assistant.closed
+    → close 1000)로 처리됩니다.
+  clientVad: binary 입력은 input_audio.started와 input_audio.ended 사이에서만 허용됩니다.
+  bargeIn: 새 input_audio.started는 재생 중 응답의 중단을 뜻하며, 중단된 응답에는 response.audio.ended와 response.completed를
+    보내지 않습니다.
+  toolCall: tool.call의 command_id와 같은 tool.result를 배포 설정의 회신 상한(client_command_timeout_seconds) 안에서만 기다립니다.
+    상한 초과 시 모델에는 CLIENT_TIMEOUT 실패로 전달되고 이후 도착한 tool.result는 무시됩니다. barge-in과 연결 종료도 대기를 취소합니다.
+  terminalEvent: assistant.closed 뒤에는 서버 text event를 보내지 않습니다.
+x-contract-source:
+  eventRegistry:
+  - ClientTextEvent
+  - ServerTextEvent
+  generator: scripts/generate_cooking_assistant_asyncapi.py
+  generatedArtifact: docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml
+  editPolicy: payload schema는 Pydantic 모델에서, 이벤트 추가·삭제는 방향별 union에서 수정합니다.

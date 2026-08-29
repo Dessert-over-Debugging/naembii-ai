@@ -5,13 +5,11 @@
 
 ## Now
 
+
 ## Next
 
-- [ ] T-036 Swagger API 명세 연결·현행화 — FastAPI HTTP 문서와 SwaggerHub WebSocket AsyncAPI의 소유권·접근 정책·코드 정합성을 검증하고 안정적인 명세 링크를 확정, issue: [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33)
-- [ ] T-037 `player.seek` 영상 범위 점검 — 현재 0 이상 가드와 영상 길이 상한의 책임 주체를 확인하고 경계값·실패 계약을 테스트, blocked-by: T-036, issue: [GitHub #32](https://github.com/Dessert-over-Debugging/naembii-ai/issues/32)
-- [ ] T-038 중단 응답의 Langfuse 부분 전사 기록 — export 활성 시 종료 시점까지 수신한 안전한 assistant 전사를 `output_transcript_partial` 표식과 함께 보존, blocked-by: T-037, issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31)
-- [ ] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 요리비서 프롬프트에 고유어 문맥을 제공하고 Gemini Live 실제 전사와 필수 평가 시나리오로 오전사 감소·회귀 여부 검증, blocked-by: T-038, issue: [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37)
-- [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 연결 한도·runtime 격리·backpressure·실패 및 종료 정리를 재현 가능한 부하 시나리오로 검증, blocked-by: T-039, issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38)
+- [ ] T-038 중단 응답의 Langfuse 부분 전사 기록 — export 활성 시 종료 시점까지 수신한 안전한 assistant 전사를 `output_transcript_partial` 표식과 함께 보존, blocked-by: T-037(해소), issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31)
+- [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 외부 dev E2E 부하 실행기 구현 완료, 연결 한도·runtime 격리·backpressure·실패 및 종료 정리의 실제 단계 부하 검증 대기, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
 
 ## Later
 
@@ -24,8 +22,14 @@
 - [ ] T-041 CI/CD 브랜치 전략 재구성 — dev 머지 시 dev 자동 배포, main 머지 시 검증된 digest의 prod 자동 승격으로 전환, issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)
 - [ ] T-042 영상 seek 후 요리 단계 동기화 협의 — player state 소유자인 클라이언트와 타임라인·단계 매핑 및 책임을 합의한 뒤 계약화, issue: [GitHub #20](https://github.com/Dessert-over-Debugging/naembii-ai/issues/20)
 - [ ] T-043 prod 이미지 ECR 취약점 재검토 — 실제 승격 대상 digest의 최신 스캔·도달 가능성·기반 이미지 대응을 검증, issue: [GitHub #19](https://github.com/Dessert-over-Debugging/naembii-ai/issues/19)
+- [ ] T-045 계약 생성기·드리프트 게이트 견고화 — PR #39 교차 리뷰에서 수용·유예한 항목: `discriminator`라는 이름의 dict 키를 위치 불문 삭제하는 `_rewrite_definition_references` 수정(현재 tool.call·tool.result 유니온의 태그 정보가 스펙에서 빠짐), messages 딕셔너리의 이벤트 키 중복 시 조용한 덮어쓰기 가드, 오디오 포맷·제목의 모델 파생 전환, 수기 작성된 인증·호스트·close 코드 서술의 원본 교차 검증(테스트 또는 pre-commit 범위 확대), `x-*` 의미론 계약 테스트 추가, CI의 드리프트 검사 3중 중복 제거와 npm 캐시·CLI 버전 리터럴 단일화, `/v1/ai/realtime` 하드코딩 사본 정리(deploy/ecs/task-definition.json·tests 2곳) (2026-08-27)
 
 ## Done
+
+- [x] T-037 `player.seek` 영상 범위 가드 — 발행 전 거절 가드로 상한 검사 추가(초과 시 모델 전용 `SEEK_POSITION_OUT_OF_RANGE`, 공개 payload 변경 없음), 상한은 backend 단계 `videoEndMs` 최댓값(팀 확인에 따라 모든 단계 필수로 강화, 누락 시 bootstrap fail-closed), 계약 문서 2곳 갱신(websocket-v1 상한 규칙·클라이언트 clamp 책임, backend-internal-api 필수 필드), Codex 교차검증 2라운드 수렴·사용자 직접 리뷰 승인, [PR #41](https://github.com/Dessert-over-Debugging/naembii-ai/pull/41) dev 병합으로 완료(이 항목은 그 PR에 포함되어 병합 시점에 유효), [GitHub #32](https://github.com/Dessert-over-Debugging/naembii-ai/issues/32)는 병합 후 종료, progress: [docs/progress/T-037-player-seek-range.md](progress/T-037-player-seek-range.md) — 2026-08-28
+- [x] T-039 호출어 `뽀글아` 프롬프트·전사 안정화 — 프롬프트에 호출어 정체성·오전사 허용·응답 최소화·전역 요리 주제 잠금 반영(Codex 교차검증 2라운드 수렴), 음성 Kore 고정, 실전사 검증으로 프롬프트 한계 확정 후 호출어 오디오 클라이언트 절단 결정·인계, PR #40 dev 병합, [GitHub #37](https://github.com/Dessert-over-Debugging/naembii-ai/issues/37) 완료 종료, progress: [docs/progress/T-039-wake-word-prompt.md](progress/T-039-wake-word-prompt.md) — 2026-08-28
+
+- [x] T-036 코드 기반 API 명세 생성·공개 — Pydantic→AsyncAPI 3.1.0 생성기·pre-commit/CI 드리프트 게이트·프로덕션 HTTP 문서 비활성화 구현(1.1.0 재기준선), 교차 리뷰 합의 반영 후 PR #39 dev 병합, SwaggerHub·SwaggerHub MCP 영구 폐기, [GitHub #33](https://github.com/Dessert-over-Debugging/naembii-ai/issues/33) 사용자 결정으로 종료 — 공개 링크는 다음 dev→main 반영 시 활성화되고 prod 문서 라우트 검증은 승격 절차에서 확인, progress: [docs/progress/T-036-api-contract-generation.md](progress/T-036-api-contract-generation.md) — 2026-08-27
 
 - [x] T-044 커밋·PR task/progress 동기화 규칙 구축 — 저장소 스킬과 root 규칙, ADR-0005를 추가하고 현재 로드맵·GitHub 이슈를 양방향 동기화, progress: [docs/progress/T-044-change-synchronization.md](progress/T-044-change-synchronization.md) — 2026-08-27
 

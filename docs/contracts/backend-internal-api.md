@@ -1,8 +1,11 @@
 # Backend Internal API — AI Session Bootstrap
 
-- Upstream source: SwaggerHub `asm-308/naembii-cooking-assistant-rest` 1.0.0 (OpenAPI 3.1.0)
-- Last verified: 2026-08-24 against the dev deployment's live OpenAPI
-  (`https://api-dev.naembii.com/v3/api-docs`, springdoc). The SwaggerHub 1.0.0
+- Upstream source: the backend dev deployment's live OpenAPI
+  (`https://api-dev.naembii.com/v3/api-docs`, springdoc, OpenAPI 3.1.0). The
+  former SwaggerHub `asm-308/naembii-cooking-assistant-rest` 1.0.0 registration
+  is retired — SwaggerHub and SwaggerHub MCP are no longer used in this
+  repository and must not be consulted.
+- Last verified: 2026-08-24 against that live OpenAPI. The retired SwaggerHub
   registration predates the PK migration and is stale on identifier types.
 - Consumer in this repository: `SessionBootstrap` port
   (`src/naembii_ai/modules/cooking_assistant/application/ports.py`) and its HTTP
@@ -46,6 +49,11 @@ service; they are listed there for end-to-end context only.
   it is treated as idempotent: bounded retry with backoff is allowed within the
   attach timeout. Timeouts come from `BackendSettings`
   (`connect_timeout_seconds`, `request_timeout_seconds`).
+- Every recipe step carries `videoEndMs` (team-confirmed 2026-08-28). The AI
+  service depends on it as the trusted upper bound for model-issued
+  `player.seek` positions, so the adapter validates it as **required** and a
+  response missing it on any step fails the bootstrap (fail closed).
+  `videoStartMs` remains optional.
 - A bootstrap failure closes only the WebSocket attach attempt. It must never
   mutate or be interpreted as a change to the product cooking session.
 
@@ -60,9 +68,9 @@ user data.
 
 - Identifier schema annotation: the runtime exchanges the session/recipe ids
   as strings (confirmed 2026-08-24), but the dev OpenAPI still annotates them
-  as `integer/int64` and the SwaggerHub 1.0.0 registration still predates the
-  PK migration. Both schema documents need updating to the string
-  representation. (Owner: backend team; status: unresolved)
+  as `integer/int64`. The live OpenAPI needs updating to the string
+  representation; the retired SwaggerHub registration is no longer maintained.
+  (Owner: backend team; status: unresolved)
 - HTTP status ↔ domain `code` mapping is explicitly "to be agreed" in the
   upstream spec (`DraftError`). Until agreed, the adapter maps any non-200 to
   an internal `SessionBootstrapError` without branching on `code`.
