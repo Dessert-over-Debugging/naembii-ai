@@ -1,6 +1,7 @@
 """ADK 에이전트 세션 어댑터의 시작·정리·오류 변환을 확인합니다."""
 
 import asyncio
+import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -11,9 +12,11 @@ from google.adk.agents.run_config import RunConfig
 from google.adk.models.gemini_llm_connection import GeminiLlmConnection
 from google.adk.telemetry import ContentCapturingMode
 from google.adk.tools.base_tool import BaseTool
+from google.genai import errors as genai_errors
 from google.genai import types
 
-from naembii_ai.config import AgentSettings
+from naembii_ai.config import AgentSettings, AppEnvironment, ObservabilitySettings
+from naembii_ai.core.logging import configure_logging
 from naembii_ai.modules.cooking_assistant.adapters.adk_agent_session import (
     AdkAgentSessionFactory,
     AdkRuntimeBundle,
@@ -235,12 +238,14 @@ class FakeLiveRunner:
         close_hangs: bool = False,
         events_to_emit: list[object] | None = None,
         emit_on_trigger: bool = False,
+        stream_failure: Exception | None = None,
     ) -> None:
         self.behavior = behavior
         self.close_failure = close_failure
         self.close_hangs = close_hangs
         self.events_to_emit = events_to_emit or []
         self.emit_on_trigger = emit_on_trigger
+        self.stream_failure = stream_failure
         self.emit_trigger = asyncio.Event()
         self.fail_trigger = asyncio.Event()
         self.read_trigger = asyncio.Event()
@@ -271,12 +276,12 @@ class FakeLiveRunner:
         self.stream_entered.set()
         # 연결 성립 전에 끝나는 실패들은 입력 큐를 아예 읽지 않습니다.
         if self.behavior == "fail_on_first_event":
-            raise RuntimeError("provider connection failed")
+            raise self.stream_failure or RuntimeError("provider connection failed")
         if self.behavior == "end_without_close":
             return
         if self.behavior == "fail_before_reading_input":
             await self.fail_trigger.wait()
-            raise RuntimeError("provider connection failed")
+            raise self.stream_failure or RuntimeError("provider connection failed")
         if self.behavior == "never_read_input":
             await asyncio.Event().wait()
         if self.behavior == "read_input_on_trigger":
@@ -286,7 +291,7 @@ class FakeLiveRunner:
             # 연결 직후 입력을 읽기 시작했다가 그대로 멈춘 런타임을 재현합니다.
             await self._begin_reading_then_stall(live_request_queue)
             await self.fail_trigger.wait()
-            raise RuntimeError("provider stream dropped")
+            raise self.stream_failure or RuntimeError("provider stream dropped")
 
         close_requested = asyncio.Event()
         input_task = asyncio.create_task(
@@ -766,6 +771,41 @@ async def test_stream_failure_after_start_raises_from_wait_for_failure() -> None
 
     await session.close()
     assert runner.close_calls == 1
+
+
+async def test_provider_api_error_logs_only_numeric_code(
+    capsys: pytest.CaptureFixture[str],
+    isolated_logging: None,
+) -> None:
+    configure_logging(ObservabilitySettings(), environment=AppEnvironment.PRODUCTION)
+    runner = FakeLiveRunner(
+        behavior="fail_on_trigger",
+        stream_failure=genai_errors.APIError(
+            409,
+            {"message": "sensitive provider response", "request": "private input"},
+        ),
+    )
+    builder = FakeRuntimeBuilder(runner=runner)
+    factory = create_factory(runtime_builder=builder)
+    session = await factory.start(
+        principal=create_principal(),
+        prompt_context=create_prompt_context(),
+        client_commands=RecordingClientCommands(),
+    )
+
+    runner.fail_trigger.set()
+    with pytest.raises(AgentSessionStreamError):
+        await asyncio.wait_for(session.wait_for_failure(), timeout=1.0)
+    await session.close()
+
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
+    (failure_record,) = [
+        record for record in records if record.get("event") == "cooking_assistant_agent_stream"
+    ]
+    assert failure_record["provider_error_code"] == 409
+    rendered = json.dumps(failure_record)
+    assert "sensitive provider response" not in rendered
+    assert "private input" not in rendered
 
 
 async def test_unexpected_stream_end_is_reported_as_failure() -> None:
