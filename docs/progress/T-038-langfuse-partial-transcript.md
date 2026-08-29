@@ -60,3 +60,18 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   assistant 콘텐츠"의 반출까지 명시적으로 포함하는지, 현행 Langfuse 보존·국외
   이전 조건에서 확인 필요. T-028(반출 ADR)이 아직 없어 근거 문서가 비어 있다.
   사용자 확인 대상이며 이 PR의 병합 조건으로 보지 않는다.
+
+## 2026-08-29T16:29:28+09:00 dev 병합과 반출 범위 승인
+
+- Done: [PR #44](https://github.com/Dessert-over-Debugging/naembii-ai/pull/44)를 dev에
+  병합(머지 커밋 `f22d092`). 병합 후 dev에서 `uv run pytest` → 430 passed,
+  `uv run mypy src` → 41 files 통과로 재확인.
+- Decided: 앞선 엔트리의 Blocked 항목 해소. **사용자에게 전달되지 않은 중단 응답
+  콘텐츠도 Langfuse 반출 범위에 포함한다**(사용자 결정). 근거 — Langfuse는 개발자
+  전용 관측이고, 끼어들기로 끊긴 대화가 프롬프트·응답 길이 문제를 읽는 자리다.
+  반출 항목 자체는 넓어지지 않는다: 대상은 이미 반출 중인 assistant 전사와 같은
+  종류이고 오디오·token·원본 식별자는 그대로 제외다. 모듈 `AGENTS.md`에 반영했고,
+  T-028(반출 ADR) 작성 시 담을 항목으로 태스크 항목에 남겼다.
+- Done: issue #31 종료. 이슈 본문이 완료 조건으로 명시한
+  `output_transcript_partial` 표식은 리뷰 결과 넣지 않았고, 그 차이와 이유를
+  종료 코멘트에 남겼다.
