@@ -17,3 +17,10 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Decided: interruption에서 generation을 즉시 update/end하되 SDK `flush()`는 호출하지
   않는다 — 외부 전송 대기로 실시간 출력 태스크를 막지 않고 기존 실패 격리를 유지.
 - Decided: 공개 WebSocket·Backend 계약은 불변이며, issue #31은 dev 병합 후 종료한다.
+
+## 2026-08-29T15:37:09+0900 dev 대상 PR 생성
+
+- Done: 구현·테스트·문서를 커밋 `4a79d25`로 푸시하고
+  [PR #44](https://github.com/Dessert-over-Debugging/naembii-ai/pull/44)를 dev 대상으로
+  생성. 본문에 문제 원인, 수정 방식, 검증 결과, T-038과 `Relates to #31`을 기록.
+- Next: PR #44를 dev에 병합한 뒤 issue #31에 병합 증거를 남기고 종료한다.
