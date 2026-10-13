@@ -35,3 +35,15 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
   이미지 이외 태스크 설정을 변경하지 않는 기존 승격 정책은 유지한다.
 - Next: 실제 배포 로그의 두 override 지표, 새 PRIMARY revision과 health/readiness,
   dev 음성·도구 왕복을 확인하고 prod 승격 결과를 기록한다.
+
+## 2026-10-13T13:46:49+0900 클린 소스 검증·실제 Gemini 행동 평가 완료
+
+- Done: 클린 checkout `7e60007`의 전체 Ruff·format·mypy·pytest 437개·AsyncAPI drift
+  검사를 통과했다. pre-commit은 읽기 전용 대체 검사로 확인했고 PR CI에서 전체 훅을 확인한다.
+- Done: 현재 production 프롬프트·RunConfig·ClientCommandTool과 Gemini 3.1 Live/Sulafat로
+  C-01~C-15를 실행했다. 최초 11/15 판정 통과, 동의어가 빠진 판정 4건은 기준을 정정한 뒤
+  각각 한 번 추가 확인하여 최신 15/15 통과. 원래 결과와 추가 결과를 모두 보존했다.
+  증거: `tests/manual/evaluation-results/sulafat-conversation-2026-10-13.json`.
+- Decided: 합성 레시피·typed fake 클라이언트 결과만 사용하고 원본 전사·오디오를 저장하지 않는다.
+  이 평가는 완료된 텍스트 턴이므로 배포 후 dev 음성/VAD·실제 Backend 연결 확인이 별도로 필요하다.
+- Next: PR #46의 최종 커밋 CI 통과와 main 병합, dev 왕복 검증 후 prod 승격.
