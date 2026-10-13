@@ -5,6 +5,7 @@
 
 ## Now
 
+- [ ] T-046 Sulafat 음성 전환·뽀글이 대화 범위 완화와 배포 — owner: wjm, branch: fix/sulafat-conversation, progress: [docs/progress/T-046-sulafat-conversation.md](progress/T-046-sulafat-conversation.md)
 
 ## Next
 
