@@ -25,3 +25,13 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Decided: 사용자가 dev와 prod 모두 배포하도록 명시했다. dev 합성 게스트 한 개로
   음성·도구 왕복을 확인하고 같은 digest를 prod로 승격한다. prod 제품 데이터는 변경하지 않는다.
 - Next: 실제 Gemini 행동 평가와 PR CI 통과 뒤 dev 배포·기능 확인, prod 승격을 실행한다.
+
+## 2026-10-13T13:44:00+0900 배포 음성 설정 우선순위 확인 경로 보강
+
+- Done: 구현 커밋 `7e60007`을 작업 브랜치에 푸시했다. commit·push 훅 통과.
+- Decided: ECS 실행 태스크의 음성 override는 저장소 설정만으로 확정할 수 없다.
+  dev/prod 배포 단계에 해당 환경변수·secret 이름의 존재 여부만 출력해 실제 값이나
+  자격증명을 노출하지 않고 Sulafat 이미지 기본값의 적용 근거를 확인한다.
+  이미지 이외 태스크 설정을 변경하지 않는 기존 승격 정책은 유지한다.
+- Next: 실제 배포 로그의 두 override 지표, 새 PRIMARY revision과 health/readiness,
+  dev 음성·도구 왕복을 확인하고 prod 승격 결과를 기록한다.
