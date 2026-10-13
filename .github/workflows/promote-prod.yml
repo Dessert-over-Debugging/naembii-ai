@@ -80,6 +80,13 @@ jobs:
             --region ap-northeast-2 --query 'services[0].taskDefinition' --output text)
           aws ecs describe-task-definition --task-definition "$CURRENT_ARN" --region ap-northeast-2 \
             --query taskDefinition --output json > current-taskdef.json
+          # 음성 기본값을 배포 설정이 덮어쓰는지 확인하고 실제 값은 기록하지 않습니다.
+          jq -c '{
+            voice_environment_override_present: any(.containerDefinitions[0].environment[]?;
+              .name == "NAEMBII_AI_AGENT__VOICE_NAME"),
+            voice_secret_override_present: any(.containerDefinitions[0].secrets[]?;
+              .name == "NAEMBII_AI_AGENT__VOICE_NAME")
+          }' current-taskdef.json
           CURRENT_IMAGE=$(jq -r '.containerDefinitions[0].image' current-taskdef.json)
           if [ "$CURRENT_IMAGE" = "${{ steps.candidate.outputs.image }}" ]; then
             echo "production이 이미 이 digest를 실행 중입니다. 승격할 것이 없습니다." >&2; exit 1

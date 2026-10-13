@@ -172,11 +172,16 @@ curl http://127.0.0.1:8000/readyz
 | `backend.base_url` | `NAEMBII_AI_BACKEND__BASE_URL` | AI가 호출할 Backend의 기본 주소 |
 | `backend.service_credential` | `NAEMBII_AI_BACKEND__SERVICE_CREDENTIAL` | AI → Backend 내부 API 호출 전용 자격증명 |
 | `agent.model` | `NAEMBII_AI_AGENT__MODEL` | 사용할 Gemini Live 모델 |
+| `agent.voice_name` | `NAEMBII_AI_AGENT__VOICE_NAME` | 요리비서 목소리. 공유 기본값은 `Sulafat` |
 | `server.host` / `server.port` | `NAEMBII_AI_SERVER__HOST` / `NAEMBII_AI_SERVER__PORT` | API 서버 바인딩 주소와 포트 |
 | `observability.log_level` | `NAEMBII_AI_OBSERVABILITY__LOG_LEVEL` | 애플리케이션 로그 수준 |
 
 `auth.jwt_secret`과 `backend.service_credential`은 용도가 다릅니다. 전자는 Client가
 보낸 사용자 토큰을 검증하고, 후자는 AI가 Backend를 호출할 때 자신을 인증합니다.
+
+뽀글이는 요리를 돕는 대화를 중심으로 자기소개, 기능 설명, 인사와 가벼운 잡담에도
+답합니다. 기본 답변은 짧게 하고, 자세한 설명을 요청하면 필요한 만큼 설명합니다.
+조리 안전과 화면 조작 결과 확인 규칙은 유지합니다.
 
 ### 환경별 실행 방식
 

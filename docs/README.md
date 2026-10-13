@@ -6,6 +6,7 @@
   - [0001 — Agent workflow skills and worklog](adr/0001-agent-workflow-skills-and-worklog.md)
   - [0002 — Internal iOS test deployment on ECS](adr/0002-internal-test-deployment-on-ecs.md)
   - [0003 — HS256 local token verification](adr/0003-hs256-local-token-verification.md)
+  - [0006 — Cooking companion conversation scope](adr/0006-cooking-companion-conversation-scope.md)
 - [contracts/](contracts/) — WebSocket 프로토콜·backend internal API 계약 문서
   - [Cooking Assistant WebSocket v1 정상 흐름](contracts/cooking-assistant-websocket-v1.md)
   - [Backend Internal API — AI Session Bootstrap](contracts/backend-internal-api.md)
