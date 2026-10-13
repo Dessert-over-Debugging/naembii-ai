@@ -1,0 +1,69 @@
+{
+  "evidence_version": 1,
+  "recorded_at_utc": "2026-10-13T05:03:49+00:00",
+  "code_pr": {
+    "number": 46,
+    "url": "https://github.com/Dessert-over-Debugging/naembii-ai/pull/46"
+  },
+  "source_commit": "cc5267f835965776315fe3c79fa13a511c8932f5",
+  "image_digest": "sha256:952b2a9e662684996328981d15781c997b19ff6e8d0a365b94e121b00b76ef20",
+  "voice": "Sulafat",
+  "ci": {
+    "run_id": 38348162446,
+    "result": "success",
+    "tests_passed": 437,
+    "full_pre_commit": true,
+    "asyncapi_cli": true,
+    "mypy": true
+  },
+  "development": {
+    "run_id": 38348426122,
+    "result": "success",
+    "task_definition": "naembii-ai-dev:14",
+    "voice_environment_override_present": false,
+    "voice_secret_override_present": false,
+    "new_primary_revision_verified": true,
+    "health_verified": true,
+    "readiness_verified": true,
+    "voice_and_timer_smoke": {
+      "passed": true,
+      "checks": {
+        "guest_created": true,
+        "product_session_created": true,
+        "tls_websocket_connected": true,
+        "session_attached": true,
+        "assistant_ready": true,
+        "intro_audio": true,
+        "intro_audio_ended": true,
+        "intro_completed": true,
+        "intro_supported": true,
+        "intro_refused": false,
+        "timer_call": true,
+        "timer_duration_valid": true,
+        "timer_result_sent": true,
+        "timer_audio": true,
+        "timer_audio_ended": true,
+        "timer_completed": true,
+        "assistant_closed": true,
+        "websocket_close_clean": true,
+        "product_session_completed": true
+      },
+      "error_code": null
+    }
+  },
+  "production": {
+    "run_id": 38349081928,
+    "result": "success",
+    "task_definition": "naembii-ai-prod:6",
+    "voice_environment_override_present": false,
+    "voice_secret_override_present": false,
+    "same_digest_as_development": true,
+    "new_primary_revision_verified": true,
+    "health_verified": true,
+    "readiness_verified": true,
+    "release": "v0.2.1",
+    "release_commit": "cc5267f835965776315fe3c79fa13a511c8932f5",
+    "tag_commit": "cc5267f835965776315fe3c79fa13a511c8932f5",
+    "release_published_at_utc": "2026-10-13T05:01:48Z"
+  }
+}

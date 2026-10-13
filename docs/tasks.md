@@ -5,7 +5,6 @@
 
 ## Now
 
-- [ ] T-046 Sulafat 음성 전환·뽀글이 대화 범위 완화와 배포 — owner: wjm, branch: fix/sulafat-conversation, progress: [docs/progress/T-046-sulafat-conversation.md](progress/T-046-sulafat-conversation.md)
 
 ## Next
 
@@ -25,6 +24,8 @@
 - [ ] T-045 계약 생성기·드리프트 게이트 견고화 — PR #39 교차 리뷰에서 수용·유예한 항목: `discriminator`라는 이름의 dict 키를 위치 불문 삭제하는 `_rewrite_definition_references` 수정(현재 tool.call·tool.result 유니온의 태그 정보가 스펙에서 빠짐), messages 딕셔너리의 이벤트 키 중복 시 조용한 덮어쓰기 가드, 오디오 포맷·제목의 모델 파생 전환, 수기 작성된 인증·호스트·close 코드 서술의 원본 교차 검증(테스트 또는 pre-commit 범위 확대), `x-*` 의미론 계약 테스트 추가, CI의 드리프트 검사 3중 중복 제거와 npm 캐시·CLI 버전 리터럴 단일화, `/v1/ai/realtime` 하드코딩 사본 정리(deploy/ecs/task-definition.json·tests 2곳) (2026-08-27)
 
 ## Done
+
+- [x] T-046 Sulafat 음성 전환·뽀글이 대화 범위 완화와 dev/prod 배포 — 자기소개·기능 설명·인사·가벼운 잡담 허용, 조리 안전·명령 성공 확인 유지, 전체 437 tests·CI와 실제 Gemini 15개 시나리오·dev 음성/타이머 왕복 통과, PR #46 main 병합과 동일 digest의 prod `v0.2.1` 승격 완료, progress: [docs/progress/T-046-sulafat-conversation.md](progress/T-046-sulafat-conversation.md) — 2026-10-13
 
 - [x] T-038 중단 응답의 Langfuse 전사 기록 — export 활성 시 중단된 응답도 그때까지 받은 안전한 assistant 전사를 `output`으로 generation 종료에 기록(빈 전사·kill switch 비활성 시 미반출), 중단 사실은 기존 `outcome`·`status_message`가 이미 담으므로 파생 표식은 두지 않음(초안의 `output_transcript_partial`은 사용자·Codex 리뷰에서 `outcome`+`output` 존재로 완전히 파생되고 Provider 완료 후 무효화 경로에서는 "partial"이 거짓임을 확인해 제거), `output` 계산을 `update` 인자로 되돌려 실패 시에도 `finally`가 span을 닫는 불변식 복구(실패 주입 0→1 span), truncation·sanitized 표식이 중단과 독립임을 두 결말로 회귀 고정, Codex 교차검증 low 4건 전부 수용, 전체 430 tests·format·lint·type 통과, [PR #44](https://github.com/Dessert-over-Debugging/naembii-ai/pull/44)에 포함되어 dev 병합 시 유효, issue: [GitHub #31](https://github.com/Dessert-over-Debugging/naembii-ai/issues/31), progress: [docs/progress/T-038-langfuse-partial-transcript.md](progress/T-038-langfuse-partial-transcript.md) — 2026-08-29
 - [x] T-037 `player.seek` 영상 범위 가드 — 발행 전 거절 가드로 상한 검사 추가(초과 시 모델 전용 `SEEK_POSITION_OUT_OF_RANGE`, 공개 payload 변경 없음), 상한은 backend 단계 `videoEndMs` 최댓값(팀 확인에 따라 모든 단계 필수로 강화, 누락 시 bootstrap fail-closed), 계약 문서 2곳 갱신(websocket-v1 상한 규칙·클라이언트 clamp 책임, backend-internal-api 필수 필드), Codex 교차검증 2라운드 수렴·사용자 직접 리뷰 승인, [PR #41](https://github.com/Dessert-over-Debugging/naembii-ai/pull/41) dev 병합으로 완료(이 항목은 그 PR에 포함되어 병합 시점에 유효), [GitHub #32](https://github.com/Dessert-over-Debugging/naembii-ai/issues/32)는 병합 후 종료, progress: [docs/progress/T-037-player-seek-range.md](progress/T-037-player-seek-range.md) — 2026-08-28

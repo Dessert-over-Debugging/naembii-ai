@@ -47,3 +47,30 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Decided: 합성 레시피·typed fake 클라이언트 결과만 사용하고 원본 전사·오디오를 저장하지 않는다.
   이 평가는 완료된 텍스트 턴이므로 배포 후 dev 음성/VAD·실제 Backend 연결 확인이 별도로 필요하다.
 - Next: PR #46의 최종 커밋 CI 통과와 main 병합, dev 왕복 검증 후 prod 승격.
+
+## 2026-10-13T13:58:38+0900 main 병합·dev 배포와 실제 음성 왕복 확인
+
+- Done: PR #46을 main `cc5267f835965776315fe3c79fa13a511c8932f5`에 병합했다.
+  [CI 38348162446](https://github.com/Dessert-over-Debugging/naembii-ai/actions/runs/38348162446)
+  전체 pre-commit·공식 AsyncAPI·mypy·pytest 통과.
+- Done: [dev 배포 38348426122](https://github.com/Dessert-over-Debugging/naembii-ai/actions/runs/38348426122)
+  성공. `naembii-ai-dev:14` 새 PRIMARY·health/readiness 통과, 음성 env/secret override 모두 없음.
+  이미지 digest: `sha256:952b2a9e662684996328981d15781c997b19ff6e8d0a365b94e121b00b76ef20`.
+- Done: `uv run --no-sync python /private/tmp/naembii_dev_conversation_smoke.py --config
+  tests/manual/cooking_assistant_load.yaml --confirm-dev-writes` → passed. 자기소개 음성·전사
+  거절 없음, timer.start 60000ms·성공 readback·음성·정상 close 1000과 테스트 세션 완료 확인.
+- Next: 검증한 동일 digest를 `v0.2.1`로 prod 승격하고 새 revision·음성 설정·health를 확인한다.
+
+## 2026-10-13T14:03:49+0900 prod 승격·릴리스 완료
+
+- Done: `gh workflow run promote-prod.yml --ref main -f version=v0.2.1` →
+  [prod 승격 38349081928](https://github.com/Dessert-over-Debugging/naembii-ai/actions/runs/38349081928)
+  성공. `naembii-ai-prod:6` 새 PRIMARY·안정화·health/readiness 통과.
+- Done: prod 음성 env/secret override 모두 없음. dev에서 확인한 동일 digest와
+  `cc5267f835965776315fe3c79fa13a511c8932f5`를 실행하며
+  [v0.2.1](https://github.com/Dessert-over-Debugging/naembii-ai/releases/tag/v0.2.1)
+  Release·git tag의 대상 커밋도 일치한다.
+- Done: 영구 배포 증거는 `tests/manual/evaluation-results/sulafat-deployment-2026-10-13.json`.
+  실제 dev 합성 게스트 왕복의 안전한 bool 결과만 기록하고 prod 제품 데이터는 변경하지 않았다.
+- Done: 요청한 음성·대화 범위 변경과 dev/prod 배포를 완료해 T-046을 Done으로 이동한다.
+  마무리 변경은 문서·평가 메타데이터뿐이며 이미지 재빌드를 유발하지 않는다.
