@@ -5,13 +5,13 @@
 
 ## Now
 
-- [ ] T-048 호출어 대기 전환 도구 `assistant.standby`와 서버 무음 — 모델이 대화를 마치려는 뜻을 판단해 호출하고, 서버는 발행 순간부터 결과와 무관하게 그 응답과 다음 발화 전까지 음성·자막을 보내지 않음, WebSocket 계약 1.2.0·ADR-0008, 477 tests·실제 Gemini 10개 시나리오 통과·독립 리뷰 반영, dev 브랜치 반영·main 미병합, iOS·Android 구현 대기, progress: [docs/progress/T-048-assistant-standby.md](progress/T-048-assistant-standby.md)
+- [ ] T-048 호출어 대기 전환 도구 `assistant.standby`와 서버 무음 — 모델이 대화를 마치려는 뜻을 판단해 호출하고, 서버는 발행 순간부터 결과와 무관하게 그 응답과 다음 발화 전까지 음성·자막을 보내지 않음, WebSocket 계약 1.2.0·ADR-0008, 477 tests·실제 Gemini 10개 시나리오 통과·독립 리뷰 반영, main 병합(PR #48)·운영 반영은 첫 자동 배포 실패로 재배포 대기(T-041), iOS·Android 구현은 사용자 결정으로 나중에, progress: [docs/progress/T-048-assistant-standby.md](progress/T-048-assistant-standby.md)
 
-- [ ] T-041 AI dev 환경 삭제와 main 머지 시 prod 자동 배포 — 사용자 결정(2026-10-26)으로 dev 서버 자동 배포안 대신 AI dev를 없애고 main 머지를 곧바로 prod 배포로 전환, dev 서비스는 사용자가 desired 0으로 중지(리소스 유지), 워크플로·ADR-0009(ADR-0004 대체)·문서 반영, prod CI 사용자 task role PassRole 추가 대기(main 병합 전 필수), issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)(범위 갱신 필요), progress: [docs/progress/T-041-retire-dev-deploy-main.md](progress/T-041-retire-dev-deploy-main.md)
+- [ ] T-041 AI dev 환경 삭제와 main 머지 시 prod 자동 배포 — 사용자 결정(2026-10-26)으로 dev 서버 자동 배포안 대신 AI dev를 없애고 main 머지를 곧바로 prod 배포로 전환, dev 서비스는 사용자가 desired 0으로 중지(리소스 유지), 워크플로·ADR-0009(ADR-0004 대체)·문서 반영, prod CI 사용자 task role PassRole 추가 완료, 첫 자동 배포(`naembii-ai-prod:9`)가 태스크 정의 태그 누락으로 실패해 워크플로 수정과 CI 사용자 등록 시 태그 권한 추가 대기, issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)(범위 갱신 필요), progress: [docs/progress/T-041-retire-dev-deploy-main.md](progress/T-041-retire-dev-deploy-main.md)
 
 ## Next
 
-- [ ] T-047 AI 운영 자동 확장 1~5개와 음성 연결 종료 보호 — 운영 반영·455 tests·실제 2→1 자동 축소 검증 완료(dev:16/prod:8), 소스는 dev 브랜치 커밋·main 미병합이며 독립 MCP 검토 미실행(도구 미연결), progress: [docs/progress/T-047-ai-autoscaling.md](progress/T-047-ai-autoscaling.md)
+- [ ] T-047 AI 운영 자동 확장 1~5개와 음성 연결 종료 보호 — 운영 반영·455 tests·실제 2→1 자동 축소 검증 완료(dev:16/prod:8), 소스는 main 병합(PR #48), 독립 MCP 검토 미실행(도구 미연결), progress: [docs/progress/T-047-ai-autoscaling.md](progress/T-047-ai-autoscaling.md)
 
 - [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 30명 단기 부하는 통과했으나 60초 간격 동일 음성 장기 부하에서 30명 전원과 1명 대조군 모두 Gemini Provider `1008` → Client `1011` 종료를 재현해 ECS 동시성은 필수 원인에서 제외, periodic-audio 실행기 보강 완료, Vertex AI 경로 A/B 또는 tool.call 없는 음성 대조와 Backend 신규 사용자 session start MySQL lock 경합 해소 대기, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
 

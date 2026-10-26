@@ -60,11 +60,17 @@ Development and production use separate task roles. Each role permits only
 cluster, with `aws:ResourceTag/naembii:service` matching its AI service name.
 The exact policies are `task-protection-dev.json` and `task-protection-prod.json`.
 The production CI user must be allowed to pass both production roles, because a
-new task definition revision carries the task role.
+new task definition revision carries the task role. It must also be allowed to
+tag the production task definitions it registers (`ecs:TagResource` limited to
+`ecs:CreateAction=RegisterTaskDefinition`), because the deploy workflow copies
+the source revision's tags.
 Execution-role secret permissions are not copied into task roles.
 
 Set the service tag on each task definition and set service `propagateTags` to
-`TASK_DEFINITION`. Missing tags cause protection to fail and prevent readiness.
+`TASK_DEFINITION`. Missing tags cause protection to fail and prevent readiness:
+the startup protection check fails and the container exits with code 3, as
+`naembii-ai-prod:9` did on 2026-10-26. The deploy workflow stops before
+registering a revision when its source lacks the `naembii:service` tag.
 A `main` merge builds one production image and rolls the same digest out to
 production (ADR 0009). Active protected tasks may delay rolling updates; do not
 force protection off merely to finish a deployment.
