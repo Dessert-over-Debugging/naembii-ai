@@ -7,12 +7,14 @@
   - [0002 — Internal iOS test deployment on ECS](adr/0002-internal-test-deployment-on-ecs.md)
   - [0003 — HS256 local token verification](adr/0003-hs256-local-token-verification.md)
   - [0006 — Cooking companion conversation scope](adr/0006-cooking-companion-conversation-scope.md)
+  - [0007 — Protect live connections during scale-in](adr/0007-protect-live-connections-during-scale-in.md)
 - [contracts/](contracts/) — WebSocket 프로토콜·backend internal API 계약 문서
   - [Cooking Assistant WebSocket v1 정상 흐름](contracts/cooking-assistant-websocket-v1.md)
   - [Backend Internal API — AI Session Bootstrap](contracts/backend-internal-api.md)
 - [specs/](specs/) — 코드에서 생성해 GitHub로 공개하는 기계 판독 API 명세
   - [Cooking Assistant WebSocket AsyncAPI](specs/cooking-assistant-websocket-v1.asyncapi.yaml)
 - [runbooks/](runbooks/) — 운영 절차
+  - [AI autoscaling](runbooks/ai-autoscaling.md) — 1~5개 확장·축소, 활성 음성 연결 보호와 rollback
   - [API contract maintenance](runbooks/api-contract-maintenance.md) — AsyncAPI 생성·검증과 HTTP 문서 접근 정책
   - [Local run](runbooks/local-run.md) — 로컬 실행과 설정 계층(config.yaml + config.local.yaml)
   - [Internal test deploy](runbooks/internal-test-deploy.md) — 내부 테스트용 ECS Fargate 배포 절차

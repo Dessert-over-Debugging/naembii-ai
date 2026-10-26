@@ -227,6 +227,25 @@ class ObservabilitySettings(_ConfigurationModel):
     langfuse: LangfuseSettings = Field(default_factory=LangfuseSettings)
 
 
+class AutoscalingSettings(_ConfigurationModel):
+    """실행 플랫폼의 종료 보호와 연결 수 보고 설정입니다."""
+
+    enabled: bool = False
+    cluster_name: NonEmptyString | None = None
+    service_name: NonEmptyString | None = None
+    metric_namespace: NonEmptyString = "Naembii/AI"
+    interval_seconds: Annotated[float, Field(gt=0, le=60)] = 30.0
+    protection_minutes: Annotated[int, Field(ge=2, le=2880)] = 120
+    request_timeout_seconds: PositiveFloat = 5.0
+
+    @model_validator(mode="after")
+    def require_service_identity(self) -> Self:
+        """환경 구분 없는 지표가 섞이지 않도록 활성화 시 이름을 강제합니다."""
+        if self.enabled and (not self.cluster_name or not self.service_name):
+            raise ValueError("autoscaling requires cluster_name and service_name")
+        return self
+
+
 class Settings(BaseSettings):
     """프로세스 전체 설정을 읽는 유일한 진입점입니다.
 
@@ -245,6 +264,7 @@ class Settings(BaseSettings):
         extra="forbid",
         frozen=True,
         validate_default=True,
+        populate_by_name=True,
     )
 
     environment: AppEnvironment
@@ -254,6 +274,16 @@ class Settings(BaseSettings):
     agent: AgentSettings
     server: ServerSettings = Field(default_factory=ServerSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
+    autoscaling: AutoscalingSettings = Field(default_factory=AutoscalingSettings)
+    # ECS가 직접 주입하는 주소도 설정 진입점에서만 읽습니다.
+    ecs_agent_uri: HttpUrl | None = Field(default=None, validation_alias="ECS_AGENT_URI")
+
+    @model_validator(mode="after")
+    def require_ecs_agent(self) -> Self:
+        """보호 기능을 켰는데 에이전트가 없으면 서비스를 시작하지 않습니다."""
+        if self.autoscaling.enabled and self.ecs_agent_uri is None:
+            raise ValueError("autoscaling requires ECS_AGENT_URI")
+        return self
 
     @classmethod
     def settings_customise_sources(

@@ -1,0 +1,29 @@
+{
+  "ServiceNamespace": "ecs",
+  "ResourceId": "service/naembii-prod/naembii-ai-prod",
+  "ScalableDimension": "ecs:service:DesiredCount",
+  "PolicyName": "naembii-ai-prod-connections20",
+  "PolicyType": "TargetTrackingScaling",
+  "TargetTrackingScalingPolicyConfiguration": {
+    "TargetValue": 20,
+    "CustomizedMetricSpecification": {
+      "MetricName": "ActiveConnections",
+      "Namespace": "Naembii/AI",
+      "Dimensions": [
+        {
+          "Name": "ClusterName",
+          "Value": "naembii-prod"
+        },
+        {
+          "Name": "ServiceName",
+          "Value": "naembii-ai-prod"
+        }
+      ],
+      "Statistic": "Average",
+      "Unit": "Count"
+    },
+    "ScaleOutCooldown": 60,
+    "ScaleInCooldown": 300,
+    "DisableScaleIn": false
+  }
+}

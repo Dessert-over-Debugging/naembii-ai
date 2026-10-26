@@ -1,0 +1,16 @@
+{
+  "ServiceNamespace": "ecs",
+  "ResourceId": "service/naembii-prod/naembii-ai-prod",
+  "ScalableDimension": "ecs:service:DesiredCount",
+  "PolicyName": "naembii-ai-prod-memory70",
+  "PolicyType": "TargetTrackingScaling",
+  "TargetTrackingScalingPolicyConfiguration": {
+    "TargetValue": 70,
+    "PredefinedMetricSpecification": {
+      "PredefinedMetricType": "ECSServiceAverageMemoryUtilization"
+    },
+    "ScaleOutCooldown": 60,
+    "ScaleInCooldown": 300,
+    "DisableScaleIn": false
+  }
+}

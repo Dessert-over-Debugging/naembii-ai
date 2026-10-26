@@ -9,7 +9,7 @@ DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용�
 
 - 적용 리전: `ap-northeast-2` (서울)
 - 현재 AWS 계정: `348425780075`
-- 마지막 실제 상태 확인: `2026-08-09`
+- 마지막 실제 상태 확인: `2026-10-17` — 최신 AI 자동 확장 상태는 §12 참조
 - 비밀값은 이 문서, Git, 이미지, 태스크 정의의 일반 환경변수에 기록하지 않는다.
 - AWS 리소스 생성·변경·삭제와 실제 배포는 사용자 명시 승인 후에만 수행한다.
 
@@ -461,3 +461,42 @@ YYYY-MM-DD / environment / commit / image digest / task revision
 도메인, 환경 경계, 이름 규칙 또는 승격 정책이 바뀌면 이 문서와 관련 ADR·runbook을
 같은 변경에서 함께 갱신한다. 문서의 AWS 상태는 마지막 확인 시점의 snapshot이므로,
 실제 변경 직전에는 AWS를 읽기 전용으로 다시 조회한다.
+
+## 12. 2026-10-17 AI 자동 확장과 음성 연결 보호
+
+사용자가 운영 최소 1개·최대 5개 자동 확장과 음성 연결 보호용 IAM 역할·권한,
+이를 위한 코드·이미지 배포를 명시적으로 승인했다. 관련 작업은 T-047이며
+상세 절차는 [AI autoscaling runbook](../docs/runbooks/ai-autoscaling.md)을 따른다.
+
+| 항목 | development | production |
+| --- | --- | --- |
+| 클러스터 / 서비스 | `naembii-dev` / `naembii-ai-dev` | `naembii-prod` / `naembii-ai-prod` |
+| 최종 태스크 정의 | `naembii-ai-dev:16` | `naembii-ai-prod:8` |
+| 태스크 역할 | `naembii-ai-dev-task-role` | `naembii-ai-prod-task-role` |
+| 설정 | 보호·연결 수 보고 활성, desired 1 | 보호·연결 수 보고 활성, min 1 / max 5 |
+| 자동 확장 정책 | 등록하지 않음 | 연결 수 평균 20개, CPU 평균 60%, 메모리 평균 70% |
+| 태그 전파 | `TASK_DEFINITION` | `TASK_DEFINITION` |
+
+- 최종 ECR 태그: `naembii-ai:autoscaling-20261017-v2`.
+- 동일 이미지 digest를 dev에서 검증한 후 prod로 승격:
+  `sha256:1455df559e5accecfee3e35f62a943f371b30d138d25a02f1f19a9426329242f`.
+- 태스크 사양은 기존 1 vCPU / 2GB를 유지했다. 기존 연결 상한·모델·음성·Backend·시크릿은 변경하지 않았다.
+- 태스크 역할은 `ecs:GetTaskProtection`·`ecs:UpdateTaskProtection`만 각 환경의 task ARN에 허용하고,
+  `aws:ResourceTag/naembii:service`가 해당 AI 서비스 이름과 일치해야 한다. 실행 역할의 시크릿 권한은 추가하지 않았다.
+- 최초 음성 연결을 수락하기 전에 보호를 확인하고, 30초마다 120분 보호를 갱신한다.
+  연결이 없어지면 보호를 해제한다. stdout EMF의 `Naembii/AI / ActiveConnections`는
+  `ClusterName`·`ServiceName` 차원만 사용하며 유휴 0명도 보고한다.
+- 운영 정책은 확장 cooldown 60초·축소 cooldown 300초, `DisableScaleIn=false`다.
+  모든 관리 경보를 활성화했다. CloudWatch 평가 시간과 보호·드레인 때문에 축소는 즉시 일어나지 않는다.
+- 유휴 상태에서 2개 태스크·2개 대상 healthy를 확인한 뒤 축소 유예를 해제했다.
+  수동 축소 없이 `naembii-ai-prod-memory70` 정책이 23:08:50 KST에 desired 1로 조정했고,
+  23:09:26에 scaling activity `Successful`, running 1·pending 0을 확인했다.
+- 전체 455 tests, mypy 42 source files, Ruff·pre-commit, ARM64 컨테이너 보호/해제 smoke를 통과했다.
+  실제 대규모 음성 부하의 확장 검증은 수행하지 않았다.
+- 이번 이미지는 `ec4862e` 기준의 검증된 로컬 작업 트리에서 빌드했다. 같은 소스를 2026-10-26 `dev` 브랜치에
+  커밋했고 main 병합 전이다. 다음 CI/CD 배포는 이 소스가 들어간 main에서 해야 보호·연결 수 보고가 사라지지 않는다.
+- 이전 호환 이미지로만 되돌릴 때는 초기 보호 기능 없는 prod `:6` / dev `:14`와 구분한다.
+  보호 기능 없는 이미지로 rollback할 경우 자동 축소부터 중지해야 한다.
+
+최종 실행 상태·정책·경보·자동 축소 증거는
+[운영 검증 snapshot](../docs/progress/artifacts/ai-autoscaling-2026-10-17.json)에 저장한다.

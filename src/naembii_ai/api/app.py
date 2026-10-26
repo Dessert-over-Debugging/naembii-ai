@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
@@ -74,6 +74,8 @@ def create_app(
     adapters: CookingAssistantAdapters,
     *,
     shutdown_hooks: Sequence[ShutdownHook] = (),
+    connection_protection: Callable[[bool], Awaitable[None]] | None = None,
+    connection_metrics: Callable[[int], None] | None = None,
 ) -> FastAPI:
     """검증된 설정과 어댑터로 배포 가능한 FastAPI 앱을 구성합니다."""
 
@@ -82,7 +84,35 @@ def create_app(
         registry = ConnectionRegistry(
             max_connections=settings.realtime.max_connections,
             max_connections_per_principal=(settings.realtime.max_connections_per_principal),
+            connection_protection=connection_protection,
         )
+        maintenance_task: asyncio.Task[None] | None = None
+
+        async def report_capacity() -> None:
+            # 보호 해제·첫 연결 수락을 직렬화해 사용 중 태스크가 축소되지 않게 합니다.
+            await registry.refresh_protection()
+            if connection_metrics is not None:
+                connection_metrics(registry.active_count)
+
+        async def maintain_capacity() -> None:
+            while True:
+                await asyncio.sleep(settings.autoscaling.interval_seconds)
+                try:
+                    await report_capacity()
+                except Exception:
+                    # 실패를 0명으로 보고하지 않습니다. 기존 대화와 보호 TTL은 유지합니다.
+                    log_event(
+                        logger,
+                        logging.ERROR,
+                        "ecs_capacity_report_failed",
+                        error_code="ECS_CAPACITY_REPORT_FAILED",
+                        diagnostic_message="Task protection or connection reporting failed.",
+                    )
+
+        if connection_protection is not None or connection_metrics is not None:
+            # IAM·에이전트 설정 오류를 트래픽 수락 전에 확인합니다.
+            await report_capacity()
+            maintenance_task = asyncio.create_task(maintain_capacity())
         handler = ConnectionLifecycleHandler(
             settings=settings.realtime,
             token_verifier=adapters.token_verifier,
@@ -104,6 +134,10 @@ def create_app(
             yield
         finally:
             setattr(app.state, _READINESS_STATE_KEY, False)
+            if maintenance_task is not None:
+                maintenance_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await maintenance_task
             try:
                 async with asyncio.timeout(settings.realtime.shutdown_grace_seconds):
                     await registry.close_all()

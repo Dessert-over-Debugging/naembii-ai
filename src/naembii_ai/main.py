@@ -6,11 +6,13 @@ Gemini 인증(GOOGLE_API_KEY 또는 Vertex 환경변수)은 배포 환경이
 주입하며 google-genai 클라이언트가 직접 읽습니다.
 """
 
+import httpx
 import uvicorn
 from fastapi import FastAPI
 
 from naembii_ai.api.app import CookingAssistantAdapters, ShutdownHook, create_app
 from naembii_ai.config import Settings, load_settings
+from naembii_ai.core.ecs_scaling import ConnectionMetrics, EcsTaskProtection
 from naembii_ai.core.langfuse import LangfuseTelemetry, pseudonymize
 from naembii_ai.core.logging import configure_logging
 from naembii_ai.modules.cooking_assistant.adapters import (
@@ -106,6 +108,26 @@ def _create_app_with(settings: Settings) -> FastAPI:
     shutdown_hooks: list[ShutdownHook] = [session_bootstrap.aclose]
     if telemetry is not None:
         shutdown_hooks.append(telemetry.aclose)
+    protection: EcsTaskProtection | None = None
+    metrics: ConnectionMetrics | None = None
+    if settings.autoscaling.enabled:
+        scaling = settings.autoscaling
+        assert settings.ecs_agent_uri is not None
+        assert scaling.cluster_name is not None and scaling.service_name is not None
+        protection = EcsTaskProtection(
+            httpx.AsyncClient(
+                base_url=str(settings.ecs_agent_uri).rstrip("/") + "/",
+                timeout=scaling.request_timeout_seconds,
+                trust_env=False,
+            ),
+            expires_in_minutes=scaling.protection_minutes,
+        )
+        metrics = ConnectionMetrics(
+            namespace=scaling.metric_namespace,
+            cluster_name=scaling.cluster_name,
+            service_name=scaling.service_name,
+        )
+        shutdown_hooks.append(protection.aclose)
     return create_app(
         settings,
         CookingAssistantAdapters(
@@ -115,6 +137,8 @@ def _create_app_with(settings: Settings) -> FastAPI:
             telemetry_factory=_build_telemetry_factory(settings, telemetry, identity_pseudonymizer),
         ),
         shutdown_hooks=tuple(shutdown_hooks),
+        connection_protection=protection,
+        connection_metrics=metrics,
     )
 
 

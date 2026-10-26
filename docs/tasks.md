@@ -8,6 +8,8 @@
 
 ## Next
 
+- [ ] T-047 AI 운영 자동 확장 1~5개와 음성 연결 종료 보호 — 운영 반영·455 tests·실제 2→1 자동 축소 검증 완료(dev:16/prod:8), 소스는 dev 브랜치 커밋·main 미병합이며 독립 MCP 검토 미실행(도구 미연결), progress: [docs/progress/T-047-ai-autoscaling.md](progress/T-047-ai-autoscaling.md)
+
 - [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 30명 단기 부하는 통과했으나 60초 간격 동일 음성 장기 부하에서 30명 전원과 1명 대조군 모두 Gemini Provider `1008` → Client `1011` 종료를 재현해 ECS 동시성은 필수 원인에서 제외, periodic-audio 실행기 보강 완료, Vertex AI 경로 A/B 또는 tool.call 없는 음성 대조와 Backend 신규 사용자 session start MySQL lock 경합 해소 대기, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
 
 ## Later

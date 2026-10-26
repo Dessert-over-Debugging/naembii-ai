@@ -1,0 +1,18 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ecs:GetTaskProtection",
+        "ecs:UpdateTaskProtection"
+      ],
+      "Resource": "arn:aws:ecs:ap-northeast-2:348425780075:task/naembii-prod/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/naembii:service": "naembii-ai-prod"
+        }
+      }
+    }
+  ]
+}

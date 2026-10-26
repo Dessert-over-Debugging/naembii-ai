@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from uuid import UUID, uuid4
@@ -44,9 +44,11 @@ class ConnectionRegistry:
         *,
         max_connections: int,
         max_connections_per_principal: int,
+        connection_protection: Callable[[bool], Awaitable[None]] | None = None,
     ) -> None:
         self._max_connections = max_connections
         self._max_connections_per_principal = max_connections_per_principal
+        self._connection_protection = connection_protection
         self._records: dict[UUID, _ConnectionRecord] = {}  # 현재 등록된 모든 연결
         self._principal_counts: Counter[str] = Counter()  # 사용자별 연결 수
         # 명세는 사용자별로 1개씩 연결이지만,
@@ -76,6 +78,11 @@ class ConnectionRegistry:
             if self._principal_counts[user_id] >= self._max_connections_per_principal:
                 return None
 
+            # 마지막 반환·주기 갱신과 같은 잠금 안에서 보호를 확인한 뒤 수락합니다.
+            # 실패 시 슬롯을 만들지 않아 보호되지 않은 음성 대화가 시작되지 않습니다.
+            if not self._records and self._connection_protection is not None:
+                await self._connection_protection(True)
+
             slot_id = uuid4()
             owner_task = asyncio.current_task()
             self._records[slot_id] = _ConnectionRecord(
@@ -97,6 +104,12 @@ class ConnectionRegistry:
                 del self._principal_counts[record.user_id]
             if not self._records:
                 self._empty.notify_all()
+
+    async def refresh_protection(self) -> None:
+        """활성 연결이 있으면 보호를 갱신하고 비어 있으면 축소를 허용합니다."""
+        async with self._lock:
+            if self._connection_protection is not None:
+                await self._connection_protection(bool(self._records))
 
     async def close_all(self) -> None:
         """활성 연결 작업을 취소해 각 수명주기의 정리 경로를 실행합니다."""
