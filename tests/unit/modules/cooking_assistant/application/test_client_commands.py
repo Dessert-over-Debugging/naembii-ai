@@ -453,7 +453,7 @@ async def test_barge_in_cancels_pending_command_and_reports_its_tag() -> None:
 
     task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
     tool_call = await wait_for_tool_call(connection)
-    cancelled_tags = bridge.begin_utterance(response_in_progress=True)
+    cancelled_tags = bridge.begin_utterance(open_interaction_id=uuid4())
     outcome = await asyncio.wait_for(task, timeout=1.0)
 
     assert outcome["error_code"] == "INTERRUPTED_BY_USER"
@@ -472,7 +472,7 @@ async def test_call_observed_before_barge_in_is_not_published_afterwards() -> No
     bridge.observe_pending_calls(["call-1"])
 
     # 그 사이 사용자가 말을 시작합니다.
-    bridge.begin_utterance(response_in_progress=False)
+    bridge.begin_utterance(open_interaction_id=None)
     bridge.notify_interaction_open(uuid4())
 
     outcome = await asyncio.wait_for(
@@ -491,7 +491,7 @@ async def test_calls_during_unresolved_barge_in_window_fail_closed() -> None:
     bridge = create_bridge(runtime)
     bridge.notify_interaction_open(uuid4())
     # 응답이 진행 중일 때의 발화 시작은 Provider 확인 전까지 창을 열어 둡니다.
-    bridge.begin_utterance(response_in_progress=True)
+    bridge.begin_utterance(open_interaction_id=uuid4())
     bridge.notify_interaction_open(uuid4())
 
     bridge.observe_pending_calls(["call-1"])
@@ -813,7 +813,7 @@ async def test_barge_in_cancelled_command_is_recorded_with_its_reason() -> None:
 
     task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.play", arguments={}))
     await wait_for_tool_call(connection)
-    bridge.begin_utterance(response_in_progress=True)
+    bridge.begin_utterance(open_interaction_id=uuid4())
     await asyncio.wait_for(task, timeout=1.0)
 
     assert telemetry.error_codes() == ["INTERRUPTED_BY_USER"]
@@ -955,3 +955,269 @@ async def test_transport_failure_keeps_the_issuing_response() -> None:
     assert len(telemetry.calls) == 1
     assert telemetry.error_codes() == ["COMMAND_TRANSPORT_FAILED"]
     assert telemetry.interaction_ids == [interaction_id]
+
+
+## 대기 전환(assistant.standby)
+
+
+async def issue_standby(
+    bridge: ClientCommandBridge,
+    connection: StubConnection,
+    *,
+    call_id: str = "standby-1",
+) -> tuple["asyncio.Task[Mapping[str, Any]]", ToolCallEvent]:
+    """대기 전환 명령을 발행하고 그 tool.call이 소켓에 나갈 때까지 기다립니다."""
+    bridge.observe_pending_calls([call_id])
+    task = asyncio.create_task(
+        bridge.execute(call_id=call_id, name="assistant.standby", arguments={})
+    )
+    return task, await wait_for_tool_call(connection)
+
+
+def create_failed_result_payload(command_id: UUID, *, error_code: str) -> ToolResultPayload:
+    return ToolResultPayload.model_validate(
+        {
+            "command_id": str(command_id),
+            "result": {"status": "FAILED", "error_code": error_code},
+            "client_context": create_client_context().model_dump(),
+        }
+    )
+
+
+async def test_standby_silences_its_response_before_the_result_arrives() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    response_id = uuid4()
+    bridge.notify_interaction_open(response_id)
+
+    task, tool_call = await issue_standby(bridge, connection)
+
+    # 회신을 기다리는 동안 이미 그 응답과 응답 밖 자막이 모두 무음입니다.
+    assert tool_call.payload.name == "assistant.standby"
+    assert bridge.is_output_silenced(response_id)
+    assert bridge.is_output_silenced(None)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+    assert outcome["status"] == "SUCCEEDED"
+    await runtime.close(flush=False)
+
+
+async def test_other_commands_do_not_silence_output() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    response_id = uuid4()
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(response_id)
+
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.pause", arguments={}))
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    await asyncio.wait_for(task, timeout=1.0)
+
+    assert not bridge.is_output_silenced(response_id)
+    # 열린 응답이 없는 자막도 대기 전환이 없으면 그대로 나가야 합니다.
+    assert not bridge.is_output_silenced(None)
+    await runtime.close(flush=False)
+
+
+async def test_standby_silence_holds_after_an_old_app_failure_result() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    response_id = uuid4()
+    bridge.notify_interaction_open(response_id)
+
+    task, tool_call = await issue_standby(bridge, connection)
+    # 구버전 앱은 모르는 명령을 실패로 회신합니다.
+    bridge.resolve(
+        create_failed_result_payload(tool_call.payload.command_id, error_code="UNSUPPORTED_COMMAND")
+    )
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    assert outcome["error_code"] == "UNSUPPORTED_COMMAND"
+    # 실패 안내 음성도 나가지 않도록 무음이 그대로 남습니다.
+    assert bridge.is_output_silenced(response_id)
+    await runtime.close(flush=False)
+
+
+async def test_standby_silence_holds_after_a_client_timeout() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime, timeout_seconds=0.05)
+    response_id = uuid4()
+    bridge.observe_pending_calls(["standby-1"])
+    bridge.notify_interaction_open(response_id)
+
+    outcome = await asyncio.wait_for(
+        bridge.execute(call_id="standby-1", name="assistant.standby", arguments={}),
+        timeout=1.0,
+    )
+
+    assert outcome["error_code"] == "CLIENT_TIMEOUT"
+    assert bridge.is_output_silenced(response_id)
+    await runtime.close(flush=False)
+
+
+async def test_standby_rejected_before_publication_does_not_silence() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    response_id = uuid4()
+    bridge.observe_pending_calls(["standby-1"])
+    bridge.notify_interaction_open(response_id)
+
+    # 인자를 붙인 호출은 계약 위반이라 발행 전에 거절되고, 무음도 걸리지 않습니다.
+    outcome = await asyncio.wait_for(
+        bridge.execute(call_id="standby-1", name="assistant.standby", arguments={"why": 1}),
+        timeout=1.0,
+    )
+
+    assert outcome["error_code"] == "INVALID_ARGUMENTS"
+    assert connection.sent_events == []
+    assert not bridge.is_output_silenced(response_id)
+    await runtime.close(flush=False)
+
+
+async def test_next_utterance_lifts_silence_except_for_the_standby_response() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    standby_response = uuid4()
+    bridge.notify_interaction_open(standby_response)
+    task, tool_call = await issue_standby(bridge, connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    await asyncio.wait_for(task, timeout=1.0)
+
+    bridge.begin_utterance(open_interaction_id=standby_response)
+
+    # 사용자가 다시 말하면 새 응답은 들리고, 대기 전환을 낸 응답의 남은 출력은
+    # 그 응답이 끝날 때까지 계속 막습니다.
+    assert not bridge.is_output_silenced(uuid4())
+    assert not bridge.is_output_silenced(None)
+    assert bridge.is_output_silenced(standby_response)
+    bridge.notify_response_interrupted()
+    assert not bridge.is_output_silenced(standby_response)
+    await runtime.close(flush=False)
+
+
+async def test_split_turn_after_standby_stays_silent_until_the_next_utterance() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.notify_interaction_open(uuid4())
+    task, tool_call = await issue_standby(bridge, connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    await asyncio.wait_for(task, timeout=1.0)
+    bridge.notify_response_completed()
+
+    # Provider가 사용자 발화 없이 뒤 턴을 이어 보내도 그 출력은 막습니다.
+    split_turn = uuid4()
+    bridge.notify_interaction_open(split_turn)
+    assert bridge.is_output_silenced(split_turn)
+    bridge.notify_response_completed()
+
+    bridge.begin_utterance(open_interaction_id=None)
+    assert not bridge.is_output_silenced(uuid4())
+    await runtime.close(flush=False)
+
+
+async def test_wake_word_during_a_hidden_split_turn_keeps_that_turn_silent() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.notify_interaction_open(uuid4())
+    task, tool_call = await issue_standby(bridge, connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    await asyncio.wait_for(task, timeout=1.0)
+    bridge.notify_response_completed()
+    # Provider가 따로 보낸 말 턴이 아직 흐르는 중에 사용자가 호출어로 다시 말합니다.
+    split_turn = uuid4()
+    bridge.notify_interaction_open(split_turn)
+
+    bridge.begin_utterance(open_interaction_id=split_turn)
+
+    # 숨긴 작별 인사의 남은 출력은 그 턴이 끝날 때까지 막고, 새 응답은 들립니다.
+    assert bridge.is_output_silenced(split_turn)
+    assert not bridge.is_output_silenced(uuid4())
+    bridge.notify_response_interrupted()
+    assert not bridge.is_output_silenced(split_turn)
+    await runtime.close(flush=False)
+
+
+async def test_standby_observed_while_the_user_speaks_is_not_published() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    # 호출이 첫 출력인 옛 턴은 사용자가 말을 시작할 때 열린 응답이 없어서,
+    # 끼어들기 구간 없이 새 세대로 관측됩니다.
+    bridge.begin_utterance(open_interaction_id=None)
+    bridge.observe_pending_calls(["standby-old"])
+    bridge.notify_interaction_open(uuid4())
+
+    stale = await asyncio.wait_for(
+        bridge.execute(call_id="standby-old", name="assistant.standby", arguments={}),
+        timeout=1.0,
+    )
+
+    assert stale["error_code"] == "INTERRUPTED_BY_USER"
+    assert connection.sent_events == []
+    assert not bridge.is_output_silenced(None)
+
+    # 발화가 끝난 뒤 관측된 대기 전환은 이 발화에 대한 응답이라 그대로 나갑니다.
+    bridge.end_utterance()
+    task, tool_call = await issue_standby(bridge, connection, call_id="standby-new")
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    fresh = await asyncio.wait_for(task, timeout=1.0)
+    assert fresh["status"] == "SUCCEEDED"
+    await runtime.close(flush=False)
+
+
+async def test_other_commands_observed_while_the_user_speaks_keep_the_existing_rule() -> None:
+    connection = StubConnection()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.begin_utterance(open_interaction_id=None)
+    bridge.observe_pending_calls(["call-1"])
+    bridge.notify_interaction_open(uuid4())
+
+    # 발화 중 관측 거절은 대기 전환에만 적용합니다. 다른 명령의 판단은 바꾸지 않습니다.
+    task = asyncio.create_task(bridge.execute(call_id="call-1", name="player.pause", arguments={}))
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    outcome = await asyncio.wait_for(task, timeout=1.0)
+
+    assert outcome["status"] == "SUCCEEDED"
+    await runtime.close(flush=False)
+
+
+async def test_standby_discards_queued_audio_but_keeps_queued_events() -> None:
+    connection = StubConnection()
+    connection.block_sends = asyncio.Event()
+    runtime = create_runtime(connection)
+    bridge = create_bridge(runtime)
+    bridge.observe_pending_calls(["standby-1"])
+    bridge.notify_interaction_open(uuid4())
+    # 첫 오디오로 writer를 붙잡고, 이벤트 하나와 두 번째 오디오를 큐에 남겨 둡니다.
+    await runtime.send_audio(AssistantAudioChunk(data=b"\x00\x01"))
+    await asyncio.wait_for(connection.send_attempted.wait(), timeout=1.0)
+    await runtime.send_event(marker_event())
+    await runtime.send_audio(AssistantAudioChunk(data=b"\x02\x03"))
+
+    task = asyncio.create_task(
+        bridge.execute(call_id="standby-1", name="assistant.standby", arguments={})
+    )
+    # 게이트가 이미 열려 있어 첫 양보 전에 무장과 큐 삽입이 끝납니다.
+    await asyncio.sleep(0)
+    assert bridge.is_output_silenced(None)
+    connection.block_sends.set()
+    tool_call = await wait_for_tool_call(connection)
+    bridge.resolve(create_result_payload(tool_call.payload.command_id))
+    await asyncio.wait_for(task, timeout=1.0)
+    await runtime.close(flush=True)
+
+    # writer가 이미 꺼낸 첫 오디오만 나가고, 큐에 남아 있던 오디오는 버립니다.
+    assert [chunk.data for chunk in connection.sent_audio] == [b"\x00\x01"]
+    # 이벤트는 버리지 않고 원래 순서대로 나갑니다.
+    assert [event.type for event in connection.sent_events] == ["assistant.ready", "tool.call"]

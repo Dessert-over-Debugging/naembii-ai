@@ -236,6 +236,17 @@ const TOOL_HANDLERS = {
   },
   "timer.cancel": () => { player.timer = null; },
   "cooking.step.go_to": (args) => { player.currentStepIndex = args.step_index; },
+  // 대기 전환 레퍼런스: 말하는 중에 받은 것은 옛 명령이라 회신만 합니다. 아니면 곧바로
+  // 재생을 끊고, 다음 발화가 끝날 때까지 이 응답과 뒤따르는 응답의 오디오를 재생하지 않습니다.
+  "assistant.standby": () => {
+    if (talkBtn.classList.contains("speaking")) return;
+    stopPlayback();
+    ignoreAssistantAudio = true;
+    awaitingUtteranceEnd = true;
+    ignoredInteractionIds = new Set(seenInteractionIds);
+    droppedFrames = 0; droppedBytes = 0;
+    setStatus("호출어 대기 — 다시 말하면 이어집니다");
+  },
 };
 
 function handleToolCall(payload) {

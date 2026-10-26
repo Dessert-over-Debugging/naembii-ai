@@ -58,6 +58,10 @@ _CLIENT_COMMAND_RESULT_UNMATCHED: Final = "CLIENT_COMMAND_RESULT_UNMATCHED"
 
 _TOOL_CALL_ADAPTER: TypeAdapter[ToolCallPayload] = TypeAdapter(ToolCallPayload)
 
+# 요리비서를 호출어 대기로 돌려보내는 명령입니다. 이 명령이 나간 뒤의 응답
+# 음성과 자막은 클라이언트로 보내지 않습니다.
+_STANDBY_COMMAND: Final = "assistant.standby"
+
 # 실행되지 않은 함수 호출 관측 기록의 연결별 상한입니다. 대기 명령 수 상한과
 # 달리 이쪽은 순수 메모리 방어이므로 넉넉하게 둡니다.
 _MAX_OBSERVED_CALLS: Final = 64
@@ -78,6 +82,16 @@ class _Cancelled:
     """
 
     error_code: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Observation:
+    """어댑터가 함수 호출을 관측한 순간의 입력 상태입니다."""
+
+    utterance_generation: int
+    # 사용자가 말하는 중이었는지입니다. 클라이언트가 발화 경계를 정하는 동안에는
+    # Provider가 새 응답을 만들지 않으므로, 이때 관측된 호출은 발화 전 턴의 것입니다.
+    during_utterance: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,9 +160,18 @@ class ClientCommandBridge:
         # 않은 구간입니다. 이 구간의 명령은 옛 턴의 것일 수 있어 발행하지 않습니다.
         self._barge_in_pending = False
         self._closing = False
+        # 사용자 발화가 열려 있는지입니다(input_audio.started부터 ended까지).
+        self._utterance_open = False
 
-        # 어댑터가 함수 호출을 관측한 시점의 세대입니다(도구 실행보다 먼저).
-        self._observed_utterance_generations: dict[str, int] = {}
+        # 대기 전환이 나간 뒤 다음 사용자 발화 전까지의 응답 출력은 보내지 않습니다.
+        # Provider가 도구 턴과 말 턴을 나눠 보내도 뒤 턴까지 조용하게 합니다.
+        self._silenced_until_utterance = False
+        # 대기 전환이 나간 응답입니다. 다음 발화가 시작돼도 이 응답이 끝날 때까지는
+        # 그 남은 출력을 보내지 않습니다.
+        self._silenced_interaction_id: UUID | None = None
+
+        # 어댑터가 함수 호출을 관측한 시점의 입력 상태입니다(도구 실행보다 먼저).
+        self._observations: dict[str, _Observation] = {}
         # 지금 열려 있는 응답 interaction입니다. tool.call보다 response.started가
         # 먼저 나가야 한다는 계약을 지키는 근거입니다.
         self._open_interaction_id: UUID | None = None
@@ -163,11 +186,14 @@ class ClientCommandBridge:
     def observe_pending_calls(self, call_ids: Sequence[str]) -> None:
         """함수 호출 관측 시점의 세대를 기록합니다(await 없이 즉시)."""
         for call_id in call_ids:
-            if call_id and call_id not in self._observed_utterance_generations:
+            if call_id and call_id not in self._observations:
                 # 이 호출이 어느 발화에 속한 것인지 기록합니다.
-                self._observed_utterance_generations[call_id] = self._utterance_generation
+                self._observations[call_id] = _Observation(
+                    utterance_generation=self._utterance_generation,
+                    during_utterance=self._utterance_open,
+                )
         # 실행되지 않은 호출이 쌓여도 연결별 메모리가 늘지 않게 오래된 것부터 버립니다.
-        observed = self._observed_utterance_generations
+        observed = self._observations
         while len(observed) > _MAX_OBSERVED_CALLS:
             observed.pop(next(iter(observed)))
 
@@ -211,14 +237,13 @@ class ClientCommandBridge:
             # 종료가 시작되면 관측 기록을 비우므로, 그 뒤의 호출이 근거 부족으로
             # 오인되지 않도록 종료 사유를 먼저 돌려줍니다.
             return _CommandOutcome(self._failure(_ASSISTANT_CLOSING, command_name=name))
-        observed_utterance_generation = (
-            self._observed_utterance_generations.pop(call_id, None) if call_id else None
-        )
-        if observed_utterance_generation is None:
+        observation = self._observations.pop(call_id, None) if call_id else None
+        if observation is None:
             # 관측 기록이 없으면 이 호출이 어느 발화에 속하는지 확정할 수 없습니다.
             # 설계가 스트림 관측 순서를 유일한 인과 근거로 삼으므로, 근거 없는
             # 호출은 현재 세대로 가정하지 않고 발행 자체를 막습니다.
             return _CommandOutcome(self._failure(_UNVERIFIED_CALL_ORIGIN, command_name=name))
+        observed_utterance_generation = observation.utterance_generation
 
         rejection = self._rejection_reason(observed_utterance_generation)
         if rejection is not None:
@@ -230,6 +255,10 @@ class ClientCommandBridge:
             # 모델 출력은 신뢰하지 않습니다. 계약을 벗어난 호출은 발행하지 않고
             # 실패만 돌려주어 모델이 스스로 정정하게 합니다.
             return _CommandOutcome(self._failure(_INVALID_ARGUMENTS, command_name=name))
+
+        standby_rejection = self._reject_standby_during_utterance(payload, observation)
+        if standby_rejection is not None:
+            return _CommandOutcome(self._failure(standby_rejection, command_name=name))
 
         step_rejection = self._reject_unknown_step(payload)
         if step_rejection is not None:
@@ -251,15 +280,23 @@ class ClientCommandBridge:
 
     ## 수명주기가 호출하는 경로
 
-    def begin_utterance(self, *, response_in_progress: bool) -> frozenset[UUID]:
+    def begin_utterance(self, *, open_interaction_id: UUID | None) -> frozenset[UUID]:
         """사용자 발화 시작을 반영하고 무효가 된 명령의 태그를 반환합니다.
 
         계약상 발화 시작은 기존 응답의 중단을 함께 뜻하므로, 대기 중인 명령을
         취소하고 아직 나가지 않은 `tool.call`을 회수할 근거를 돌려줍니다.
+        open_interaction_id는 수명주기가 아는 진행 중 응답이며, 없으면 None입니다.
         """
         # 새 "발화"가 시작됐으므로 세대를 올립니다(응답이 아니라 입력 기준).
         self._utterance_generation += 1
-        if response_in_progress:
+        self._utterance_open = True
+        if self._silenced_until_utterance and open_interaction_id is not None:
+            # 대기 전환 뒤 이어진 응답(도구 턴과 나뉜 말 턴 포함)이 아직 열려 있으면,
+            # 그 응답이 끝날 때까지 남은 출력도 계속 막습니다.
+            self._silenced_interaction_id = open_interaction_id
+        # 사용자가 다시 말하면 그 뒤의 새 응답은 들려야 합니다.
+        self._silenced_until_utterance = False
+        if open_interaction_id is not None:
             # Provider가 중단을 확인해 줄 때까지는 옛 턴의 호출이 도착할 수 있습니다.
             self._barge_in_pending = True
         self._close_gates(_INTERRUPTED_BY_USER)
@@ -267,6 +304,13 @@ class ClientCommandBridge:
         # 관측 기록은 지우지 않습니다. 발화 전에 관측된 호출을 나중에 알아보는
         # 유일한 근거라, 여기서 비우면 옛 턴의 호출이 새 호출처럼 통과합니다.
         return self._cancel_pending(_INTERRUPTED_BY_USER)
+
+    def end_utterance(self) -> None:
+        """사용자 발화가 끝났음을 반영합니다.
+
+        이 뒤에야 Provider가 이 발화에 답하는 새 응답을 만들 수 있습니다.
+        """
+        self._utterance_open = False
 
     def notify_interaction_open(self, interaction_id: UUID) -> None:
         """`response.started`가 큐에 들어갔고 아직 유효함을 알립니다."""
@@ -281,6 +325,8 @@ class ClientCommandBridge:
         """Provider가 확인한 중단을 반영하고 무효가 된 명령 태그를 반환합니다."""
         self._barge_in_pending = False
         self._open_interaction_id = None
+        # 대기 전환이 나간 응답도 이걸로 끝났으므로 interaction 기준 무음을 풉니다.
+        self._silenced_interaction_id = None
         self._close_gates(_INTERRUPTED_BY_USER)
         return self._cancel_pending(_INTERRUPTED_BY_USER)
 
@@ -289,6 +335,7 @@ class ClientCommandBridge:
         # 완료도 "옛 턴이 해소됐다"는 증거이므로 끼어들기 구간을 닫습니다.
         self._barge_in_pending = False
         self._open_interaction_id = None
+        self._silenced_interaction_id = None
         # 끝난 응답 뒤에 tool.call을 보내면 계약 순서가 깨지므로 발행을 막습니다.
         self._close_gates(_RESPONSE_CLOSED)
 
@@ -309,11 +356,21 @@ class ClientCommandBridge:
         pending.result.set_result(payload)  # <- UI 함수의 실행 결과를 받아야함
         return True
 
+    def is_output_silenced(self, interaction_id: UUID | None) -> bool:
+        """대기 전환 뒤라서 클라이언트로 보내지 않을 응답 출력인지 판단합니다.
+
+        출력 펌프가 음성 프레임과 어시스턴트 자막을 큐에 넣기 직전마다 묻습니다.
+        열린 응답이 없는 자막(interaction_id None)은 발화 기준 무음만 봅니다.
+        """
+        if self._silenced_until_utterance:
+            return True
+        return interaction_id is not None and interaction_id == self._silenced_interaction_id
+
     def close(self) -> frozenset[UUID]:
         """새 명령을 막고 대기 중인 명령을 모두 해제합니다."""
         self._closing = True
         self._close_gates(_ASSISTANT_CLOSING)
-        self._observed_utterance_generations.clear()
+        self._observations.clear()
         return self._cancel_pending(_ASSISTANT_CLOSING)
 
     ## 내부 구현
@@ -365,6 +422,12 @@ class ClientCommandBridge:
                     self._pending[command_id] = pending
                     # 큐 삽입을 "시도한" 시점부터 회수 대상입니다.
                     enqueued = True
+                    if payload.name == _STANDBY_COMMAND:
+                        # 결과를 기다리지 않고 지금 무음을 겁니다. 여기서 큐 삽입까지
+                        # await가 없어 펌프가 그 사이에 음성을 더 넣지 못합니다.
+                        # 구버전 앱의 실패 회신이나 시간 초과로 끝나도 풀지 않아
+                        # 실패 안내 음성도 나가지 않습니다.
+                        self._silence_output(issued_under)
                     try:
                         await self._runtime.send_event(
                             ToolCallEvent(type="tool.call", payload=payload),
@@ -460,6 +523,31 @@ class ClientCommandBridge:
         if payload.arguments.duration_ms > _MAX_TIMER_DURATION_MS:
             return _TIMER_DURATION_EXCEEDED
         return None
+
+    def _reject_standby_during_utterance(
+        self,
+        payload: ToolCallPayload,
+        observation: _Observation,
+    ) -> str | None:
+        """사용자가 말하는 중에 관측된 대기 전환은 발행하지 않습니다.
+
+        Provider는 사용자 발화가 열려 있는 동안 새 응답을 만들지 않으므로, 이때
+        관측된 호출은 사용자가 말을 시작하기 전 턴의 것입니다. 그대로 내보내면
+        방금 시작한 질문의 답까지 무음이 되고 화면이 대기로 돌아갑니다.
+        """
+        if payload.name != _STANDBY_COMMAND:
+            return None
+        if observation.during_utterance:
+            return _INTERRUPTED_BY_USER
+        return None
+
+    def _silence_output(self, interaction_id: UUID) -> None:
+        """대기 전환이 나간 응답과 다음 발화 전까지의 출력을 막습니다."""
+        self._silenced_until_utterance = True
+        self._silenced_interaction_id = interaction_id
+        # 아직 나가지 않은 음성만 버립니다. 응답 이벤트는 계약 순서를 지키도록
+        # 그대로 남깁니다(태그로 지우면 response.started까지 사라집니다).
+        self._runtime.discard_interrupted_output(invalidated_tags=frozenset())
 
     def _reject_out_of_range_seek(self, payload: ToolCallPayload) -> str | None:
         """레시피 영상 구간의 끝을 넘는 위치로 이동하지 않도록 막습니다."""

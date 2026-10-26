@@ -93,6 +93,18 @@ class CookingStepGoToToolCall(_ToolCallPayload):
     arguments: CookingStepGoToArguments
 
 
+## 대화 상태 전환
+class AssistantStandbyToolCall(_ToolCallPayload):
+    """요리비서를 호출어 대기 상태로 돌려보냅니다.
+
+    연결과 요리 세션은 그대로 둡니다. 클라이언트는 듣기를 멈추고 호출어로
+    다시 불릴 때까지 기다립니다.
+    """
+
+    name: Literal["assistant.standby"]
+    arguments: EmptyPayload
+
+
 ## 허용된 전체 Tool Call
 ToolCallPayload: TypeAlias = Annotated[
     PlayerPlayToolCall
@@ -102,7 +114,8 @@ ToolCallPayload: TypeAlias = Annotated[
     | TimerPauseToolCall
     | TimerResumeToolCall
     | TimerCancelToolCall
-    | CookingStepGoToToolCall,
+    | CookingStepGoToToolCall
+    | AssistantStandbyToolCall,
     Field(discriminator="name"),
 ]
 
@@ -129,6 +142,7 @@ ToolExecutionResult: TypeAlias = Annotated[
 
 
 __all__ = [
+    "AssistantStandbyToolCall",
     "CookingStepGoToArguments",
     "CookingStepGoToToolCall",
     "PlayerPauseToolCall",

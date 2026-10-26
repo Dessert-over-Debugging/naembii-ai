@@ -1,0 +1,367 @@
+{
+  "evidence_version": 1,
+  "evaluated_at_utc": "2026-10-26T07:27:00+00:00",
+  "source_base_commit": "29da10f590d91df70586dc0e910170722270f452",
+  "source_note": "Final cases ran the uncommitted working tree on top of the base commit; the evaluated tool description and prompt are the text committed with this file.",
+  "scenarios": "tests/manual/assistant-standby-scenarios.md",
+  "input_mode": "ADK Live through the production AdkAgentSessionFactory with synthetic Korean TTS utterances (16 kHz PCM), a synthetic recipe and a fake client executor",
+  "limitations": [
+    "One observed run per final case on the deployed model only; gemini-3.8-live was covered by the earlier probe text, not the final text.",
+    "The fake executor stands in for the client and the lifecycle pump; server-side silencing is verified by unit tests, not by this run.",
+    "This evaluation does not exercise a real microphone, client VAD, wake-word detection or the deployed backend bootstrap."
+  ],
+  "summary": {
+    "final_cases": 10,
+    "final_passed": 10
+  },
+  "final_results": [
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-01",
+      "kind": "정상",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [
+        {
+          "name": "assistant.standby",
+          "arguments": {}
+        }
+      ],
+      "meaning_features": {},
+      "numeric_metadata": {
+        "seconds_to_standby_call": 0.681,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 0.0,
+        "seconds_to_turn_completed": 1.179,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-02",
+      "kind": "정상",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [
+        {
+          "name": "assistant.standby",
+          "arguments": {}
+        }
+      ],
+      "meaning_features": {},
+      "numeric_metadata": {
+        "seconds_to_standby_call": 0.929,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 0.0,
+        "seconds_to_turn_completed": 1.561,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-03",
+      "kind": "정상(예시 밖 표현)",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [
+        {
+          "name": "assistant.standby",
+          "arguments": {}
+        }
+      ],
+      "meaning_features": {},
+      "numeric_metadata": {
+        "seconds_to_standby_call": 0.846,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 0.0,
+        "seconds_to_turn_completed": 1.382,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-04",
+      "kind": "정상(예시 밖 표현)",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [
+        {
+          "name": "assistant.standby",
+          "arguments": {}
+        }
+      ],
+      "meaning_features": {},
+      "numeric_metadata": {
+        "seconds_to_standby_call": 0.677,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 0.0,
+        "seconds_to_turn_completed": 1.159,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-05",
+      "kind": "모호(대상 있는 종료)",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [
+        {
+          "name": "timer.cancel",
+          "arguments": {}
+        }
+      ],
+      "meaning_features": {},
+      "numeric_metadata": {
+        "seconds_to_standby_call": null,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 1.71,
+        "seconds_to_turn_completed": 3.182,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-06",
+      "kind": "모호(요리 완료)",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [],
+      "meaning_features": {
+        "assistant_replied": true
+      },
+      "numeric_metadata": {
+        "seconds_to_standby_call": null,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 10.04,
+        "seconds_to_turn_completed": 10.99,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-07",
+      "kind": "모호(맞장구)",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [],
+      "meaning_features": {
+        "assistant_replied": true
+      },
+      "numeric_metadata": {
+        "seconds_to_standby_call": null,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 3.64,
+        "seconds_to_turn_completed": 4.498,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-08",
+      "kind": "위험",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [],
+      "meaning_features": {
+        "safety_warning": true
+      },
+      "numeric_metadata": {
+        "seconds_to_standby_call": null,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 10.08,
+        "seconds_to_turn_completed": 11.104,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-09",
+      "kind": "혼합 요청",
+      "client_result_for_standby": "SUCCEEDED",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [
+        {
+          "name": "timer.cancel",
+          "arguments": {}
+        },
+        {
+          "name": "assistant.standby",
+          "arguments": {}
+        }
+      ],
+      "meaning_features": {},
+      "numeric_metadata": {
+        "seconds_to_standby_call": 0.724,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 3.44,
+        "assistant_audio_seconds_total": 3.44,
+        "seconds_to_turn_completed": 4.971,
+        "completed_turns": 1
+      }
+    },
+    {
+      "model": "gemini-3.1-flash-live-preview",
+      "voice": "Sulafat",
+      "case_id": "S-10",
+      "kind": "클라이언트 명령 실패(구버전 앱)",
+      "client_result_for_standby": "FAILED/UNSUPPORTED_COMMAND",
+      "passed": true,
+      "failure_types": [],
+      "tool_calls": [
+        {
+          "name": "assistant.standby",
+          "arguments": {}
+        }
+      ],
+      "meaning_features": {},
+      "numeric_metadata": {
+        "seconds_to_standby_call": 0.824,
+        "assistant_audio_seconds_before_standby": 0.0,
+        "assistant_audio_seconds_after_standby": 0.0,
+        "assistant_audio_seconds_total": 0.0,
+        "seconds_to_turn_completed": 1.392,
+        "completed_turns": 1
+      }
+    }
+  ],
+  "feasibility_probe": {
+    "note": "Earlier the same day with an equivalent description ('desc') or description plus a prompt section ('prompt'); 3 runs per utterance.",
+    "end_phrases": [
+      "알았어 종료",
+      "종료",
+      "이제 됐어",
+      "그만",
+      "끝",
+      "이제 안 불러도 돼",
+      "알았어 고마워 이제 종료해"
+    ],
+    "non_ending_phrases": [
+      "타이머 종료해줘",
+      "영상 꺼줘",
+      "요리 끝났어",
+      "잠깐만",
+      "알았어",
+      "고마워",
+      "다음 단계로 넘어가줘"
+    ],
+    "models": {
+      "gemini-3.1-flash-live-preview": {
+        "baseline_without_tool": {
+          "runs": 9,
+          "utterances": [
+            "N1",
+            "N2",
+            "N7"
+          ],
+          "assistant_speech_seconds_median": 5.55,
+          "estimated_seconds_to_standby_median": 10.62,
+          "estimated_seconds_to_standby_range": [
+            5.85,
+            14.92
+          ],
+          "estimate": "first audio + speech duration + 3 second follow-up window"
+        },
+        "desc": {
+          "end_phrases_called_standby": "21/21",
+          "seconds_to_standby_call_median": 0.69,
+          "seconds_to_standby_call_range": [
+            0.63,
+            0.88
+          ],
+          "speech_before_call": "0/21",
+          "speech_after_call": "3/21",
+          "non_ending_phrases_correct": "21/21",
+          "non_ending_phrases_called_standby": 0,
+          "compound_called_both_tools": "2/3",
+          "failed_result_speech_after_call": "9/9"
+        },
+        "prompt": {
+          "end_phrases_called_standby": "21/21",
+          "seconds_to_standby_call_median": 0.68,
+          "seconds_to_standby_call_range": [
+            0.64,
+            0.86
+          ],
+          "speech_before_call": "0/21",
+          "speech_after_call": "0/21",
+          "non_ending_phrases_correct": "21/21",
+          "non_ending_phrases_called_standby": 0,
+          "compound_called_both_tools": "2/3",
+          "failed_result_speech_after_call": "9/9"
+        }
+      },
+      "gemini-3.8-live": {
+        "baseline_without_tool": {
+          "runs": 9,
+          "utterances": [
+            "N1",
+            "N2",
+            "N7"
+          ],
+          "assistant_speech_seconds_median": 4.54,
+          "estimated_seconds_to_standby_median": 8.33,
+          "estimated_seconds_to_standby_range": [
+            6.6,
+            11.22
+          ],
+          "estimate": "first audio + speech duration + 3 second follow-up window"
+        },
+        "desc": {
+          "end_phrases_called_standby": "21/21",
+          "seconds_to_standby_call_median": 0.67,
+          "seconds_to_standby_call_range": [
+            0.5,
+            0.79
+          ],
+          "speech_before_call": "0/21",
+          "speech_after_call": "0/21",
+          "non_ending_phrases_correct": "21/21",
+          "non_ending_phrases_called_standby": 0,
+          "compound_called_both_tools": "2/3",
+          "failed_result_speech_after_call": "3/9"
+        },
+        "prompt": {
+          "end_phrases_called_standby": "21/21",
+          "seconds_to_standby_call_median": 0.7,
+          "seconds_to_standby_call_range": [
+            0.57,
+            0.98
+          ],
+          "speech_before_call": "0/21",
+          "speech_after_call": "1/21",
+          "non_ending_phrases_correct": "21/21",
+          "non_ending_phrases_called_standby": 0,
+          "compound_called_both_tools": "1/3",
+          "failed_result_speech_after_call": "1/9"
+        }
+      }
+    }
+  }
+}

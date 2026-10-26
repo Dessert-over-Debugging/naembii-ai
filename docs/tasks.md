@@ -5,6 +5,7 @@
 
 ## Now
 
+- [ ] T-048 호출어 대기 전환 도구 `assistant.standby`와 서버 무음 — 모델이 대화를 마치려는 뜻을 판단해 호출하고, 서버는 발행 순간부터 결과와 무관하게 그 응답과 다음 발화 전까지 음성·자막을 보내지 않음, WebSocket 계약 1.2.0·ADR-0008, 477 tests·실제 Gemini 10개 시나리오 통과·독립 리뷰 반영, dev 브랜치 반영·main 미병합, iOS·Android 구현 대기, progress: [docs/progress/T-048-assistant-standby.md](progress/T-048-assistant-standby.md)
 
 ## Next
 
