@@ -9,7 +9,7 @@ DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용�
 
 - 적용 리전: `ap-northeast-2` (서울)
 - 현재 AWS 계정: `348425780075`
-- 마지막 실제 상태 확인: `2026-10-26` — AI dev 중지와 main→production 배포 전환은 §13, 자동 확장은 §12 참조
+- 마지막 실제 상태 확인: `2026-10-27` — AI dev 중지와 main→production 배포 전환, 첫 자동 배포 실패(`prod:9`)와 재배포 성공(`naembii-ai-prod:10`)은 §13, 자동 확장은 §12 참조
 - 비밀값은 이 문서, Git, 이미지, 태스크 정의의 일반 환경변수에 기록하지 않는다.
 - AWS 리소스 생성·변경·삭제와 실제 배포는 사용자 명시 승인 후에만 수행한다.
 
@@ -31,14 +31,16 @@ DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용�
 | --- | --- | --- | --- | --- | --- |
 | local | 개인 개발·디버깅 | `local` | 로컬 소스 또는 `production` 로컬 빌드 | `http://127.0.0.1:8000` | 명시한 로컬 harness 또는 dev Backend |
 | internal-test | iOS/통합 테스트용 harness | 현재 `development` | `naembii-ai-internal-test` 저장소의 `internal-test` 이미지 | 전용 ALB; canonical 도메인 미할당 | 같은 Task의 `http://127.0.0.1:8800` harness |
-| development | 2026-10-26부터 중지(서비스 0개, 배포 없음 — §13) | `development` | 마지막 배포 이미지 유지 | `https://ai-dev.naembii.com`(응답 없음) | `https://api-dev.naembii.com` |
+| development | 2026-10-26부터 중지(서비스 desired 0, 리소스 유지, 배포 없음 — §13) | `development` | 마지막 배포 이미지 유지 | `https://ai-dev.naembii.com`(응답 없음) | `https://api-dev.naembii.com` |
 | production | 실제 사용자 트래픽 | `production` | main CI가 빌드한 digest(§5) | `https://ai.naembii.com` | `https://api.naembii.com` |
 
 `ai-dev.naembii.com`과 `ai.naembii.com`은 같은 AI ALB를, `api-dev.naembii.com`과
 `api.naembii.com`은 같은 Backend ALB를 가리킨다. 환경별 트래픽은 DNS 레코드를
 교체하는 대신 HTTPS listener의 Host 규칙으로 나눈다. 전환 전 canonical prod
 호스트는 각 ALB의 default 규칙을 따라 development로 향하고, Backend와 AI의 prod
-Host 규칙을 함께 추가하는 순간 production으로 전환한다.
+Host 규칙을 함께 추가하는 순간 production으로 전환한다. AI 쪽 전환은 2026-08-09에
+끝났다(§8). 2026-10-26부터 AI ALB default 규칙의 development 대상 그룹은 비어 있으므로
+AI prod Host 규칙을 지우면 안 된다(§10, §13).
 
 ### 로그 가시성
 
@@ -135,10 +137,12 @@ production 배포는 main CI가 한 번 빌드한 digest를 그대로 사용하�
 ### CI 자동 빌드와 production 롤아웃 (GitHub Actions)
 
 2026-10-26부터 `main`에 이미지 입력(`src/`, `pyproject.toml`, `uv.lock`,
-`config.yaml`, `deploy/`, `.dockerignore`)이 바뀌는 push가 도착하면
+`config.yaml`, `deploy/Dockerfile`·`deploy/build-image`·`deploy/ecs/`, `.dockerignore`)이나
+이 워크플로 파일이 바뀌는 push가 도착하면
 `.github/workflows/build-and-deploy.yml`이 빌드·푸시 후 **같은 digest를
 production 환경에 롤아웃**한다. main 머지가 곧 production 롤아웃 시점 결정이다
-(ADR 0009, ADR 0004 대체). 2026-08-09~2026-10-26에는 같은 워크플로가
+(ADR 0009, ADR 0004 대체). 워크플로만 바꾼 병합도 같은 소스를 새 digest로 다시 빌드해
+롤아웃한다(2026-10-27 `naembii-ai-prod:10`). 2026-08-09~2026-10-26에는 같은 워크플로가
 development에 롤아웃했다. `dev` 브랜치 push는 CI 검사만 하고 배포하지 않는다.
 
 - AWS 인증은 IAM 사용자 `naembii-ai-ci`의 액세스 키를 GitHub 리포 Secrets
@@ -251,7 +255,7 @@ Langfuse public key는 일반 태스크 환경변수로 주입하되 프로젝�
   `sha256:611d7c30de820a590e355ef628502ec9235faf7e6844784711f8b8e8ee20388d`
 - 이미지 타깃: `production` (harness 없음)
 
-### 현재 development 리소스
+### 2026-08-01 당시 development 리소스(이후 상태는 §12·§13)
 
 | 항목 | 값 |
 | --- | --- |
@@ -318,7 +322,7 @@ production 기본값으로 복사하지 않는다.
 - Google과 Langfuse는 production 전용 자격증명을 사용한다. Langfuse 콘텐츠
   반출은 승인에 따라 `true`로 운영한다.
 
-### 현재 production 리소스
+### 2026-08-07 당시 production 리소스(이후 상태는 §12·§13)
 
 | 항목 | 값 |
 | --- | --- |
@@ -370,6 +374,7 @@ production 기본값으로 복사하지 않는다.
 - E2E 성공 뒤 임시 `prod-verify` 규칙을 삭제한다.
 - 초기 서비스는 Task 1개, 프로세스 연결 상한 30개이며 Auto Scaling, alarm, WAF,
   private egress는 아직 구성하지 않았다. 실제 트래픽 확대 전에 별도로 결정한다.
+  (Auto Scaling과 경보는 2026-10-17에 구성했다 — §12)
 
 ### 알려진 이미지 위험
 
@@ -383,7 +388,7 @@ production 기본값으로 복사하지 않는다.
 ## 9. 반복 배포 절차
 
 2026-10-26부터 production 배포는 main 머지가 시작한다(§5). 아래 A는 development를 다시
-켤 때만 쓰고, D는 main 머지 전 확인 목록으로 읽는다.
+켤 때만 쓰고, C는 2026-08-09에 끝난 1회성 전환 기록이며, D는 main 머지 전 확인 목록으로 읽는다.
 
 ### A. development에 새 버전 배포
 
@@ -419,7 +424,8 @@ production 기본값으로 복사하지 않는다.
    다시 검증한다.
 5. 성공 뒤 임시 `prod-verify` 규칙을 삭제한다.
 6. rollback은 prod Host 규칙을 제거해 canonical 호스트가 다시 default development
-   대상 그룹으로 향하게 한다.
+   대상 그룹으로 향하게 한다. development가 실행 중일 때만 유효하며, 2026-10-26부터는
+   §10을 따른다.
 
 ### D. production 승격
 
@@ -430,14 +436,18 @@ production 기본값으로 복사하지 않는다.
 4. desired count, Auto Scaling, alarm, private egress, WAF 및 로그 보존 기간을
    실제 트래픽 기준으로 확정한다. development 값을 그대로 복사하지 않는다.
 5. production 변경은 별도 사용자 승인과 점검 시간대를 거친다.
-6. canary 또는 rolling 검증 후 Backend와 AI의 canonical Host 규칙을 함께 전환한다.
+6. canonical Host 규칙은 2026-08-09에 전환을 마쳤다. main 머지는 Host 규칙을 바꾸지 않는다.
 
 ## 10. rollback과 정리
 
 - 애플리케이션 rollback: ECS 서비스를 직전의 검증된 task definition revision으로
   되돌린다. 이미지는 digest로 고정되어 있어야 한다.
-- 트래픽 rollback: prod Host 규칙을 제거해 공유 ALB의 default development 대상
-  그룹으로 되돌린다. Route 53 alias를 바꾼 별도 변경이 있다면 그 대상도 복원한다.
+- 트래픽 rollback: 2026-10-26부터 AI development가 중지되어 공유 ALB HTTPS default
+  규칙의 `naembii-ai-dev` 대상 그룹에는 대상이 없다(§13). prod Host 규칙(priority 10,
+  `ai.naembii.com` → `naembii-ai-prod`)을 지우면 운영 트래픽이 응답 없는 대상 그룹으로
+  가므로 지우지 않는다. 운영 문제는 위 애플리케이션 rollback으로 되돌린다. Host 규칙을
+  되돌려야 한다면 먼저 `naembii-ai-dev`를 다시 켜고 대상이 healthy인지 확인한다.
+  Route 53 alias를 바꾼 별도 변경이 있다면 그 대상도 복원한다.
 - secret 문제: 값을 로그나 문서로 복사하지 않는다. 잘못된 Parameter revision을
   복구하고 새 Task를 배포한다. JWT secret 변경은 Backend와 조정한다.
 - internal-test 삭제: 팀원이 `ai-dev` 기반 harness URL을 더 이상 사용하지 않고
@@ -446,8 +456,9 @@ production 기본값으로 복사하지 않는다.
 
 ## 11. 배포 기록 유지 방식
 
-실제 배포가 끝날 때마다 이 문서의 현재 리소스 표를 최신화하고 아래 형식으로
-짧은 기록을 추가한다.
+실제 배포가 끝날 때마다 아래 형식으로 짧은 기록을 추가하고, 헤더의 마지막 실제
+상태 확인일을 갱신한다. §7·§8의 리소스 표는 당시 snapshot이며 이후 상태는 날짜별
+기록(§12·§13)에 있다.
 
 ```text
 YYYY-MM-DD / environment / commit / image digest / task revision
@@ -493,7 +504,7 @@ YYYY-MM-DD / environment / commit / image digest / task revision
 - 전체 455 tests, mypy 42 source files, Ruff·pre-commit, ARM64 컨테이너 보호/해제 smoke를 통과했다.
   실제 대규모 음성 부하의 확장 검증은 수행하지 않았다.
 - 이번 이미지는 `ec4862e` 기준의 검증된 로컬 작업 트리에서 빌드했다. 같은 소스를 2026-10-26 `dev` 브랜치에
-  커밋했고 main 병합 전이다. 다음 CI/CD 배포는 이 소스가 들어간 main에서 해야 보호·연결 수 보고가 사라지지 않는다.
+  커밋했고 PR #48로 main에 병합했다. 2026-10-27부터 운영은 이 소스가 들어간 main 빌드(`naembii-ai-prod:10`, §13)로 돈다.
 - 이전 호환 이미지로만 되돌릴 때는 초기 보호 기능 없는 prod `:6` / dev `:14`와 구분한다.
   보호 기능 없는 이미지로 rollback할 경우 자동 축소부터 중지해야 한다.
 
@@ -517,7 +528,7 @@ production 배포가 되도록 파이프라인을 바꿨다(ADR 0009, T-041). �
   `ai.naembii.com`은 priority 10 Host 규칙으로 production 대상 그룹에 간다.
 - 파이프라인: `main` push(이미지 입력 변경) → `naembii-ai-ci`로 빌드·ECR 푸시 →
   `naembii-ai-ci-prod`로 prod 롤아웃. `promote-prod.yml`은 삭제했다.
-- 확인한 권한 공백: `naembii-ai-ci-prod`의 `iam:PassRole` 대상에 prod execution role만 있고,
+- 확인한 권한 공백(같은 날 병합 전에 해소 — 아래 기록): `naembii-ai-ci-prod`의 `iam:PassRole` 대상에 prod execution role만 있고,
   T-047에서 붙인 `naembii-ai-prod-task-role`이 없다(정책 문서 확인, IAM 정책 시뮬레이션
   `implicitDeny`). 새 revision 등록이 task role을 넘기므로 이대로는 자동 롤아웃이 태스크 정의
   등록에서 실패한다. 서비스 갱신 전에 멈추므로 운영 영향은 없다. main 병합 전에 PassRole
@@ -548,3 +559,29 @@ production 배포가 되도록 파이프라인을 바꿨다(ADR 0009, T-041). �
 - DNS 변경: 없음.
 - rollback 기준: `naembii-ai-prod:8`. 수동 롤백은 하지 않고 circuit breaker 자동 롤백에 맡겼다.
   `prod:8`은 보호·연결 수 보고가 있는 이미지라 자동 축소를 멈출 필요가 없다.
+
+### 2026-10-27 main→production 재배포 성공
+
+2026-10-27 / production / `d14984d` / `sha256:d6ab703c3ea60c146d155a2da1cbd52d8b6707e915dd90965ec8cdd7feba3b38` / `naembii-ai-prod:10`
+
+- 변경 이유: 태스크 정의 태그를 옮기도록 고친 워크플로(PR #49) 병합. 이미지는 PR #48의 호출어
+  대기 전환(`assistant.standby`, 계약 1.2.0)과 자동 확장 소스를 담은 main 빌드다.
+- 병합 전에 사용자가 `naembii-ai-ci-prod` 정책에 Sid `TagProdTaskDefinitionsOnRegister`를
+  적용했다. live 정책은 준비한 문서와 같았고, 정책 시뮬레이션에서 prod 태스크 정의 등록 시
+  태그는 `allowed`, `ecs:CreateAction` 조건이 없는 태그와 dev 패밀리는 `implicitDeny`였다.
+- 검증 결과: build-and-deploy 실행 40349502617 성공(빌드·푸시 약 2분, 롤아웃 약 3분), main CI
+  40349502503 성공. `prod:10`은 `naembii-ai-ci-prod`가 등록했고 `prod:8`과 다른 값은 image와
+  `naembii:change`(`main-d14984d`)뿐이다. image는 ECR 태그 `d14984d`의 digest와 같다. 새 태스크에
+  `naembii:service` 태그가 전파됐고 RUNNING/HEALTHY다. 트래픽을 받기 전 종료 보호 확인을
+  통과했고(유휴라 보호는 꺼진 상태), 30초마다 `ActiveConnections`를 보고하며
+  `ECS_CAPACITY_REPORT_FAILED`와 오류·경고 로그는 없다. deployment COMPLETED·failed 0, ALB에는
+  새 대상 하나만 healthy, `/healthz`·`/readyz` 200. 자동 확장 대상 1~5와 정책 3개는 그대로다.
+- 배포 동안 서비스 활성 연결은 최대 0이었다. 보호된 태스크가 없어 기존 `prod:8` 태스크는 보호
+  대기 없이 내려갔고(컨테이너 종료 코드 0), 롤아웃은 10분 안정화 대기 상한 안에 끝났다.
+- 운영 이미지가 이제 main에서 빌드되므로, main에 소스가 없어 보호·연결 수 보고가 빠질
+  위험은 없어졌다(§12).
+- 미완료: 운영 WebSocket·음성 왕복(§9.B 6~7)은 Google 호출을 줄이라는 요청에 따라 하지
+  않았다. 기능 근거는 같은 소스의 main CI(40349502503)와 2026-10-26 실모델 평가다.
+- DNS 변경: 없음.
+- rollback 기준: `naembii-ai-prod:8`. 보호·연결 수 보고는 있지만 호출어 대기 전환(계약 1.2.0)은
+  없는 이미지다. 되돌려도 자동 축소를 멈출 필요는 없다.

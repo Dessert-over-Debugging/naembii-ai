@@ -8,7 +8,7 @@ AsyncAPI는 표현 대상과 공개 위치가 서로 다릅니다.
 
 | 대상 | 원본 | 공개 위치 |
 | --- | --- | --- |
-| HTTP `/healthz`·`/readyz` | FastAPI route와 response model | local·development의 `/docs`·`/openapi.json` |
+| HTTP `/healthz`·`/readyz` | FastAPI route와 response model | local의 `/docs`·`/openapi.json`(development는 2026-10-26부터 중지) |
 | WebSocket text event payload | Pydantic protocol model | 생성 AsyncAPI |
 | 공개 text event 목록 | `ClientTextEvent`·`ServerTextEvent` union | 생성 AsyncAPI operation |
 | WebSocket 경로·PCM·close code | capability 코드 상수 | 생성 AsyncAPI extension과 channel |
@@ -91,8 +91,8 @@ PR과 `main`·`dev` push의 CI는 다음 순서로 검사합니다.
 | local·test·development·staging | 활성 | 활성 |
 | production | 비활성(404) | 활성 |
 
-이 표는 현재 코드가 보장하는 정책입니다. 실행 중인 production은 이 변경이 포함된
-이미지를 별도 승인으로 승격한 뒤 같은 상태가 됩니다.
+이 표는 현재 코드가 보장하는 정책이며, 운영도 이 코드를 포함한 main 빌드로 돌고
+있습니다. production 배포는 main 머지 시 자동으로 이뤄집니다(ADR 0009).
 
 production에서 HTTP 문서를 꺼도 health/readiness endpoint와
 `/v1/ai/realtime` WebSocket route는 없어지지 않습니다. 협업에 필요한 WebSocket

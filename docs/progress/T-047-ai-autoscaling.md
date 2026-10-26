@@ -45,3 +45,9 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Note: 사용자가 미리 적어 둔 config.py 메모 두 줄은 T-047 범위가 아니어서 커밋에서 빼고 작업 트리에 그대로 둔다.
 - Note: Codex MCP가 여전히 연결되지 않아(CONNECTION_CLOSED) 독립 MCP 검토는 실행하지 못했다.
 - Next: main 병합 전에 AI dev 환경 정리(T-041)에 맞춰 dev 관련 운영 기록을 갱신한다.
+
+## 2026-10-27T00:39:24+09:00 main 빌드 이미지로 운영 교체
+
+- Validated: 자동 확장 소스가 들어간 main 빌드(`d14984d`, `sha256:d6ab703c…`)가 파이프라인으로 `naembii-ai-prod:10`이 됐다. 태스크 정의 태그 `naembii:service=naembii-ai-prod`가 태스크에 전파됐고, 트래픽 전 종료 보호 확인을 통과해 RUNNING/HEALTHY가 됐다(유휴라 보호는 꺼진 상태, `get-task-protection` failures 없음). 새 태스크 로그에 30초마다 `ActiveConnections` EMF가 있고 `ECS_CAPACITY_REPORT_FAILED`와 오류·경고 로그는 없다. 서비스 지표 `Naembii/AI ActiveConnections`가 계속 들어오고(최대 0), 자동 확장 대상 1~5, 정책 3개(connections20·cpu60·memory70), 동적 확장·축소 유예 없음은 그대로다.
+- Note: 2026-10-17 운영 이미지는 로컬 작업 트리 빌드였다. 이제 운영 이미지가 main에서 나오므로, 소스가 없는 main으로 파이프라인 배포해 보호·연결 수 보고가 사라지는 위험은 해소됐다. 2026-10-26 첫 시도(`prod:9`)는 이 태그가 빠져 시작 보호 확인에서 종료 코드 3으로 실패했다(T-041).
+- Remaining: 독립 Codex MCP 검토는 연결 실패(CONNECTION_CLOSED)로 여전히 실행하지 못했다.

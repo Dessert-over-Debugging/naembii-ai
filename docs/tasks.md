@@ -5,13 +5,11 @@
 
 ## Now
 
-- [ ] T-048 호출어 대기 전환 도구 `assistant.standby`와 서버 무음 — 모델이 대화를 마치려는 뜻을 판단해 호출하고, 서버는 발행 순간부터 결과와 무관하게 그 응답과 다음 발화 전까지 음성·자막을 보내지 않음, WebSocket 계약 1.2.0·ADR-0008, 477 tests·실제 Gemini 10개 시나리오 통과·독립 리뷰 반영, main 병합(PR #48)·운영 반영은 첫 자동 배포 실패로 재배포 대기(T-041), iOS·Android 구현은 사용자 결정으로 나중에, progress: [docs/progress/T-048-assistant-standby.md](progress/T-048-assistant-standby.md)
-
-- [ ] T-041 AI dev 환경 삭제와 main 머지 시 prod 자동 배포 — 사용자 결정(2026-10-26)으로 dev 서버 자동 배포안 대신 AI dev를 없애고 main 머지를 곧바로 prod 배포로 전환, dev 서비스는 사용자가 desired 0으로 중지(리소스 유지), 워크플로·ADR-0009(ADR-0004 대체)·문서 반영, prod CI 사용자 task role PassRole 추가 완료, 첫 자동 배포(`naembii-ai-prod:9`)가 태스크 정의 태그 누락으로 실패해 워크플로 수정과 CI 사용자 등록 시 태그 권한 추가 대기, issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)(범위 갱신 필요), progress: [docs/progress/T-041-retire-dev-deploy-main.md](progress/T-041-retire-dev-deploy-main.md)
-
 ## Next
 
-- [ ] T-047 AI 운영 자동 확장 1~5개와 음성 연결 종료 보호 — 운영 반영·455 tests·실제 2→1 자동 축소 검증 완료(dev:16/prod:8), 소스는 main 병합(PR #48), 독립 MCP 검토 미실행(도구 미연결), progress: [docs/progress/T-047-ai-autoscaling.md](progress/T-047-ai-autoscaling.md)
+- [ ] T-050 배포 Live 모델 이행 — `gemini-3.1-flash-live-preview`가 2026-11-17에 종료되어 대체 모델 `gemini-3.8-live`로 옮겨야 함(Google Gemini API deprecations 페이지, 2026-10-26 확인), 3.8은 함수 호출 기본값이 NON_BLOCKING이라 이 저장소의 BLOCKING 명시 유지 확인, 대기 전환(ADR-0008)을 포함한 실모델 평가를 이행 모델에서 다시 실행, adr: docs/adr/0008-silent-standby-client-command.md (2026-10-27)
+
+- [ ] T-047 AI 운영 자동 확장 1~5개와 음성 연결 종료 보호 — 운영 반영·455 tests·실제 2→1 자동 축소 검증 완료(dev:16/prod:8), 소스는 main 병합(PR #48), 2026-10-27부터 운영은 이 소스의 main 빌드(`naembii-ai-prod:10`)로 돌며 보호 확인·연결 수 보고 정상, 독립 MCP 검토 미실행(도구 미연결), progress: [docs/progress/T-047-ai-autoscaling.md](progress/T-047-ai-autoscaling.md)
 
 - [ ] T-040 프롬프트 변경 후 동시 사용자 스트레스 테스트 — 30명 단기 부하는 통과했으나 60초 간격 동일 음성 장기 부하에서 30명 전원과 1명 대조군 모두 Gemini Provider `1008` → Client `1011` 종료를 재현해 ECS 동시성은 필수 원인에서 제외, periodic-audio 실행기 보강 완료, Vertex AI 경로 A/B 또는 tool.call 없는 음성 대조와 Backend 신규 사용자 session start MySQL lock 경합 해소 대기, blocked-by: T-039(해소), issue: [GitHub #38](https://github.com/Dessert-over-Debugging/naembii-ai/issues/38), progress: [docs/progress/T-040-concurrent-load-test.md](progress/T-040-concurrent-load-test.md)
 
@@ -26,8 +24,14 @@
 - [ ] T-042 영상 seek 후 요리 단계 동기화 협의 — player state 소유자인 클라이언트와 타임라인·단계 매핑 및 책임을 합의한 뒤 계약화, issue: [GitHub #20](https://github.com/Dessert-over-Debugging/naembii-ai/issues/20)
 - [ ] T-043 prod 이미지 ECR 취약점 재검토 — 실제 승격 대상 digest의 최신 스캔·도달 가능성·기반 이미지 대응을 검증, issue: [GitHub #19](https://github.com/Dessert-over-Debugging/naembii-ai/issues/19)
 - [ ] T-045 계약 생성기·드리프트 게이트 견고화 — PR #39 교차 리뷰에서 수용·유예한 항목: `discriminator`라는 이름의 dict 키를 위치 불문 삭제하는 `_rewrite_definition_references` 수정(현재 tool.call·tool.result 유니온의 태그 정보가 스펙에서 빠짐), messages 딕셔너리의 이벤트 키 중복 시 조용한 덮어쓰기 가드, 오디오 포맷·제목의 모델 파생 전환, 수기 작성된 인증·호스트·close 코드 서술의 원본 교차 검증(테스트 또는 pre-commit 범위 확대), `x-*` 의미론 계약 테스트 추가, CI의 드리프트 검사 3중 중복 제거와 npm 캐시·CLI 버전 리터럴 단일화, `/v1/ai/realtime` 하드코딩 사본 정리(deploy/ecs/task-definition.json·tests 2곳) (2026-08-27)
+- [ ] T-049 iOS·Android 앱의 `assistant.standby` 처리 — 앱이 이 tool.call을 받으면 바로 `SUCCEEDED`를 회신하고 재생을 비운 뒤 호출어 대기로 전환, 앱 저장소 작업이며 사용자 결정(2026-10-26)으로 나중에. 그때까지 구버전 앱은 `UNSUPPORTED_COMMAND`를 회신하고, 서버는 그 응답을 내보내지 않으며, 앱은 기존 follow-up 창이 끝나면 대기로 돌아감, spec: docs/contracts/cooking-assistant-websocket-v1.md, adr: docs/adr/0008-silent-standby-client-command.md (2026-10-27)
+- [ ] T-051 배포 문서의 기존 불일치 정리 — 2026-10-27 배포 기록 점검에서 찾은, 이번 변경과 무관한 항목: 연결 상한이 2026-08-29 `naembii-ai-prod:5`부터 50인데 deploy/README §6은 30이고 변경 기록이 없음(변경 이유 사용자 확인 필요), internal-test 전용 ALB가 삭제됐는데 시점 기록이 없음(§2·§7), tests/README의 `client_context` 모델 반영이 T-019로 구현됐는데 '부분 구현'으로 남음, build-and-deploy 워크플로 주석의 'AI dev를 없앴다' 표현(워크플로 파일 변경은 운영 배포를 일으키므로 다음 이미지 변경과 함께), progress: [docs/progress/T-041-retire-dev-deploy-main.md](progress/T-041-retire-dev-deploy-main.md) (2026-10-27)
 
 ## Done
+
+- [x] T-048 호출어 대기 전환 도구 `assistant.standby`와 서버 무음 — 모델이 대화를 마치려는 뜻을 판단해 호출하고, 서버는 발행 순간부터 결과와 무관하게 그 응답과 다음 발화 전까지 음성·자막을 보내지 않음, WebSocket 계약 1.2.0·ADR-0008, 477 tests·실제 Gemini 10개 시나리오 통과·독립 리뷰 반영, PR #48 main 병합 후 main 빌드 `d14984d`를 `naembii-ai-prod:10`으로 운영 배포, iOS·Android 처리는 T-049로 분리, `gemini-3.8-live` 이행 재평가는 T-050, progress: [docs/progress/T-048-assistant-standby.md](progress/T-048-assistant-standby.md) — 2026-10-27
+
+- [x] T-041 AI dev 중지와 main 머지 시 prod 자동 배포 — 사용자 결정(2026-10-26)으로 dev 서버 자동 배포안 대신 AI dev 서비스를 desired 0으로 중지(리소스 유지)하고 main 머지를 곧바로 prod 배포로 전환, 워크플로·ADR-0009(ADR-0004 대체)·문서 반영, prod CI 사용자에 task role PassRole과 등록 시 태그 권한 추가, 첫 자동 배포(`naembii-ai-prod:9`)의 태그 누락 실패를 워크플로 수정(PR #49)으로 고친 뒤 `d14984d`가 `naembii-ai-prod:10`으로 자동 배포·검증됨, issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)(제목·범위 갱신과 종료는 GitHub 쓰기 승인 대기), progress: [docs/progress/T-041-retire-dev-deploy-main.md](progress/T-041-retire-dev-deploy-main.md) — 2026-10-27
 
 - [x] T-046 Sulafat 음성 전환·뽀글이 대화 범위 완화와 dev/prod 배포 — 자기소개·기능 설명·인사·가벼운 잡담 허용, 조리 안전·명령 성공 확인 유지, 전체 437 tests·CI와 실제 Gemini 15개 시나리오·dev 음성/타이머 왕복 통과, PR #46 main 병합과 동일 digest의 prod `v0.2.1` 승격 완료, progress: [docs/progress/T-046-sulafat-conversation.md](progress/T-046-sulafat-conversation.md) — 2026-10-13
 
