@@ -77,8 +77,9 @@ force protection off merely to finish a deployment.
 
 Future images must retain this implementation. Deploying an older source
 revision would remove connection metrics and admission protection while AWS
-policies remain. Confirm source integration and image provenance before the
-next pipeline deployment. A local working-tree deployment is not a merge.
+policies remain. The implementation has been on `main` since PR #48, so
+pipeline images built from `main` carry it. A local working-tree deployment is
+not a merge.
 
 ## Verification and rollback
 

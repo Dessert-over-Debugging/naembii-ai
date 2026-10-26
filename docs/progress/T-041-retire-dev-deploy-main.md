@@ -34,3 +34,17 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Blocked: 수동 롤백(`update-service`로 prod:8)과 CI 사용자에게 `ecs:TagResource`를 더하는 정책 변경이 이 세션의 auto 모드 안전장치에 막혔다. 롤백은 circuit breaker에 맡기고(그동안 트래픽은 prod:8), 권한 변경은 사용자가 직접 적용해야 한다.
 - Done: 워크플로를 고쳤다. 기준을 마지막 COMPLETED 배포의 태스크 정의로 바꾸고, 태그를 옮기며 `naembii:change`만 `main-<커밋>`으로 바꾸고, 기준에 `naembii:service`가 없으면 등록 전에 멈춘다. live 데이터 dry-run에서 기준으로 prod:8이 골라졌고, prod:9은 태그 검사에서 막혔다. 새 정의는 이미지·`naembii:change`를 빼면 원본과 같았고, 모든 키가 register-task-definition 입력으로 허용됐다. deploy/README §5·§13과 autoscaling runbook을 함께 고쳤다.
 - Next: 사용자가 태그 권한을 적용하면 시뮬레이션으로 확인한 뒤 수정 PR을 병합해 다시 배포하고, prod 새 revision·태그·health를 확인한다.
+
+## 2026-10-27T00:39:24+0900 태그 권한 적용과 첫 main→prod 자동 배포 성공
+
+- Done: 사용자가 `naembii-ai-ci-prod` 정책에 Sid `TagProdTaskDefinitionsOnRegister`(`ecs:TagResource`, prod 태스크 정의 패밀리, `ecs:CreateAction=RegisterTaskDefinition`)를 직접 적용했다. live 정책은 준비한 문서와 같았고, 시뮬레이션에서 `naembii-ai-prod:10` 등록 시 태그는 `allowed`, `ecs:CreateAction` 조건이 없는 태그와 dev 패밀리는 `implicitDeny`였다(SCP는 세 경우 모두 허용).
+- Done: 수정 PR #49(CI push 40327370384·pull_request 40327424999 성공)를 merge commit `d14984d`로 병합했다.
+- Validated: build-and-deploy 실행 40349502617 성공 — build-and-push 00:27:34~00:29:31, deploy-prod 00:29:33~00:32:27(KST). main CI 40349502503 성공. `naembii-ai-prod:10`(image `sha256:d6ab703c…`, ECR 태그 `d14984d`와 같은 digest)은 CI 사용자가 등록했고, `prod:8`과 다른 값은 image와 `naembii:change=main-d14984d`뿐이다. `naembii:service` 태그가 태스크까지 전파됐고 태스크 RUNNING/HEALTHY, deployment COMPLETED·failed 0, ALB에는 새 대상 하나만 healthy, `/healthz`·`/readyz` 200.
+- Validated: 배포 동안 서비스 활성 연결은 최대 0이었다. 기존 `prod:8` 태스크는 보호 대기 없이 내려갔고(`ServiceSchedulerInitiated`, 컨테이너 종료 코드 0), 롤아웃은 10분 안정화 대기 상한 안에 끝났다.
+- Done: deploy/README §13에 배포 기록을 더하고, 헤더의 마지막 확인일, §12의 "main 병합 전" 문장, autoscaling runbook의 소스 반영 문장을 현재 상태로 고쳤다.
+- Decided: main 머지 → prod 자동 배포 전환을 마쳤다. AI dev 리소스는 사용자 결정대로 지우지 않고 중지 상태로 둔다.
+- Note: Codex MCP가 연결되지 않아(CONNECTION_CLOSED) 읽기 전용 하위 에이전트 3개(운영 사실 대조, 저장소 규칙, 낡은 문장 찾기)로 독립 점검했다. 운영 사실 29개 항목은 모두 맞았다.
+- Done: 점검 결과 중 이번 변경(AI dev 중지, main→prod 자동 배포)과 관련된 문서를 고쳤다. deploy/README §10 트래픽 rollback은 dev 대상 그룹이 비어 있어 그대로 따르면 운영 장애가 되므로 prod Host 규칙을 지우지 말라고 바꿨다. §2·§9 C·D, §5 트리거(워크플로 파일 포함), §7·§8 표 제목(당시 snapshot), §11, §13(권한 공백 해소 표시, 미완료 항목), 루트 README의 현재 상태·배포 설명, API 계약 runbook의 운영 문서 정책 문장도 현재 상태로 맞췄다.
+- Decided: 이번 변경과 무관한 기존 불일치(연결 상한 30→50 미기록, internal-test 전용 ALB 삭제 미기록, tests/README의 T-019 상태, 워크플로 주석)는 T-051로 남긴다. 워크플로 파일은 고치면 운영 배포가 일어나므로 다음 이미지 변경과 함께 고친다. 배포 모델 종료(2026-11-17)에 맞춘 이행은 T-050으로 등록했다.
+- Validated: `uv run pre-commit run --all-files` 통과, `git diff --check` 통과.
+- Next: GitHub issue #36의 제목·범위를 이 결정에 맞게 고치고 닫는 일은 GitHub 쓰기 승인을 받은 뒤에 한다.

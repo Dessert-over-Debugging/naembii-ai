@@ -33,3 +33,10 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Done: dev 브랜치에 커밋해 push했다(origin/dev fast-forward). main 병합과 배포는 하지 않았다.
 - Validated: dev push CI 실행 40288910457 성공. pre-commit, AsyncAPI 생성 drift 검사, 공식 AsyncAPI CLI 6.0.2 검증, mypy, pytest가 모두 통과했다.
 - Next: main 병합 시점은 사용자가 정한다(T-041 배포 경로 변경 뒤에는 main 병합이 곧 운영 배포). iOS·Android 구현은 별도로 남는다.
+
+## 2026-10-27T00:39:24+0900 운영 배포 완료
+
+- Done: 서버 구현(PR #48)이 main 빌드 `d14984d`에 담겨 `naembii-ai-prod:10`으로 운영에 배포됐다. 첫 자동 배포는 태스크 정의 태그 누락으로 실패했고(T-041), 워크플로를 고친 뒤 다시 배포했다. 배포 검증은 T-041 progress와 deploy/README §13에 있다.
+- Note: 사용자가 Google 호출을 최소화하라고 해서 운영에서 실제 음성으로 대기 전환을 시험하지는 않았다. 서버 동작의 근거는 같은 소스의 main CI(40349502503) 테스트와 2026-10-26 실모델 평가다.
+- Decided: 서버 범위는 완료로 닫는다. iOS·Android 처리는 사용자 결정으로 나중에 하며 T-049로 나눴다. 그때까지 구버전 앱은 `UNSUPPORTED_COMMAND`를 회신하고, 서버는 그 응답을 내보내지 않으며, 앱은 기존 follow-up 창이 끝나면 대기로 돌아간다(ADR-0008).
+- Next: 배포 모델 `gemini-3.1-flash-live-preview`가 2026-11-17에 종료되므로 `gemini-3.8-live`로 옮길 때 대기 전환 평가를 다시 한다(T-050).

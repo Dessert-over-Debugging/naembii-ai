@@ -13,7 +13,7 @@ Naembii AI는 사용자의 말을 실시간으로 이해하고, 현재 레시피
 [![FastAPI](https://img.shields.io/badge/FastAPI-realtime-009688?style=flat-square&logo=fastapi&logoColor=white)](src/naembii_ai/api/app.py)
 [![Google ADK](https://img.shields.io/badge/Google_ADK-Gemini_Live-4285F4?style=flat-square&logo=google&logoColor=white)](src/naembii_ai/modules/cooking_assistant)
 [![AWS](https://img.shields.io/badge/AWS-ECS_Fargate-FF9900?style=flat-square&logo=amazonwebservices&logoColor=white)](deploy/README.md)
-[![Development](https://img.shields.io/badge/development-online-2EA44F?style=flat-square)](#현재-상태)
+[![Production](https://img.shields.io/badge/production-online-2EA44F?style=flat-square)](#현재-상태)
 
 [서비스 흐름](#서비스-흐름) · [빠른 시작](#빠른-시작) · [환경과 설정](#환경과-설정) · [배포](#배포) · [문서](#문서)
 
@@ -191,8 +191,8 @@ curl http://127.0.0.1:8000/readyz
 | **production** | prod 전용 ECS 설정 + prod 전용 SSM 경로 | AWS ECS Fargate | 실제 사용자 트래픽 |
 
 운영 환경 주소는 [https://ai.naembii.com](https://ai.naembii.com)입니다. AI 개발
-환경(`ai-dev.naembii.com`)은 2026-10-26부터 꺼 두었습니다(서비스 0개). `main`에 이미지 입력이 바뀌는
-커밋이 들어가면 CI가 이미지를 한 번 빌드해 그 digest를 운영에 바로 배포합니다
+환경(`ai-dev.naembii.com`)은 2026-10-26부터 꺼 두었습니다(서비스 desired 0, 리소스 유지). `main`에 이미지 입력이나 배포
+워크플로가 바뀌는 커밋이 들어가면 CI가 이미지를 한 번 빌드해 그 digest를 운영에 바로 배포합니다
 (ADR 0009). 리소스와 배포 규칙은 [deploy/README.md](deploy/README.md)를 따릅니다.
 
 배포 환경의 비밀값은 애플리케이션이 SSM을 직접 조회하지 않습니다. ECS가 Task를
@@ -268,11 +268,11 @@ uv run mypy src
 ```
 
 이 스크립트는 clean worktree, 커밋 SHA 태그, 테스트, ECR 설정, CPU 플랫폼을
-검증합니다. 이미지 push 이후의 ECS Task Definition 개정과 서비스 롤아웃은 운영자가
-배포 시점을 선택해 진행합니다.
+검증합니다. `main`에 이미지 입력이 바뀌는 커밋이 병합되면 CI가 이 스크립트로
+빌드·푸시하고, 같은 digest로 운영 태스크 정의 개정과 서비스 롤아웃까지 합니다(ADR 0009).
 
-- development와 production은 `production` Docker target의 같은 검증된 이미지
-  digest를 사용할 수 있습니다.
+- production은 main CI가 한 번 빌드한 `production` Docker target digest를 그대로
+  씁니다. development는 2026-10-26부터 중지했습니다.
 - 하네스가 포함된 `internal-test` 이미지는 개발·운영 환경으로 승격하지 않습니다.
 - `latest` 대신 immutable 커밋 태그와 digest를 사용합니다.
 
@@ -285,9 +285,9 @@ uv run mypy src
 | :--- | :--- |
 | 실시간 음성 런타임, 토큰 검증, Backend bootstrap 어댑터, Client UI 명령 | ✅ AI 구현 완료 |
 | 구조화 로그, 안전한 배포 로그, Langfuse 추적 어댑터 | ✅ 구현 완료 |
-| AWS development 인프라와 상태 확인 endpoint | ✅ 배포·정상 응답 확인 (2026-08-04) |
+| AWS development 환경 | ⏸️ 2026-10-26부터 중지(desired 0, 리소스 유지 — ADR 0009) |
 | 실제 Backend bootstrap 인증 및 Client 연결 전체 흐름 | 🚧 팀 간 통합 진행 중 |
-| production 환경 | ⏳ 미배포 — dev 검증 후 동일 이미지 digest 승격 예정 |
+| production 환경 | ✅ 운영 중 — `main` 머지 시 CI가 빌드한 digest를 자동 배포 (ADR 0009) |
 
 기능별 작업 현황과 남은 항목은 [작업 목록](docs/tasks.md)에서 관리합니다.
 
