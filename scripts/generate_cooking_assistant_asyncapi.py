@@ -222,7 +222,8 @@ def build_asyncapi_document() -> dict[str, Any]:
             "title": "Naembii Cooking Assistant Realtime API",
             # 1.1.0: 폐기된 SwaggerHub 1.0.0 등록본과 구분되는 코드 생성 재기준선입니다.
             # (세션 ID 제약 완화, 종료 코드·런타임 의미 공개, 관측 가능한 동작으로 서술 정정)
-            # 1.2.0: 호출어 대기로 돌아가는 assistant.standby 명령 추가(하위 호환 확장).
+            # 1.2.0: 호출어 대기로 돌아가는 assistant.standby 명령 추가(하위 호환 확장),
+            # 꺼 둔 개발 서버 항목 삭제.
             "version": "1.2.0",
             "description": (
                 "Naembii Client와 AI 서비스가 실시간 요리 음성·화면 명령을 교환하는 "
@@ -236,13 +237,8 @@ def build_asyncapi_document() -> dict[str, Any]:
                 ),
             },
         },
+        # AI 개발 서비스는 2026-10-26부터 꺼져 있어 서버 목록에서 뺐습니다(ADR 0009).
         "servers": {
-            "development": {
-                "host": "ai-dev.naembii.com",
-                "protocol": "wss",
-                "description": "개발 클라이언트 통합 검증 환경입니다.",
-                "security": [{"$ref": "#/components/securitySchemes/userAccessToken"}],
-            },
             "production": {
                 "host": "ai.naembii.com",
                 "protocol": "wss",

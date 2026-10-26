@@ -188,12 +188,12 @@ curl http://127.0.0.1:8000/readyz
 | 환경 | 설정·비밀 주입 | 실행 위치 | 용도 |
 | :--- | :--- | :--- | :--- |
 | **local** | `config.local.yaml` + `.env` | 개발자 PC, `uv run` | 빠른 개발·디버깅과 하네스 테스트 |
-| **development** | ECS 일반 환경변수 + SSM Parameter Store | AWS ECS Fargate | 실제 dev Backend·Client 통합 검증 |
-| **production** | prod 전용 ECS 설정 + prod 전용 SSM 경로 | 별도 AWS 리소스 | development에서 검증한 동일 이미지 digest 승격 |
+| **production** | prod 전용 ECS 설정 + prod 전용 SSM 경로 | AWS ECS Fargate | 실제 사용자 트래픽 |
 
-개발 환경은 [https://ai-dev.naembii.com](https://ai-dev.naembii.com)에 배포되어
-있습니다. production 환경은 아직 배포하지 않았으며, 준비할 때는 dev와 클러스터,
-서비스, ALB, 보안 그룹, 로그 그룹, 도메인, SSM 경로를 각각 분리합니다.
+운영 환경 주소는 [https://ai.naembii.com](https://ai.naembii.com)입니다. AI 개발
+환경(`ai-dev.naembii.com`)은 2026-10-26부터 꺼 두었습니다(서비스 0개). `main`에 이미지 입력이 바뀌는
+커밋이 들어가면 CI가 이미지를 한 번 빌드해 그 digest를 운영에 바로 배포합니다
+(ADR 0009). 리소스와 배포 규칙은 [deploy/README.md](deploy/README.md)를 따릅니다.
 
 배포 환경의 비밀값은 애플리케이션이 SSM을 직접 조회하지 않습니다. ECS가 Task를
 시작할 때 IAM execution role로 SecureString을 읽어 컨테이너 환경변수로 주입합니다.

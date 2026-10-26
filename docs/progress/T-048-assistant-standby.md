@@ -27,3 +27,9 @@ Append-only 실행 기록. 끝에만 추가하고 과거 엔트리는 수정하�
 - Done: Provider가 말 턴을 나눠 보내는 중에 사용자가 호출어로 다시 말하면 숨긴 작별 인사의 남은 자막이 나갈 수 있었다. 브리지 begin_utterance가 수명주기의 진행 중 응답을 받아, 대기 전환 무음 중이면 그 응답을 끝날 때까지 계속 막게 했다(인자 response_in_progress를 open_interaction_id로 바꿈). 계약 문서·AsyncAPI 문구·ADR-0008에 반영했다.
 - Validated: 세 가지 보호를 하나씩 지운 변이에서 새 테스트가 각각 실패하고 원본 복원을 확인했다. `uv run pytest -q -p no:cacheprovider` 477 passed, `uv run mypy src` 42 source files 이상 없음, `uv run pre-commit run --all-files` 통과, AsyncAPI 재생성 후 drift 없음.
 - Next: dev 브랜치 커밋·push와 CI 확인.
+
+## 2026-10-26T16:59:51+0900 dev 브랜치 반영과 CI
+
+- Done: dev 브랜치에 커밋해 push했다(origin/dev fast-forward). main 병합과 배포는 하지 않았다.
+- Validated: dev push CI 실행 40288910457 성공. pre-commit, AsyncAPI 생성 drift 검사, 공식 AsyncAPI CLI 6.0.2 검증, mypy, pytest가 모두 통과했다.
+- Next: main 병합 시점은 사용자가 정한다(T-041 배포 경로 변경 뒤에는 main 병합이 곧 운영 배포). iOS·Android 구현은 별도로 남는다.

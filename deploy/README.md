@@ -9,7 +9,7 @@ DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용�
 
 - 적용 리전: `ap-northeast-2` (서울)
 - 현재 AWS 계정: `348425780075`
-- 마지막 실제 상태 확인: `2026-10-17` — 최신 AI 자동 확장 상태는 §12 참조
+- 마지막 실제 상태 확인: `2026-10-26` — AI dev 중지와 main→production 배포 전환은 §13, 자동 확장은 §12 참조
 - 비밀값은 이 문서, Git, 이미지, 태스크 정의의 일반 환경변수에 기록하지 않는다.
 - AWS 리소스 생성·변경·삭제와 실제 배포는 사용자 명시 승인 후에만 수행한다.
 
@@ -31,8 +31,8 @@ DNS 전환 및 검증 절차의 운영 정본**이다. 반복 배포 시 적용�
 | --- | --- | --- | --- | --- | --- |
 | local | 개인 개발·디버깅 | `local` | 로컬 소스 또는 `production` 로컬 빌드 | `http://127.0.0.1:8000` | 명시한 로컬 harness 또는 dev Backend |
 | internal-test | iOS/통합 테스트용 harness | 현재 `development` | `naembii-ai-internal-test` 저장소의 `internal-test` 이미지 | 전용 ALB; canonical 도메인 미할당 | 같은 Task의 `http://127.0.0.1:8800` harness |
-| development | 실제 dev Backend와 통합하는 공유 개발 서버 | `development` | `naembii-ai` 저장소의 `production` 이미지 | `https://ai-dev.naembii.com` | `https://api-dev.naembii.com` |
-| production | 실제 사용자 트래픽 | `production` | development에서 검증한 **동일 digest** | `https://ai.naembii.com` | `https://api.naembii.com` |
+| development | 2026-10-26부터 중지(서비스 0개, 배포 없음 — §13) | `development` | 마지막 배포 이미지 유지 | `https://ai-dev.naembii.com`(응답 없음) | `https://api-dev.naembii.com` |
+| production | 실제 사용자 트래픽 | `production` | main CI가 빌드한 digest(§5) | `https://ai.naembii.com` | `https://api.naembii.com` |
 
 `ai-dev.naembii.com`과 `ai.naembii.com`은 같은 AI ALB를, `api-dev.naembii.com`과
 `api.naembii.com`은 같은 Backend ALB를 가리킨다. 환경별 트래픽은 DNS 레코드를
@@ -129,52 +129,36 @@ push 시 이미지 스캔은 2026-08-09부터 켜져 있다 — 레지스트리 
 검증한다. 태스크 정의에는 태그보다 ECR digest를 넣어 실행 이미지가 바뀌지 않게
 고정한다.
 
-production 배포는 development에서 검증한 digest를 **다시 빌드하지 않고** 그대로
-사용한다. 다시 빌드하면 같은 소스처럼 보여도 다른 산출물이 될 수 있어 승격 근거가
-사라진다.
+production 배포는 main CI가 한 번 빌드한 digest를 그대로 사용하며 같은 커밋을
+다시 빌드하지 않는다. 다시 빌드하면 같은 소스처럼 보여도 다른 산출물이 될 수 있다.
 
-### CI 자동 빌드와 development 롤아웃 (GitHub Actions)
+### CI 자동 빌드와 production 롤아웃 (GitHub Actions)
 
-2026-08-09부터 `main`에 이미지 입력(`src/`, `pyproject.toml`, `uv.lock`,
+2026-10-26부터 `main`에 이미지 입력(`src/`, `pyproject.toml`, `uv.lock`,
 `config.yaml`, `deploy/`, `.dockerignore`)이 바뀌는 push가 도착하면
 `.github/workflows/build-and-deploy.yml`이 빌드·푸시 후 **같은 digest를
-development 환경에 롤아웃**한다. main 머지가 곧 개발자의 dev 롤아웃 시점
-결정이다(ADR 0004). production 롤아웃은 이 워크플로가 하지 않는다.
+production 환경에 롤아웃**한다. main 머지가 곧 production 롤아웃 시점 결정이다
+(ADR 0009, ADR 0004 대체). 2026-08-09~2026-10-26에는 같은 워크플로가
+development에 롤아웃했다. `dev` 브랜치 push는 CI 검사만 하고 배포하지 않는다.
 
 - AWS 인증은 IAM 사용자 `naembii-ai-ci`의 액세스 키를 GitHub 리포 Secrets
   (`AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY`)로 주입해 쓴다. 원래 설계는
   OIDC였지만, 이 계정을 통제하는 Innovation Sandbox SCP가 STS
   (`AssumeRoleWithWebIdentity`)를 조직 수준에서 거부해 계정 안에서는 풀 수
   없음을 2026-08-09 첫 실행 실패와 CloudTrail 거부로 확인했다.
+- 빌드 잡은 `naembii-ai-ci`, 롤아웃 잡은 prod 전용 `naembii-ai-ci-prod`
+  (Secrets `PROD_AWS_ACCESS_KEY_ID`·`PROD_AWS_SECRET_ACCESS_KEY`)를 쓴다.
 - `naembii-ai-ci` 사용자 권한은 두 인라인 정책뿐이다: `naembii-ai` 저장소
-  조회·푸시(`naembii-ai-internal-test`에는 푸시 불가), dev 서비스 조회·갱신 +
-  태스크 정의 조회·등록 + dev execution role `iam:PassRole`(ECS tasks 한정).
+  조회·푸시(`naembii-ai-internal-test`에는 푸시 불가)와, 지금은 쓰지 않는 dev
+  서비스 조회·갱신 + 태스크 정의 조회·등록 + dev execution role `iam:PassRole`.
   production 리소스에는 어떤 권한도 없다.
+- `naembii-ai-ci-prod` 권한(`ecs-promote-prod`): prod 서비스 조회·갱신, 태스크 정의
+  조회·등록, prod 역할 `iam:PassRole`(ECS tasks 한정), digest 조회, 지금은 쓰지 않는
+  dev 서비스 읽기. 태스크 정의가 prod task role(§12)을 담으므로 PassRole 대상에
+  execution role과 task role이 **모두** 있어야 한다(§13).
 - 장기 키의 트레이드오프: Free 플랜 private 리포라 Secrets를 브랜치로 제한할
   수 없고 키 회전은 수동이다. 키 회전 시 새 액세스 키 발급 → Secrets 갱신 →
   옛 키 비활성화 순서로 한다.
-
-### production 승격 (수동 버튼)
-
-production 롤아웃은 자동 트리거가 없다. Actions 탭의 `Promote to Production`
-워크플로를 사람이 실행(`Run workflow` + 버전 `vX.Y.Z` 입력)할 때만 돈다
-(`.github/workflows/promote-prod.yml`).
-
-- 실행 전제: §9-B의 기능 검증 6·7(WebSocket 왕복)을 development에서 사람이
-  마친 상태여야 한다. 워크플로가 대신 확인하지 못한다.
-- 승격 후보는 버튼 시점에 development가 **실행 중인** digest다. 사람이
-  digest를 입력하지 않으며, dev가 롤아웃 중이거나 prod가 이미 같은 digest면
-  멈춘다. 재빌드는 없다(§5의 승격 불변식).
-- 성공 기준은 dev와 동일: circuit breaker 롤백 켠 안정화 대기 → PRIMARY가 새
-  revision인지 확인 → canonical 호스트 `/healthz`·`/readyz`.
-- 성공하면 승격된 이미지의 커밋에 git tag를 달고 GitHub Release를 자동
-  생성한다(`--generate-notes`). Releases 목록이 곧 production 배포 이력이다.
-- AWS 권한은 prod 전용 IAM 사용자 `naembii-ai-ci-prod`
-  (Secrets `PROD_AWS_ACCESS_KEY_ID`·`PROD_AWS_SECRET_ACCESS_KEY`)로,
-  dev 파이프라인 사용자(`naembii-ai-ci`)와 분리한다. 권한: prod 서비스
-  조회·갱신, 태스크 정의 조회·등록, prod execution role
-  `iam:PassRole`(ECS tasks 한정), dev 서비스 읽기(승격 후보 확인),
-  digest→커밋 태그 조회. dev 서비스 갱신 권한은 없다.
 - OIDC 자원(자격 증명 공급자, `naembii-ai-ci-ecr-push-role`,
   `naembii-ai-ci-dev-deploy-role`)은 2026-08-09 사용자 결정으로 삭제했다.
   SCP가 STS를 허용하게 되면 OIDC 구성을 새로 만들어 되돌린다(설정 내용은
@@ -183,6 +167,13 @@ production 롤아웃은 자동 트리거가 없다. Actions 탭의 `Promote to P
   digest 하나만 바꾼다. 같은 digest면 재배포하지 않는다. circuit breaker
   롤백을 켠 채 안정화를 기다린 뒤, PRIMARY가 새 revision인지와
   `/healthz`·`/readyz`를 확인해야 성공이다.
+
+### production 승격 (수동 버튼) — 2026-10-26 삭제
+
+`.github/workflows/promote-prod.yml`은 development가 실행 중인 digest를 읽어 production에
+올리는 구조라, development를 멈춘 뒤에는 쓸 수 없어 삭제했다(ADR 0009). 그 워크플로가
+만들던 git tag·GitHub Release(마지막 `v0.2.1`)도 더는 자동으로 생기지 않는다. 배포 이력은
+Actions 실행, ECS 배포 이력, 커밋 태그가 붙은 ECR 이미지로 확인한다.
 
 ## 6. 설정과 비밀값 규칙
 
@@ -386,6 +377,9 @@ production 기본값으로 복사하지 않는다.
 
 ## 9. 반복 배포 절차
 
+2026-10-26부터 production 배포는 main 머지가 시작한다(§5). 아래 A는 development를 다시
+켤 때만 쓰고, D는 main 머지 전 확인 목록으로 읽는다.
+
 ### A. development에 새 버전 배포
 
 1. 배포할 커밋과 변경 범위를 확정하고 검증을 통과시킨다.
@@ -424,7 +418,7 @@ production 기본값으로 복사하지 않는다.
 
 ### D. production 승격
 
-1. development에서 기능 검증까지 통과한 **동일 image digest**를 선택한다.
+1. main CI가 빌드한 image digest를 쓴다. 기능 검증은 머지 전 CI·로컬 하네스·실모델 확인으로 한다.
 2. production 전용 클러스터/서비스/태스크 정의/TG/Task SG/SSM/log group과,
    명시적으로 승인한 공유 ALB·VPC 경계를 사용한다.
 3. production Backend URL, JWT secret 및 service credential을 별도로 확인한다.
@@ -500,3 +494,26 @@ YYYY-MM-DD / environment / commit / image digest / task revision
 
 최종 실행 상태·정책·경보·자동 축소 증거는
 [운영 검증 snapshot](../docs/progress/artifacts/ai-autoscaling-2026-10-17.json)에 저장한다.
+
+## 13. 2026-10-26 AI development 중지와 main→production 배포 전환
+
+사용자가 비용을 줄이려고 AI development 서비스를 desired 0으로 내렸고, main 머지가 곧
+production 배포가 되도록 파이프라인을 바꿨다(ADR 0009, T-041). 리소스는 지우지 않았다.
+
+| 항목 | 상태(2026-10-26 읽기 전용 확인) |
+| --- | --- |
+| `naembii-ai-dev` 서비스 | ACTIVE, desired 0 / running 0, 마지막 태스크 정의 `naembii-ai-dev:16` |
+| 남겨 둔 dev 리소스 | 대상 그룹, 공유 ALB HTTPS default 규칙(→ 대상 없는 dev 대상 그룹), `ai-dev.naembii.com` alias, Task SG, dev 역할 2개, 경보 2개, 로그 그룹, SSM |
+| backend dev와 공유 | 클러스터 `naembii-dev`(`naembii-be-dev` 실행 중), SSM `/naembii/dev/jwt-secret`·`/naembii/dev/ai-service-credential`·`/naembii/dev/google-api-key` |
+| AI dev 전용 SSM | `/naembii/dev/langfuse-secret-key`, `/naembii/dev/langfuse-session-pseudonym-key` |
+
+- AI dev를 나중에 실제로 지우더라도 backend dev와 공유하는 클러스터와 SSM 세 개는 남긴다.
+- 중지된 동안 `ai-dev.naembii.com`은 대상이 없는 대상 그룹으로 가서 응답하지 않는다.
+  `ai.naembii.com`은 priority 10 Host 규칙으로 production 대상 그룹에 간다.
+- 파이프라인: `main` push(이미지 입력 변경) → `naembii-ai-ci`로 빌드·ECR 푸시 →
+  `naembii-ai-ci-prod`로 prod 롤아웃. `promote-prod.yml`은 삭제했다.
+- 확인한 권한 공백: `naembii-ai-ci-prod`의 `iam:PassRole` 대상에 prod execution role만 있고,
+  T-047에서 붙인 `naembii-ai-prod-task-role`이 없다(정책 문서 확인, IAM 정책 시뮬레이션
+  `implicitDeny`). 새 revision 등록이 task role을 넘기므로 이대로는 자동 롤아웃이 태스크 정의
+  등록에서 실패한다. 서비스 갱신 전에 멈추므로 운영 영향은 없다. main 병합 전에 PassRole
+  대상에 task role을 추가해야 한다.

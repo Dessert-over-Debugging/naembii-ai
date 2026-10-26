@@ -1,6 +1,8 @@
 # Operate AI service auto scaling
 
-Task: T-047. Approved production bounds: one to five tasks. Development stays at one task for image verification.
+Task: T-047. Approved production bounds: one to five tasks. The AI development
+service has run zero tasks since 2026-10-26 (ADR 0009); production is the only
+running environment.
 
 ## Runtime behavior
 
@@ -57,13 +59,15 @@ Development and production use separate task roles. Each role permits only
 `ecs:GetTaskProtection` and `ecs:UpdateTaskProtection` on task ARNs in its own
 cluster, with `aws:ResourceTag/naembii:service` matching its AI service name.
 The exact policies are `task-protection-dev.json` and `task-protection-prod.json`.
+The production CI user must be allowed to pass both production roles, because a
+new task definition revision carries the task role.
 Execution-role secret permissions are not copied into task roles.
 
 Set the service tag on each task definition and set service `propagateTags` to
 `TASK_DEFINITION`. Missing tags cause protection to fail and prevent readiness.
-Build one production image, verify it in development, and promote the same
-digest to production. Active protected tasks may delay future rolling updates;
-do not force protection off merely to finish a deployment.
+A `main` merge builds one production image and rolls the same digest out to
+production (ADR 0009). Active protected tasks may delay rolling updates; do not
+force protection off merely to finish a deployment.
 
 Future images must retain this implementation. Deploying an older source
 revision would remove connection metrics and admission protection while AWS

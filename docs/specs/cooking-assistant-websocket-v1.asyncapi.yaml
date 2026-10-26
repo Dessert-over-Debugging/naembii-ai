@@ -11,12 +11,6 @@ info:
     description: 이벤트 순서와 생명주기 의미를 포함한 저장소 계약 문서
     url: https://github.com/Dessert-over-Debugging/naembii-ai/blob/main/docs/contracts/cooking-assistant-websocket-v1.md
 servers:
-  development:
-    host: ai-dev.naembii.com
-    protocol: wss
-    description: 개발 클라이언트 통합 검증 환경입니다.
-    security:
-    - $ref: '#/components/securitySchemes/userAccessToken'
   production:
     host: ai.naembii.com
     protocol: wss

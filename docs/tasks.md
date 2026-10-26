@@ -7,6 +7,8 @@
 
 - [ ] T-048 호출어 대기 전환 도구 `assistant.standby`와 서버 무음 — 모델이 대화를 마치려는 뜻을 판단해 호출하고, 서버는 발행 순간부터 결과와 무관하게 그 응답과 다음 발화 전까지 음성·자막을 보내지 않음, WebSocket 계약 1.2.0·ADR-0008, 477 tests·실제 Gemini 10개 시나리오 통과·독립 리뷰 반영, dev 브랜치 반영·main 미병합, iOS·Android 구현 대기, progress: [docs/progress/T-048-assistant-standby.md](progress/T-048-assistant-standby.md)
 
+- [ ] T-041 AI dev 환경 삭제와 main 머지 시 prod 자동 배포 — 사용자 결정(2026-10-26)으로 dev 서버 자동 배포안 대신 AI dev를 없애고 main 머지를 곧바로 prod 배포로 전환, dev 서비스는 사용자가 desired 0으로 중지(리소스 유지), 워크플로·ADR-0009(ADR-0004 대체)·문서 반영, prod CI 사용자 task role PassRole 추가 대기(main 병합 전 필수), issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)(범위 갱신 필요), progress: [docs/progress/T-041-retire-dev-deploy-main.md](progress/T-041-retire-dev-deploy-main.md)
+
 ## Next
 
 - [ ] T-047 AI 운영 자동 확장 1~5개와 음성 연결 종료 보호 — 운영 반영·455 tests·실제 2→1 자동 축소 검증 완료(dev:16/prod:8), 소스는 dev 브랜치 커밋·main 미병합이며 독립 MCP 검토 미실행(도구 미연결), progress: [docs/progress/T-047-ai-autoscaling.md](progress/T-047-ai-autoscaling.md)
@@ -21,7 +23,6 @@
 - [ ] T-017 준비 단계 전체에서 종료 요청 관측 — T-015가 업스트림 대기 구간을 해결했지만 backend bootstrap 호출 구간(최대 request_timeout_seconds)은 여전히 `assistant.close`·연결 해제를 관측하지 못함. 같은 race 패턴을 bootstrap에도 적용할지 결정
 - [ ] T-016 ADK 세션 메모리 성장 대응 — ADK 2.5.0이 입력 오디오를 세션 내내 무제한 리스트에 캐시하고(`flows/llm_flows/audio_cache_manager.py`의 `input_realtime_cache`), `send_content`로 넣는 텍스트도 `append_event`로 세션 이벤트 목록에 계속 쌓임(`base_llm_flow.py`의 live 요청 처리). 후자는 발화마다 약 48자로 오디오·응답 이벤트에 비해 미미하지만 상한이 없다는 성질은 같음. SDK 업그레이드 추적 또는 live 연결 주기적 갱신 정책으로 세션 메모리 상한 확보, issue: [GitHub #12](https://github.com/Dessert-over-Debugging/naembii-ai/issues/12)
 - [ ] T-010 종료 경로 완성(assistant.close·SIGTERM drain) — issue: [GitHub #5](https://github.com/Dessert-over-Debugging/naembii-ai/issues/5)
-- [ ] T-041 CI/CD 브랜치 전략 재구성 — dev 머지 시 dev 자동 배포, main 머지 시 검증된 digest의 prod 자동 승격으로 전환, issue: [GitHub #36](https://github.com/Dessert-over-Debugging/naembii-ai/issues/36)
 - [ ] T-042 영상 seek 후 요리 단계 동기화 협의 — player state 소유자인 클라이언트와 타임라인·단계 매핑 및 책임을 합의한 뒤 계약화, issue: [GitHub #20](https://github.com/Dessert-over-Debugging/naembii-ai/issues/20)
 - [ ] T-043 prod 이미지 ECR 취약점 재검토 — 실제 승격 대상 digest의 최신 스캔·도달 가능성·기반 이미지 대응을 검증, issue: [GitHub #19](https://github.com/Dessert-over-Debugging/naembii-ai/issues/19)
 - [ ] T-045 계약 생성기·드리프트 게이트 견고화 — PR #39 교차 리뷰에서 수용·유예한 항목: `discriminator`라는 이름의 dict 키를 위치 불문 삭제하는 `_rewrite_definition_references` 수정(현재 tool.call·tool.result 유니온의 태그 정보가 스펙에서 빠짐), messages 딕셔너리의 이벤트 키 중복 시 조용한 덮어쓰기 가드, 오디오 포맷·제목의 모델 파생 전환, 수기 작성된 인증·호스트·close 코드 서술의 원본 교차 검증(테스트 또는 pre-commit 범위 확대), `x-*` 의미론 계약 테스트 추가, CI의 드리프트 검사 3중 중복 제거와 npm 캐시·CLI 버전 리터럴 단일화, `/v1/ai/realtime` 하드코딩 사본 정리(deploy/ecs/task-definition.json·tests 2곳) (2026-08-27)

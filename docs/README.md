@@ -9,6 +9,7 @@
   - [0006 — Cooking companion conversation scope](adr/0006-cooking-companion-conversation-scope.md)
   - [0007 — Protect live connections during scale-in](adr/0007-protect-live-connections-during-scale-in.md)
   - [0008 — Silent standby client command](adr/0008-silent-standby-client-command.md)
+  - [0009 — Retire dev and deploy main to production](adr/0009-retire-dev-and-deploy-main-to-production.md)
 - [contracts/](contracts/) — WebSocket 프로토콜·backend internal API 계약 문서
   - [Cooking Assistant WebSocket v1 정상 흐름](contracts/cooking-assistant-websocket-v1.md)
   - [Backend Internal API — AI Session Bootstrap](contracts/backend-internal-api.md)
