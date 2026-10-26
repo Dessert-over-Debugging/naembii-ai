@@ -24,7 +24,6 @@ channels:
     description: 하나의 연결에서 JSON text event와 raw PCM binary frame을 함께 교환합니다. 클라이언트가 보내는 첫 text event는 session.attach여야
       합니다. 유일한 예외로 attach 전에 assistant.close가 도착하면 서버는 정상 종료 경로(assistant.closed 송신 후 close 1000)로 처리합니다.
     servers:
-    - $ref: '#/servers/development'
     - $ref: '#/servers/production'
     messages:
       session.attach:

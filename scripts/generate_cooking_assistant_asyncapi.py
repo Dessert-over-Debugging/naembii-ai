@@ -256,10 +256,7 @@ def build_asyncapi_document() -> dict[str, Any]:
                     "예외로 attach 전에 assistant.close가 도착하면 서버는 정상 종료 경로"
                     "(assistant.closed 송신 후 close 1000)로 처리합니다."
                 ),
-                "servers": [
-                    {"$ref": "#/servers/development"},
-                    {"$ref": "#/servers/production"},
-                ],
+                "servers": [{"$ref": "#/servers/production"}],
                 "messages": channel_messages,
                 "bindings": {
                     "ws": {
