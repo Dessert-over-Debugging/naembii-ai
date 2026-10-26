@@ -2,9 +2,9 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
-from typing import NoReturn
+from typing import Any, NoReturn
 from uuid import UUID, uuid4
 
 import pytest
@@ -37,6 +37,7 @@ from naembii_ai.modules.cooking_assistant.api.v1.protocol.shared import (
     EmptyPayload,
 )
 from naembii_ai.modules.cooking_assistant.api.v1.protocol.tool_events import (
+    ToolExecutionFailed,
     ToolExecutionSucceeded,
 )
 from naembii_ai.modules.cooking_assistant.application.client_commands import (
@@ -223,6 +224,7 @@ class StubAgentSession:
         # 첫 오디오보다 앞서 나갔는지 확인하는 근거입니다.
         self.input_order: list[str] = []
         self.activity_started = asyncio.Event()
+        self.activity_ended = asyncio.Event()
         # 출력 펌프가 시작됐다는 신호입니다(수명주기가 READY 루프에 들어간 시점).
         self.outputs_started = asyncio.Event()
 
@@ -255,6 +257,7 @@ class StubAgentSession:
     def end_user_activity(self) -> None:
         self.activity_signals.append("end")
         self.input_order.append("end")
+        self.activity_ended.set()
 
     def trigger_failure(self, failure: AgentSessionError | None = None) -> None:
         """READY 이후 Provider 스트림 중단을 재현합니다."""
@@ -443,6 +446,18 @@ class RecordingTelemetry:
 
     def record_token_usage(self, usage: AgentTokenUsage) -> None:
         self.calls.append(("record_token_usage", usage.total_tokens))
+
+    def record_tool_call(
+        self,
+        *,
+        name: str,
+        arguments: Mapping[str, Any],
+        result: Mapping[str, Any],
+        interaction_id: UUID | None,
+        duration_seconds: float,
+    ) -> None:
+        del arguments, interaction_id, duration_seconds
+        self.calls.append(("record_tool_call", (name, result.get("status"))))
 
     def end_interaction(self, *, outcome: str) -> None:
         self.calls.append(("end_interaction", outcome))
@@ -1818,6 +1833,381 @@ async def test_barge_in_recalls_the_queued_tool_call_of_the_interrupted_turn() -
 
     assert outcome["error_code"] == "INTERRUPTED_BY_USER"
     assert [event for event in connection.sent_events if event.type == "tool.call"] == []
+    assert registry.active_count == 0
+
+
+def create_failed_tool_result_event(command_id: UUID, *, error_code: str) -> ToolResultEvent:
+    """클라이언트가 명령을 실행하지 못했다고 회신한 이벤트를 만듭니다."""
+    return ToolResultEvent(
+        type="tool.result",
+        payload=ToolResultPayload(
+            command_id=command_id,
+            result=ToolExecutionFailed(status="FAILED", error_code=error_code),
+            client_context=ClientContext(
+                current_step_index=1,
+                video_position_ms=2_000,
+                playback_state="PLAYING",
+                timer=None,
+            ),
+        ),
+    )
+
+
+def stream_types_of(connection: StubConnection) -> list[str]:
+    """전송 기록을 이벤트 이름과 binary_audio 표시로 바꿉니다."""
+    return [getattr(item, "type", "binary_audio") for item in connection.sent_stream]
+
+
+def count_sent(connection: StubConnection, event_type: str) -> int:
+    return sum(getattr(item, "type", None) == event_type for item in connection.sent_stream)
+
+
+async def issue_standby_in_open_turn(
+    connection: StubConnection,
+    factory: StubAgentSessionFactory,
+    *,
+    error_code: str | None = None,
+) -> Mapping[str, Any]:
+    """열린 응답에서 대기 전환을 발행하고 클라이언트 회신까지 마칩니다."""
+    session = factory.sessions[0]
+    await asyncio.wait_for(session.outputs_started.wait(), timeout=1.0)
+    bridge = factory.client_commands[0]
+    await session.output_feed.put(AgentTurnStarted())
+    bridge.observe_pending_calls(["standby-1"])
+    command = asyncio.create_task(
+        bridge.execute(call_id="standby-1", name="assistant.standby", arguments={})
+    )
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(event, "type", None) == "tool.call" for event in stream)
+    )
+    tool_call = next(event for event in connection.sent_events if event.type == "tool.call")
+    if error_code is None:
+        connection.push_event(create_tool_result_event(tool_call.payload.command_id))
+    else:
+        connection.push_event(
+            create_failed_tool_result_event(tool_call.payload.command_id, error_code=error_code)
+        )
+    return await asyncio.wait_for(command, timeout=1.0)
+
+
+async def close_ready_connection(
+    connection: StubConnection,
+    session: StubAgentSession,
+    handler_task: asyncio.Task[None],
+) -> None:
+    connection.push_event(create_close_event())
+    await session.output_feed.put(None)
+    await asyncio.wait_for(handler_task, timeout=1.0)
+
+
+async def test_standby_turn_sends_no_assistant_audio_or_transcript_after_the_call() -> None:
+    telemetry_factory = RecordingTelemetryFactory()
+    connection, factory, registry, handler_task = await start_ready_connection(
+        telemetry_factory=telemetry_factory,
+    )
+    session = factory.sessions[0]
+
+    outcome = await issue_standby_in_open_turn(connection, factory)
+    # 모델이 도구 결과를 받은 뒤 작별 인사를 해도 클라이언트로는 나가지 않습니다.
+    await session.output_feed.put(AgentAudioChunk(data=b"\x0a\x0b"))
+    await session.output_feed.put(
+        AgentTranscript(source="assistant", text="다음에 또 불러 주세요.", finished=True)
+    )
+    await session.output_feed.put(AgentTranscript(source="user", text="알았어 종료", finished=True))
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    assert outcome["status"] == "SUCCEEDED"
+    stream_types = stream_types_of(connection)
+    started_index = stream_types.index("response.started")
+    # 계약이 이미 허용하는 도구 전용 턴 모양입니다. 사용자 전사는 그대로 나갑니다.
+    assert stream_types[started_index : started_index + 4] == [
+        "response.started",
+        "tool.call",
+        "input_audio.transcript",
+        "response.completed",
+    ]
+    assert "binary_audio" not in stream_types
+    assert "response.audio.started" not in stream_types
+    assert "response.transcript" not in stream_types
+    # 클라이언트로 보내지 않은 자막도 관측에는 남깁니다.
+    assert ("assistant", "다음에 또 불러 주세요.") in telemetry_factory.created[0].values(
+        "record_transcript"
+    )
+    assert registry.active_count == 0
+
+
+async def test_speech_before_standby_stops_at_the_tool_call() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+    await asyncio.wait_for(session.outputs_started.wait(), timeout=1.0)
+    bridge = factory.client_commands[0]
+
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentAudioChunk(data=b"\x01\x01"))
+    await connection.wait_for_stream(
+        lambda stream: any(isinstance(item, AssistantAudioChunk) for item in stream)
+    )
+    bridge.observe_pending_calls(["standby-1"])
+    command = asyncio.create_task(
+        bridge.execute(call_id="standby-1", name="assistant.standby", arguments={})
+    )
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(event, "type", None) == "tool.call" for event in stream)
+    )
+    tool_call = next(event for event in connection.sent_events if event.type == "tool.call")
+    connection.push_event(create_tool_result_event(tool_call.payload.command_id))
+    await asyncio.wait_for(command, timeout=1.0)
+    await session.output_feed.put(AgentAudioChunk(data=b"\x02\x02"))
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    stream_types = stream_types_of(connection)
+    tool_call_index = stream_types.index("tool.call")
+    # 이미 나간 앞부분 음성은 되돌릴 수 없지만, tool.call 뒤로는 한 프레임도 나가지 않습니다.
+    assert audio_frames_of(connection) == [b"\x01\x01"]
+    assert "binary_audio" not in stream_types[tool_call_index:]
+    # 이미 시작한 오디오는 계약대로 끝을 알린 뒤 응답을 완료합니다.
+    assert stream_types[tool_call_index + 1 : tool_call_index + 3] == [
+        "response.audio.ended",
+        "response.completed",
+    ]
+    assert registry.active_count == 0
+
+
+async def test_old_app_failure_still_keeps_the_standby_turn_silent() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    outcome = await issue_standby_in_open_turn(
+        connection, factory, error_code="UNSUPPORTED_COMMAND"
+    )
+    # 모델이 실패를 안내해도 그 음성과 자막은 나가지 않습니다.
+    await session.output_feed.put(AgentAudioChunk(data=b"\x0c\x0d"))
+    await session.output_feed.put(
+        AgentTranscript(source="assistant", text="화면에서 직접 닫아 주세요.", finished=True)
+    )
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    assert outcome["error_code"] == "UNSUPPORTED_COMMAND"
+    stream_types = stream_types_of(connection)
+    assert "binary_audio" not in stream_types
+    assert "response.audio.started" not in stream_types
+    assert "response.transcript" not in stream_types
+    assert count_sent(connection, "response.completed") == 1
+    assert registry.active_count == 0
+
+
+async def test_split_turn_after_standby_stays_silent_until_the_next_utterance() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    await issue_standby_in_open_turn(connection, factory)
+    await session.output_feed.put(AgentTurnCompleted())
+    # Provider가 사용자 발화 없이 말 턴을 따로 보내는 경우입니다.
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentAudioChunk(data=b"\x05\x05"))
+    await session.output_feed.put(
+        AgentTranscript(source="assistant", text="네, 쉬고 있을게요.", finished=True)
+    )
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: (
+            sum(getattr(item, "type", None) == "response.completed" for item in stream) == 2
+        )
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    stream_types = stream_types_of(connection)
+    # 응답 경계는 나가지만 음성과 자막은 다음 사용자 발화 전까지 나가지 않습니다.
+    assert count_sent(connection, "response.started") == 2
+    assert "binary_audio" not in stream_types
+    assert "response.transcript" not in stream_types
+    assert registry.active_count == 0
+
+
+async def test_next_utterance_after_standby_is_heard_again() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    await issue_standby_in_open_turn(connection, factory)
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    # 호출어로 다시 부른 다음 발화의 응답은 평소처럼 들려야 합니다.
+    connection.push_event(create_utterance_started_event())
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+    connection.push_event(create_utterance_ended_event())
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentAudioChunk(data=b"\x03\x03"))
+    await session.output_feed.put(
+        AgentTranscript(source="assistant", text="네, 말씀하세요.", finished=True)
+    )
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: (
+            sum(getattr(item, "type", None) == "response.completed" for item in stream) == 2
+        )
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    assert audio_frames_of(connection) == [b"\x03\x03"]
+    assert count_sent(connection, "response.audio.started") == 1
+    assert count_sent(connection, "response.transcript") == 1
+    started = [
+        item for item in connection.sent_stream if getattr(item, "type", None) == "response.started"
+    ]
+    assert started[0].payload.interaction_id != started[1].payload.interaction_id
+    assert registry.active_count == 0
+
+
+async def test_standby_observed_while_the_user_speaks_is_not_sent() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+    await asyncio.wait_for(session.outputs_started.wait(), timeout=1.0)
+    bridge = factory.client_commands[0]
+
+    # 사용자가 말하는 동안, 말을 시작하기 전 턴의 대기 전환이 늦게 관측됩니다.
+    connection.push_event(create_utterance_started_event())
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+    bridge.observe_pending_calls(["standby-old"])
+    await session.output_feed.put(AgentTurnStarted())
+    outcome = await asyncio.wait_for(
+        bridge.execute(call_id="standby-old", name="assistant.standby", arguments={}),
+        timeout=1.0,
+    )
+    connection.push_event(create_utterance_ended_event())
+    await session.output_feed.put(AgentAudioChunk(data=b"\x04\x04"))
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    assert outcome["error_code"] == "INTERRUPTED_BY_USER"
+    assert count_sent(connection, "tool.call") == 0
+    # 방금 시작한 발화의 응답은 무음이 되지 않습니다.
+    assert audio_frames_of(connection) == [b"\x04\x04"]
+    assert registry.active_count == 0
+
+
+async def test_standby_after_a_finished_utterance_is_sent_and_silences_the_turn() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+    await asyncio.wait_for(session.outputs_started.wait(), timeout=1.0)
+    bridge = factory.client_commands[0]
+
+    # 실제 흐름입니다. 사용자가 "알았어 종료"를 말하고 발화를 닫은 뒤 모델이 호출합니다.
+    connection.push_event(create_utterance_started_event())
+    connection.push_event(ClientAudioChunk(data=b"\x01\x02"))
+    connection.push_event(create_utterance_ended_event())
+    await asyncio.wait_for(session.activity_ended.wait(), timeout=1.0)
+    await session.output_feed.put(AgentTurnStarted())
+    bridge.observe_pending_calls(["standby-1"])
+    command = asyncio.create_task(
+        bridge.execute(call_id="standby-1", name="assistant.standby", arguments={})
+    )
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(event, "type", None) == "tool.call" for event in stream)
+    )
+    tool_call = next(event for event in connection.sent_events if event.type == "tool.call")
+    connection.push_event(create_tool_result_event(tool_call.payload.command_id))
+    outcome = await asyncio.wait_for(command, timeout=1.0)
+    await session.output_feed.put(AgentAudioChunk(data=b"\x0a\x0b"))
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    # 발화 종료가 브리지에 전달돼야 이 정상 호출이 발화 중 관측으로 거절되지 않습니다.
+    assert outcome["status"] == "SUCCEEDED"
+    assert "binary_audio" not in stream_types_of(connection)
+    assert registry.active_count == 0
+
+
+async def test_frames_after_a_yield_inside_one_chunk_stop_at_the_tool_call() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection(
+        max_binary_frame_bytes=2,
+    )
+    session = factory.sessions[0]
+    await asyncio.wait_for(session.outputs_started.wait(), timeout=1.0)
+    bridge = factory.client_commands[0]
+
+    # 대기 전환이 response.started를 기다리게 둡니다.
+    bridge.observe_pending_calls(["standby-1"])
+    command = asyncio.create_task(
+        bridge.execute(call_id="standby-1", name="assistant.standby", arguments={})
+    )
+    await asyncio.sleep(0)
+    # 펌프가 두 출력을 연달아 처리하게 넣습니다. response.audio.started를 넣고 양보하는
+    # 사이에 대기 전환이 나가므로, 같은 조각의 프레임은 프레임마다 다시 확인해야 막힙니다.
+    session.output_feed.put_nowait(AgentTurnStarted())
+    session.output_feed.put_nowait(AgentAudioChunk(data=b"\x01\x01\x02\x02\x03\x03"))
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(event, "type", None) == "tool.call" for event in stream)
+    )
+    tool_call = next(event for event in connection.sent_events if event.type == "tool.call")
+    connection.push_event(create_tool_result_event(tool_call.payload.command_id))
+    await asyncio.wait_for(command, timeout=1.0)
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: any(getattr(item, "type", None) == "response.completed" for item in stream)
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    stream_types = stream_types_of(connection)
+    assert "binary_audio" not in stream_types[stream_types.index("tool.call") :]
+    assert registry.active_count == 0
+
+
+async def test_hidden_split_turn_stays_silent_after_a_wake_word_barge_in() -> None:
+    connection, factory, registry, handler_task = await start_ready_connection()
+    session = factory.sessions[0]
+
+    await issue_standby_in_open_turn(connection, factory)
+    await session.output_feed.put(AgentTurnCompleted())
+    # Provider가 따로 보낸 말 턴(숨겨야 하는 작별 인사)이 흐르는 중입니다.
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentAudioChunk(data=b"\x05\x05"))
+    await session.output_feed.join()
+    # 앱이 대기 화면에서 호출어를 듣고 새 발화를 시작합니다.
+    connection.push_event(create_utterance_started_event())
+    await asyncio.wait_for(session.activity_started.wait(), timeout=1.0)
+    barge_in_index = len(connection.sent_stream)
+    # Provider가 새 발화를 처리하기 전까지 흘러온 작별 인사의 나머지입니다.
+    await session.output_feed.put(AgentAudioChunk(data=b"\x06\x06"))
+    await session.output_feed.put(
+        AgentTranscript(source="assistant", text="네, 쉬고 있을게요.", finished=True)
+    )
+    await session.output_feed.put(AgentTurnInterrupted())
+    connection.push_event(create_utterance_ended_event())
+    # 새 발화의 답은 평소처럼 들립니다.
+    await session.output_feed.put(AgentTurnStarted())
+    await session.output_feed.put(AgentAudioChunk(data=b"\x07\x07"))
+    await session.output_feed.put(AgentTurnCompleted())
+    await connection.wait_for_stream(
+        lambda stream: (
+            sum(getattr(item, "type", None) == "response.completed" for item in stream) == 2
+        )
+    )
+    await close_ready_connection(connection, session, handler_task)
+
+    after_barge_in = stream_types_of(connection)[barge_in_index:]
+    assert audio_frames_of(connection) == [b"\x07\x07"]
+    assert after_barge_in.count("response.audio.started") == 1
+    assert "response.transcript" not in after_barge_in
     assert registry.active_count == 0
 
 

@@ -216,6 +216,40 @@ def test_instruction_requires_confirmed_success_and_honest_failure_guidance() ->
     assert "반복하지 않습니다" in instruction
 
 
+def _flatten(text: str) -> str:
+    """줄바꿈 위치와 상관없이 문장을 비교하도록 공백을 하나로 모읍니다."""
+    return " ".join(text.split())
+
+
+def test_instruction_judges_standby_by_intent_and_keeps_its_response_silent() -> None:
+    instruction = build_system_instruction(create_prompt_context())
+    # 다른 절이 이 절을 이름으로 가리키므로 절 제목 줄로 찾습니다.
+    standby = _flatten(
+        instruction[instruction.index("\n[대기 전환]\n") : instruction.index("\n[안전 원칙]\n")]
+    )
+
+    # 정해진 낱말 목록이 아니라 뜻으로 판단하게 합니다.
+    assert "정해진 낱말이 아니라 말의 뜻과 대화 흐름으로 판단합니다" in standby
+    assert "먼저 말하지 말고 곧바로 assistant.standby를 호출합니다" in standby
+    assert "결과가 성공이든 실패든 그 뒤에 아무 말도 하지 않습니다" in standby
+    assert "assistant.standby는 마지막에 호출합니다" in standby
+    # 대상이 있는 종료 표현과 대화를 끝내자는 뜻이 아닌 말은 대기 전환이 아닙니다.
+    assert "'타이머 종료해줘'는 타이머 취소" in standby
+    assert "'요리 끝났어', '잠깐만', '알았어', '응', '고마워'" in standby
+    # 위험한 상황에서는 대기 전환보다 안전 주의가 먼저입니다.
+    assert "위험한 상황이 함께 드러나면 호출하지 않고" in standby
+
+
+def test_failure_guidance_rules_exempt_standby_in_every_place() -> None:
+    instruction = _flatten(build_system_instruction(create_prompt_context()))
+
+    # 실패 안내를 '필수'로 적은 세 곳 모두 예외를 맞춰야 규칙끼리 충돌하지 않습니다.
+    assert "assistant.standby는 예외로 [대기 전환]을 따릅니다" in instruction
+    assert "단, assistant.standby의 결과에는 이 안내를 하지 않습니다" in instruction
+    closing_guard = instruction[instruction.index("[마지막 확인]") :]
+    assert "assistant.standby를 호출한 응답에서는 아무 말도 하지 않습니다" in closing_guard
+
+
 def test_instruction_redirects_unsafe_cooking_to_safe_methods() -> None:
     instruction = build_system_instruction(create_prompt_context())
 

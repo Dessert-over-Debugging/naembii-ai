@@ -222,7 +222,9 @@ def build_asyncapi_document() -> dict[str, Any]:
             "title": "Naembii Cooking Assistant Realtime API",
             # 1.1.0: 폐기된 SwaggerHub 1.0.0 등록본과 구분되는 코드 생성 재기준선입니다.
             # (세션 ID 제약 완화, 종료 코드·런타임 의미 공개, 관측 가능한 동작으로 서술 정정)
-            "version": "1.1.0",
+            # 1.2.0: 호출어 대기로 돌아가는 assistant.standby 명령 추가(하위 호환 확장),
+            # 꺼 둔 개발 서버 항목 삭제.
+            "version": "1.2.0",
             "description": (
                 "Naembii Client와 AI 서비스가 실시간 요리 음성·화면 명령을 교환하는 "
                 "WebSocket v1 공개 계약입니다."
@@ -235,13 +237,8 @@ def build_asyncapi_document() -> dict[str, Any]:
                 ),
             },
         },
+        # AI 개발 서비스는 2026-10-26부터 꺼져 있어 서버 목록에서 뺐습니다(ADR 0009).
         "servers": {
-            "development": {
-                "host": "ai-dev.naembii.com",
-                "protocol": "wss",
-                "description": "개발 클라이언트 통합 검증 환경입니다.",
-                "security": [{"$ref": "#/components/securitySchemes/userAccessToken"}],
-            },
             "production": {
                 "host": "ai.naembii.com",
                 "protocol": "wss",
@@ -259,10 +256,7 @@ def build_asyncapi_document() -> dict[str, Any]:
                     "예외로 attach 전에 assistant.close가 도착하면 서버는 정상 종료 경로"
                     "(assistant.closed 송신 후 close 1000)로 처리합니다."
                 ),
-                "servers": [
-                    {"$ref": "#/servers/development"},
-                    {"$ref": "#/servers/production"},
-                ],
+                "servers": [{"$ref": "#/servers/production"}],
                 "messages": channel_messages,
                 "bindings": {
                     "ws": {
@@ -371,6 +365,13 @@ def build_asyncapi_document() -> dict[str, Any]:
                 "(client_command_timeout_seconds) 안에서만 기다립니다. 상한 초과 시 "
                 "모델에는 CLIENT_TIMEOUT 실패로 전달되고 이후 도착한 tool.result는 "
                 "무시됩니다. barge-in과 연결 종료도 대기를 취소합니다."
+            ),
+            "assistantStandby": (
+                "assistant.standby tool.call을 보낸 뒤에는 회신 결과와 상관없이 그 응답과 "
+                "다음 input_audio.started 전까지의 응답(그때 진행 중인 응답은 끝날 때까지)에서 "
+                "binary audio, response.audio.started, response.transcript를 보내지 않습니다. "
+                "response.started, 이미 시작한 오디오의 response.audio.ended, "
+                "response.completed는 계속 보냅니다."
             ),
             "terminalEvent": "assistant.closed 뒤에는 서버 text event를 보내지 않습니다.",
         },

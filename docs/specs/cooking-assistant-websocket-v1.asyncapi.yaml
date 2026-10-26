@@ -5,18 +5,12 @@ asyncapi: 3.1.0
 id: urn:naembii:cooking-assistant:websocket:v1
 info:
   title: Naembii Cooking Assistant Realtime API
-  version: 1.1.0
+  version: 1.2.0
   description: Naembii Client와 AI 서비스가 실시간 요리 음성·화면 명령을 교환하는 WebSocket v1 공개 계약입니다.
   externalDocs:
     description: 이벤트 순서와 생명주기 의미를 포함한 저장소 계약 문서
     url: https://github.com/Dessert-over-Debugging/naembii-ai/blob/main/docs/contracts/cooking-assistant-websocket-v1.md
 servers:
-  development:
-    host: ai-dev.naembii.com
-    protocol: wss
-    description: 개발 클라이언트 통합 검증 환경입니다.
-    security:
-    - $ref: '#/components/securitySchemes/userAccessToken'
   production:
     host: ai.naembii.com
     protocol: wss
@@ -30,7 +24,6 @@ channels:
     description: 하나의 연결에서 JSON text event와 raw PCM binary frame을 함께 교환합니다. 클라이언트가 보내는 첫 text event는 session.attach여야
       합니다. 유일한 예외로 attach 전에 assistant.close가 도착하면 서버는 정상 종료 경로(assistant.closed 송신 후 close 1000)로 처리합니다.
     servers:
-    - $ref: '#/servers/development'
     - $ref: '#/servers/production'
     messages:
       session.attach:
@@ -520,6 +513,31 @@ components:
       - accepting_audio
       title: AssistantReadyPayload
       type: object
+    AssistantStandbyToolCall:
+      additionalProperties: false
+      description: '요리비서를 호출어 대기 상태로 돌려보냅니다.
+
+
+        연결과 요리 세션은 그대로 둡니다. 클라이언트는 듣기를 멈추고 호출어로
+
+        다시 불릴 때까지 기다립니다.'
+      properties:
+        command_id:
+          format: uuid
+          title: Command Id
+          type: string
+        name:
+          const: assistant.standby
+          title: Name
+          type: string
+        arguments:
+          $ref: '#/components/schemas/EmptyPayload'
+      required:
+      - command_id
+      - name
+      - arguments
+      title: AssistantStandbyToolCall
+      type: object
     CookingStepGoToArguments:
       additionalProperties: false
       description: 클라이언트가 이동할 0부터 시작하는 요리 단계를 전달합니다.
@@ -863,6 +881,7 @@ components:
           - $ref: '#/components/schemas/TimerResumeToolCall'
           - $ref: '#/components/schemas/TimerCancelToolCall'
           - $ref: '#/components/schemas/CookingStepGoToToolCall'
+          - $ref: '#/components/schemas/AssistantStandbyToolCall'
           title: Payload
       required:
       - type
@@ -915,6 +934,9 @@ x-runtime-semantics:
     보내지 않습니다.
   toolCall: tool.call의 command_id와 같은 tool.result를 배포 설정의 회신 상한(client_command_timeout_seconds) 안에서만 기다립니다.
     상한 초과 시 모델에는 CLIENT_TIMEOUT 실패로 전달되고 이후 도착한 tool.result는 무시됩니다. barge-in과 연결 종료도 대기를 취소합니다.
+  assistantStandby: assistant.standby tool.call을 보낸 뒤에는 회신 결과와 상관없이 그 응답과 다음 input_audio.started 전까지의
+    응답(그때 진행 중인 응답은 끝날 때까지)에서 binary audio, response.audio.started, response.transcript를 보내지 않습니다. response.started,
+    이미 시작한 오디오의 response.audio.ended, response.completed는 계속 보냅니다.
   terminalEvent: assistant.closed 뒤에는 서버 text event를 보내지 않습니다.
 x-contract-source:
   eventRegistry:

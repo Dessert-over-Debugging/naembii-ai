@@ -1,6 +1,6 @@
 # 0004. Trunk-keyed pipeline: a main merge authorizes development rollout
 
-- Status: accepted
+- Status: superseded by [0009](0009-retire-dev-and-deploy-main-to-production.md)
 - Date: 2026-08-09
 - Task: T-031
 

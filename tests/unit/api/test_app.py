@@ -54,6 +54,43 @@ AUTHORIZATION_HEADERS = {"Authorization": "present"}
 COOKING_SESSION_ID = "01926abc-1234-7890-abcd-123456789001"
 
 
+def test_ecs_startup_reports_idle_and_protects_before_accepting_a_connection() -> None:
+    states: list[bool] = []
+    counts: list[int] = []
+
+    async def protection(enabled: bool) -> None:
+        states.append(enabled)
+
+    adapters, _, _, _ = create_adapters()
+    app = create_app(
+        create_settings(),
+        adapters,
+        connection_protection=protection,
+        connection_metrics=counts.append,
+    )
+    with TestClient(app) as client:
+        assert client.get("/readyz").status_code == 200
+        assert counts == [0]
+        assert states == [False]
+        with client.websocket_connect(WEBSOCKET_PATH, headers=AUTHORIZATION_HEADERS) as websocket:
+            websocket.send_json(session_attach_event())
+            assert websocket.receive_json()["type"] == "session.attached"
+            assert states == [False, True]
+            websocket.send_json(assistant_close_event())
+            while websocket.receive_json()["type"] != "assistant.closed":
+                pass
+
+
+def test_ecs_protection_misconfiguration_prevents_startup() -> None:
+    async def protection(enabled: bool) -> None:
+        raise RuntimeError("protection unavailable")
+
+    adapters, _, _, _ = create_adapters()
+    app = create_app(create_settings(), adapters, connection_protection=protection)
+    with pytest.raises(RuntimeError, match="protection unavailable"), TestClient(app):
+        pass
+
+
 class StubTokenVerifier:
     """인증 헤더 본문을 보관하지 않고 고정 주체를 반환합니다."""
 

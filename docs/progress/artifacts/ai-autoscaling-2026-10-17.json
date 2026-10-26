@@ -1,0 +1,397 @@
+{
+  "verified_at": "2026-10-17T14:20:23.464132+00:00",
+  "environments": {
+    "dev": {
+      "desired": 1,
+      "running": 1,
+      "pending": 0,
+      "taskDefinition": "arn:aws:ecs:ap-northeast-2:348425780075:task-definition/naembii-ai-dev:16",
+      "propagateTags": "TASK_DEFINITION",
+      "deployments": [
+        {
+          "state": "COMPLETED",
+          "taskDefinition": "arn:aws:ecs:ap-northeast-2:348425780075:task-definition/naembii-ai-dev:16"
+        }
+      ],
+      "tasks": [
+        {
+          "task": "arn:aws:ecs:ap-northeast-2:348425780075:task/naembii-dev/f563fafe61c648ecb73149b3eb3cdd9d",
+          "state": "RUNNING",
+          "health": "HEALTHY",
+          "images": [
+            "sha256:1455df559e5accecfee3e35f62a943f371b30d138d25a02f1f19a9426329242f"
+          ]
+        }
+      ],
+      "protection": {
+        "protectedTasks": [
+          {
+            "taskArn": "arn:aws:ecs:ap-northeast-2:348425780075:task/naembii-dev/f563fafe61c648ecb73149b3eb3cdd9d",
+            "protectionEnabled": false
+          }
+        ],
+        "failures": []
+      },
+      "connections": {
+        "Label": "ActiveConnections",
+        "Datapoints": [
+          {
+            "Timestamp": "2026-10-17T14:17:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:13:00+00:00",
+            "SampleCount": 2.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:18:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:14:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:10:00+00:00",
+            "SampleCount": 2.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:19:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:15:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:11:00+00:00",
+            "SampleCount": 2.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:16:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:12:00+00:00",
+            "SampleCount": 2.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          }
+        ]
+      },
+      "capacity_error_count_last_30m": 0
+    },
+    "prod": {
+      "desired": 1,
+      "running": 1,
+      "pending": 0,
+      "taskDefinition": "arn:aws:ecs:ap-northeast-2:348425780075:task-definition/naembii-ai-prod:8",
+      "propagateTags": "TASK_DEFINITION",
+      "deployments": [
+        {
+          "state": "COMPLETED",
+          "taskDefinition": "arn:aws:ecs:ap-northeast-2:348425780075:task-definition/naembii-ai-prod:8"
+        }
+      ],
+      "tasks": [
+        {
+          "task": "arn:aws:ecs:ap-northeast-2:348425780075:task/naembii-prod/6260b038d812478198ebe6f4caa9a530",
+          "state": "RUNNING",
+          "health": "HEALTHY",
+          "images": [
+            "sha256:1455df559e5accecfee3e35f62a943f371b30d138d25a02f1f19a9426329242f"
+          ]
+        }
+      ],
+      "protection": {
+        "protectedTasks": [
+          {
+            "taskArn": "arn:aws:ecs:ap-northeast-2:348425780075:task/naembii-prod/6260b038d812478198ebe6f4caa9a530",
+            "protectionEnabled": false
+          }
+        ],
+        "failures": []
+      },
+      "connections": {
+        "Label": "ActiveConnections",
+        "Datapoints": [
+          {
+            "Timestamp": "2026-10-17T14:17:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:13:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:18:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:14:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:10:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:19:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:15:00+00:00",
+            "SampleCount": 2.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:11:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:16:00+00:00",
+            "SampleCount": 2.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          },
+          {
+            "Timestamp": "2026-10-17T14:12:00+00:00",
+            "SampleCount": 4.0,
+            "Average": 0.0,
+            "Unit": "Count"
+          }
+        ]
+      },
+      "capacity_error_count_last_30m": 0
+    }
+  },
+  "scalable_target": [
+    {
+      "ServiceNamespace": "ecs",
+      "ResourceId": "service/naembii-prod/naembii-ai-prod",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "MinCapacity": 1,
+      "MaxCapacity": 5,
+      "RoleARN": "arn:aws:iam::348425780075:role/aws-service-role/ecs.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_ECSService",
+      "CreationTime": "2026-10-17T23:04:15.403000+09:00",
+      "SuspendedState": {
+        "DynamicScalingInSuspended": false,
+        "DynamicScalingOutSuspended": false,
+        "ScheduledScalingSuspended": false
+      },
+      "ScalableTargetARN": "arn:aws:application-autoscaling:ap-northeast-2:348425780075:scalable-target/0ec533c42d59bef04ffbbfd601db210c9de5"
+    }
+  ],
+  "policies": [
+    {
+      "PolicyARN": "arn:aws:autoscaling:ap-northeast-2:348425780075:scalingPolicy:33c42d59-bef0-4ffb-bfd6-01db210c9de5:resource/ecs/service/naembii-prod/naembii-ai-prod:policyName/naembii-ai-prod-connections20",
+      "PolicyName": "naembii-ai-prod-connections20",
+      "ServiceNamespace": "ecs",
+      "ResourceId": "service/naembii-prod/naembii-ai-prod",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "PolicyType": "TargetTrackingScaling",
+      "TargetTrackingScalingPolicyConfiguration": {
+        "TargetValue": 20.0,
+        "CustomizedMetricSpecification": {
+          "MetricName": "ActiveConnections",
+          "Namespace": "Naembii/AI",
+          "Dimensions": [
+            {
+              "Name": "ClusterName",
+              "Value": "naembii-prod"
+            },
+            {
+              "Name": "ServiceName",
+              "Value": "naembii-ai-prod"
+            }
+          ],
+          "Statistic": "Average",
+          "Unit": "Count"
+        },
+        "ScaleOutCooldown": 60,
+        "ScaleInCooldown": 300,
+        "DisableScaleIn": false
+      },
+      "Alarms": [
+        {
+          "AlarmName": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-1a24f79e-8958-4213-8a8c-a728d5cf72de",
+          "AlarmARN": "arn:aws:cloudwatch:ap-northeast-2:348425780075:alarm:TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-1a24f79e-8958-4213-8a8c-a728d5cf72de"
+        },
+        {
+          "AlarmName": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-d18b801e-bfe4-4bf0-8b21-9f30ae8db903",
+          "AlarmARN": "arn:aws:cloudwatch:ap-northeast-2:348425780075:alarm:TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-d18b801e-bfe4-4bf0-8b21-9f30ae8db903"
+        }
+      ],
+      "CreationTime": "2026-10-17T23:04:26.795000+09:00"
+    },
+    {
+      "PolicyARN": "arn:aws:autoscaling:ap-northeast-2:348425780075:scalingPolicy:33c42d59-bef0-4ffb-bfd6-01db210c9de5:resource/ecs/service/naembii-prod/naembii-ai-prod:policyName/naembii-ai-prod-memory70",
+      "PolicyName": "naembii-ai-prod-memory70",
+      "ServiceNamespace": "ecs",
+      "ResourceId": "service/naembii-prod/naembii-ai-prod",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "PolicyType": "TargetTrackingScaling",
+      "TargetTrackingScalingPolicyConfiguration": {
+        "TargetValue": 70.0,
+        "PredefinedMetricSpecification": {
+          "PredefinedMetricType": "ECSServiceAverageMemoryUtilization"
+        },
+        "ScaleOutCooldown": 60,
+        "ScaleInCooldown": 300,
+        "DisableScaleIn": false
+      },
+      "Alarms": [
+        {
+          "AlarmName": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-5cf042b4-26fe-4557-a7ce-16f1f6d542e8",
+          "AlarmARN": "arn:aws:cloudwatch:ap-northeast-2:348425780075:alarm:TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-5cf042b4-26fe-4557-a7ce-16f1f6d542e8"
+        },
+        {
+          "AlarmName": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-cc03822a-c963-4ec6-8f5c-592def1a657f",
+          "AlarmARN": "arn:aws:cloudwatch:ap-northeast-2:348425780075:alarm:TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-cc03822a-c963-4ec6-8f5c-592def1a657f"
+        }
+      ],
+      "CreationTime": "2026-10-17T23:04:28.212000+09:00"
+    },
+    {
+      "PolicyARN": "arn:aws:autoscaling:ap-northeast-2:348425780075:scalingPolicy:33c42d59-bef0-4ffb-bfd6-01db210c9de5:resource/ecs/service/naembii-prod/naembii-ai-prod:policyName/naembii-ai-prod-cpu60",
+      "PolicyName": "naembii-ai-prod-cpu60",
+      "ServiceNamespace": "ecs",
+      "ResourceId": "service/naembii-prod/naembii-ai-prod",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "PolicyType": "TargetTrackingScaling",
+      "TargetTrackingScalingPolicyConfiguration": {
+        "TargetValue": 60.0,
+        "PredefinedMetricSpecification": {
+          "PredefinedMetricType": "ECSServiceAverageCPUUtilization"
+        },
+        "ScaleOutCooldown": 60,
+        "ScaleInCooldown": 300,
+        "DisableScaleIn": false
+      },
+      "Alarms": [
+        {
+          "AlarmName": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-55d959d3-9670-4897-b4b5-8b5496663dfe",
+          "AlarmARN": "arn:aws:cloudwatch:ap-northeast-2:348425780075:alarm:TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-55d959d3-9670-4897-b4b5-8b5496663dfe"
+        },
+        {
+          "AlarmName": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-01e915d4-4034-41f6-a34e-4dd8a535aaf2",
+          "AlarmARN": "arn:aws:cloudwatch:ap-northeast-2:348425780075:alarm:TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-01e915d4-4034-41f6-a34e-4dd8a535aaf2"
+        }
+      ],
+      "CreationTime": "2026-10-17T23:04:27.562000+09:00"
+    }
+  ],
+  "activities": [
+    {
+      "ActivityId": "c626c4e4-63f7-4f02-9869-4e130faa7e03",
+      "ServiceNamespace": "ecs",
+      "ResourceId": "service/naembii-prod/naembii-ai-prod",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "Description": "Setting desired count to 1.",
+      "Cause": "monitor alarm TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-cc03822a-c963-4ec6-8f5c-592def1a657f in state ALARM triggered policy naembii-ai-prod-memory70",
+      "StartTime": "2026-10-17T23:08:50.707000+09:00",
+      "EndTime": "2026-10-17T23:09:26.851000+09:00",
+      "StatusCode": "Successful",
+      "StatusMessage": "Successfully set desired count to 1. Change successfully fulfilled by ecs."
+    }
+  ],
+  "alarms": [
+    {
+      "name": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-1a24f79e-8958-4213-8a8c-a728d5cf72de",
+      "state": "OK",
+      "metric": "ActiveConnections",
+      "threshold": 20.0,
+      "period": 60,
+      "evaluationPeriods": 3,
+      "actionsEnabled": true
+    },
+    {
+      "name": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-55d959d3-9670-4897-b4b5-8b5496663dfe",
+      "state": "OK",
+      "metric": "CPUUtilization",
+      "threshold": 60.0,
+      "period": 60,
+      "evaluationPeriods": 3,
+      "actionsEnabled": true
+    },
+    {
+      "name": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmHigh-5cf042b4-26fe-4557-a7ce-16f1f6d542e8",
+      "state": "OK",
+      "metric": "MemoryUtilization",
+      "threshold": 70.0,
+      "period": 60,
+      "evaluationPeriods": 3,
+      "actionsEnabled": true
+    },
+    {
+      "name": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-01e915d4-4034-41f6-a34e-4dd8a535aaf2",
+      "state": "ALARM",
+      "metric": "CPUUtilization",
+      "threshold": 54.0,
+      "period": 60,
+      "evaluationPeriods": 15,
+      "actionsEnabled": true
+    },
+    {
+      "name": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-cc03822a-c963-4ec6-8f5c-592def1a657f",
+      "state": "ALARM",
+      "metric": "MemoryUtilization",
+      "threshold": 63.0,
+      "period": 60,
+      "evaluationPeriods": 15,
+      "actionsEnabled": true
+    },
+    {
+      "name": "TargetTracking-service/naembii-prod/naembii-ai-prod-AlarmLow-d18b801e-bfe4-4bf0-8b21-9f30ae8db903",
+      "state": "ALARM",
+      "metric": "ActiveConnections",
+      "threshold": 18.0,
+      "period": 60,
+      "evaluationPeriods": 15,
+      "actionsEnabled": true
+    }
+  ],
+  "validation": {
+    "tests_passed": 455,
+    "mypy_source_files": 42,
+    "pre_commit": "passed",
+    "container_smoke": "passed",
+    "idle_scale_in": "two healthy tasks; policy reduced desired to one without manual decrease; Successful",
+    "high_load_scale_out_test": "not run; no synthetic production customer traffic generated",
+    "independent_codex_mcp_review": "unavailable; not run",
+    "source_commit": "working tree changes; not committed or merged"
+  }
+}

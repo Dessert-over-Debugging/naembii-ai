@@ -1,0 +1,12 @@
+{
+  "ServiceNamespace": "ecs",
+  "ResourceId": "service/naembii-prod/naembii-ai-prod",
+  "ScalableDimension": "ecs:service:DesiredCount",
+  "MinCapacity": 1,
+  "MaxCapacity": 5,
+  "SuspendedState": {
+    "DynamicScalingInSuspended": false,
+    "DynamicScalingOutSuspended": false,
+    "ScheduledScalingSuspended": false
+  }
+}

@@ -781,9 +781,7 @@ class _ConnectionFlow:
         client_commands = self.client_commands
         assert client_commands is not None
         invalidated_tags = set(
-            client_commands.begin_utterance(
-                response_in_progress=self.open_interaction_id is not None
-            )
+            client_commands.begin_utterance(open_interaction_id=self.open_interaction_id)
         )
         if self.open_interaction_id is not None:
             invalidated_tags.add(self.open_interaction_id)
@@ -838,6 +836,8 @@ class _ConnectionFlow:
                 log_level=logging.WARNING,
             )
         self.user_speaking = False
+        # 발화가 닫힌 뒤에야 이 발화에 답하는 새 응답이 생길 수 있다고 알립니다.
+        self._client_commands().end_utterance()
         agent_session.end_user_activity()
 
     def _forward_utterance_audio(
@@ -909,6 +909,10 @@ class _ConnectionFlow:
                 # 방어: 시작 신호 없이 온 오디오도 공개 순서를 지켜 턴을 엽니다.
                 if interaction_id is None:
                     interaction_id = await self._start_response(runtime)
+                # 대기 전환이 나간 응답의 음성은 보내지 않습니다. 판정과 큐 삽입 사이에
+                # await가 없어야 tool.call 뒤로 음성이 새지 않습니다.
+                if self._client_commands().is_output_silenced(interaction_id):
+                    continue
                 if not audio_started:
                     audio_started = True
                     await runtime.send_event(
@@ -922,6 +926,9 @@ class _ConnectionFlow:
                 frame_limit = self.settings.max_binary_frame_bytes  # 세팅에서 바꿀 수 있음
                 data = output.data
                 for offset in range(0, len(data), frame_limit):
+                    # 프레임마다 양보하므로 그사이 대기 전환이 나갔는지 다시 봅니다.
+                    if self._client_commands().is_output_silenced(interaction_id):
+                        break
                     await runtime.send_audio(
                         AssistantAudioChunk(data=data[offset : offset + frame_limit])
                     )
@@ -929,6 +936,12 @@ class _ConnectionFlow:
                 # 관측을 먼저 남깁니다. 전송이 실패하면 연결이 끝나는데, 이미
                 # 만들어진 전사는 그 전에 기록되어 있어야 합니다.
                 self.telemetry.record_transcript(output)
+                if output.source == "assistant" and self._client_commands().is_output_silenced(
+                    interaction_id
+                ):
+                    # 대기 전환 뒤의 어시스턴트 자막은 보내지 않습니다. 관측 기록은
+                    # 위에서 남겼습니다. 사용자 전사는 그대로 보냅니다.
+                    continue
                 # 어시스턴트 전사는 진행 중인 응답에 속하므로 같은 태그를 답니다.
                 # 사용자 발화 전사는 응답과 무관하므로 태그하지 않습니다.
                 await runtime.send_event(

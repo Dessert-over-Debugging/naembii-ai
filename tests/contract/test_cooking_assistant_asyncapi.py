@@ -41,6 +41,31 @@ def _operation_message_names(document: dict[str, Any], operation_name: str) -> s
     return {message["$ref"].rsplit("/", 1)[-1] for message in messages}
 
 
+def _local_references(node: Any) -> list[str]:
+    """문서 안을 가리키는 `#/...` 참조를 모두 모읍니다."""
+    if isinstance(node, dict):
+        reference = node.get("$ref")
+        found = [reference] if isinstance(reference, str) and reference.startswith("#/") else []
+        return found + [item for value in node.values() for item in _local_references(value)]
+    if isinstance(node, list):
+        return [item for value in node for item in _local_references(value)]
+    return []
+
+
+def _points_to_existing_entry(document: dict[str, Any], reference: str) -> bool:
+    """JSON Pointer 참조가 문서 안의 실제 항목에 닿는지 확인합니다."""
+    node: Any = document
+    for raw_segment in reference.removeprefix("#/").split("/"):
+        segment = raw_segment.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, dict) and segment in node:
+            node = node[segment]
+        elif isinstance(node, list) and segment.isdigit() and int(segment) < len(node):
+            node = node[int(segment)]
+        else:
+            return False
+    return True
+
+
 def test_generated_asyncapi_artifact_is_current() -> None:
     result = subprocess.run(
         [
@@ -95,3 +120,16 @@ def test_asyncapi_audio_and_close_policies_match_code_constants() -> None:
         INTERNAL_ERROR_CLOSE_CODE,
         OVER_CAPACITY_CLOSE_CODE,
     }
+
+
+def test_asyncapi_internal_references_point_to_existing_entries() -> None:
+    # 공식 CLI는 CI에서만 돌므로, 지운 서버를 계속 가리키는 참조를 로컬에서도 잡습니다.
+    document = yaml.safe_load(OUTPUT_PATH.read_text(encoding="utf-8"))
+
+    dangling = [
+        reference
+        for reference in _local_references(document)
+        if not _points_to_existing_entry(document, reference)
+    ]
+
+    assert dangling == []

@@ -21,6 +21,7 @@ EXPECTED_COMMAND_NAMES = frozenset(
         "timer.resume",
         "timer.cancel",
         "cooking.step.go_to",
+        "assistant.standby",
     }
 )
 
@@ -43,6 +44,7 @@ def test_specs_derive_argument_schemas_from_the_contract_models() -> None:
     assert seek["properties"]["position_ms"]["minimum"] == 0
     # 인자 없는 명령은 스키마를 만들지 않습니다.
     assert specs["timer.pause"].parameters_json_schema is None
+    assert specs["assistant.standby"].parameters_json_schema is None
     assert specs["player.seek"].description == CLIENT_COMMAND_DESCRIPTIONS["player.seek"]
 
 

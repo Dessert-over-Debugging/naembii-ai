@@ -10,8 +10,9 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
 - Authoritative source: Pydantic `ClientTextEvent`·`ServerTextEvent` union과 공개
   경로·오디오·close code 코드 상수
 - Generated artifact: `docs/specs/cooking-assistant-websocket-v1.asyncapi.yaml`
-  (AsyncAPI 3.1.0, API version 1.1.0)
-- Last verified: 2026-08-27, 코드 생성 결과와 공식 AsyncAPI CLI 6.0.2 검증
+  (AsyncAPI 3.1.0, API version 1.2.0)
+- Last verified: 2026-10-26, `assistant.standby`를 더한 코드 생성 결과와 생성 drift 검사
+  (공식 AsyncAPI CLI 검증은 CI가 수행)
 - Publication: GitHub `main`의 생성 AsyncAPI가 공개 협업 링크입니다. 과거
   SwaggerHub `asm-308/naembii-cooking-assistant-realtime` 등록은 무료 플랜 종료 후
   접근할 수 없어 폐기했으며, 앞으로 SwaggerHub와 SwaggerHub MCP를 사용하지 않습니다.
@@ -19,7 +20,8 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
   등록본과 내용이 다르므로(세션 ID 제약 완화, 종료 코드·런타임 의미 공개) 같은
   버전 번호를 재사용하지 않고 minor를 올려 클라이언트가 재비교하도록 신호를
   줍니다. 이후 설명 정정·호환 완화는 patch, 호환 추가는 minor, 하위 호환을
-  깨는 변경은 새 major와 WebSocket API 버전으로 관리합니다.
+  깨는 변경은 새 major와 WebSocket API 버전으로 관리합니다. 1.2.0은 인자 없는
+  `assistant.standby` 명령을 더한 호환 추가입니다(아래 "호출어 대기 전환").
 
 ## 실시간 전사 이벤트
 
@@ -219,6 +221,65 @@ WebSocket 종료까지의 흐름을 설명합니다. 공개 이벤트의 필드�
   없습니다. 위의 fail-closed 구간은 이를 좁히는 완화책이지 보장이 아닙니다.
   응답 이벤트의 드문 지연 문제와 같은 계열이며, 현재 완화책을 유지한 채 남은
   위험을 수용합니다.
+
+## 호출어 대기 전환 `assistant.standby` (API 1.2.0, T-048 서버 구현)
+
+사용자가 대화를 마치려는 뜻을 보이면 모델이 인자 없는 `assistant.standby`를
+호출합니다. 요리비서를 호출어 대기로 돌려보내는 UI 명령이며, WebSocket 연결과
+제품 요리 세션은 그대로 둡니다(`assistant.close`와 다른 명령입니다). 어떤 말이
+대화를 마치려는 뜻인지는 정해진 낱말 목록이 아니라 모델이 말의 뜻과 대화 흐름으로
+판단합니다. 대상이 있는 말("타이머 종료해줘")은 그 대상의 명령으로 처리하고,
+위험한 상황이 함께 드러나면 대기 전환 대신 안전 주의를 합니다.
+
+서버가 보장하는 것:
+
+- `assistant.standby`의 `tool.call`을 큐에 넣는 순간부터, 회신 결과(성공·실패·시간
+  초과)와 상관없이 다음 두 범위에서 assistant binary audio, `response.audio.started`,
+  `response.transcript`를 보내지 않습니다.
+  ① 그 `tool.call`이 나간 응답이 끝날 때까지,
+  ② 다음 `input_audio.started` 전까지의 모든 응답(Provider가 도구 턴과 말 턴을
+  나눠 보내는 경우 포함). 그 `input_audio.started` 시점에 아직 진행 중인 응답은
+  끝날 때까지 계속 막습니다.
+- `response.started`, 이미 시작한 오디오의 `response.audio.ended`,
+  `response.completed`는 계속 보냅니다. 흔한 순서는 `response.started → tool.call →
+  response.completed`(도구 전용 턴)입니다. 모델이 호출 전에 말했다면
+  `response.started → response.audio.started → (이미 나간 오디오) → tool.call →
+  response.audio.ended → response.completed`가 됩니다.
+- `tool.call`을 넣는 순간 아직 소켓으로 나가지 않은 assistant binary audio도
+  버립니다. 이미 나간 오디오와, 그 시점 큐에 있던 그 응답의
+  `response.audio.started`·`response.transcript`는 되돌리지 않습니다. 그래서 이
+  응답에서는 `response.audio.started` 뒤 binary가 0개일 수 있습니다(응답 프레이밍
+  2·4번의 예외).
+- 사용자 발화가 열려 있는 동안(`input_audio.started`부터 `input_audio.ended`까지)
+  관측된 `assistant.standby`는 발행하지 않습니다. 클라이언트 VAD에서는 그 구간에
+  Provider가 새 응답을 만들지 않으므로, 그 호출은 사용자가 말을 시작하기 전 턴의
+  것입니다. 발화가 끝난 뒤 늦게 도착한 옛 호출은 여전히 구분할 수 없습니다(위
+  "남은 한계").
+- 발행 전에 거절된 호출(계약에 없는 인자 등)에는 무음을 걸지 않습니다. 이때는
+  모델의 실패 안내가 들릴 수 있습니다.
+- `input_audio.transcript`는 그대로 보냅니다. 클라이언트로 보내지 않은 assistant
+  전사도 관측(Langfuse)에는 기존 반출 정책대로 남습니다.
+
+클라이언트가 지켜야 할 것(1.2.0을 구현하는 앱):
+
+- `tool.call`을 받은 즉시 `SUCCEEDED`와 현재 `client_context`로 회신합니다. 도구가
+  동기라서 회신을 미루면 3초 뒤 `CLIENT_TIMEOUT`이 될 때까지 응답이 멈춥니다.
+- 받은 즉시 재생 버퍼를 비우고, 듣기를 끄고(호출어 대기), 화면도 대기 상태로
+  바꿉니다. 응답이 끝나기를 기다리지 않습니다.
+- 다음 자기 발화(`input_audio.started`) 전까지는 이 응답과 뒤따르는 응답의
+  오디오·자막을 표시하지 않고, `response.completed`가 와도 follow-up 대기 창을
+  다시 열지 않습니다. 끼어들기로 중단되면 `response.completed`는 오지 않습니다.
+- 자기 발화 중에(`input_audio.started`를 보낸 뒤 새 응답이 오기 전) 받은
+  `assistant.standby`는 끼어들기 전에 나간 옛 명령이므로 실행하지 않고 회신만
+  합니다.
+
+구버전 앱 호환:
+
+- 모르는 명령을 `FAILED`·`UNSUPPORTED_COMMAND`로 회신하는 기존 규칙 덕분에 연결은
+  끊기지 않습니다. 서버 무음이 결과와 상관없이 걸리므로 실패 안내 음성도 나가지
+  않고, 앱은 지금처럼 응답이 끝난 뒤 follow-up 창이 닫히면 대기로 갑니다. 곧바로
+  대기로 돌아가는 동작은 1.2.0을 구현한 앱에서만 일어납니다.
+
 ## 발화 시점 문맥 주입 (T-019 서버 구현)
 
 시스템 프롬프트는 연결 시점에 고정되므로, 그 뒤에 사용자가 도구를 거치지 않고
@@ -607,6 +668,12 @@ AI 서버는 클라이언트 WebSocket 하나마다 아래 상태 머신을 독�
 
 ## Open questions
 
+- `assistant.standby` 앱 구현: 서버는 1.2.0 동작(명령 발행과 무음)을 구현했지만,
+  iOS·Android는 아직 이 명령을 모르는 명령으로 처리합니다. 앱이 위 "클라이언트가
+  지켜야 할 것"을 구현해야 즉시 대기 전환이 일어납니다. tool.call에 어느 발화의
+  응답인지 알리는 인과 표식이 없어, 발화가 끝난 뒤 늦게 도착한 옛 대기 전환은
+  서버도 앱도 구분할 수 없습니다(끼어들기 인과 표식 부재와 같은 계열).
+  (담당: AI 서버 → 클라이언트 팀 공유, 상태: 서버 구현 완료·앱 미구현)
 - `session.attach`의 `cooking_session_id` 직렬화 확인: 서버는 JSON
   문자열(`"606"`)만 수용하고 숫자(`606`)는 close 1008로 거부합니다. iOS가
   이 값을 문자열로 보내는지 확인이 필요하며, 숫자로 보내고 있다면
