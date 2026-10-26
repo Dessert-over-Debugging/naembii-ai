@@ -153,9 +153,10 @@ development에 롤아웃했다. `dev` 브랜치 push는 CI 검사만 하고 배�
   서비스 조회·갱신 + 태스크 정의 조회·등록 + dev execution role `iam:PassRole`.
   production 리소스에는 어떤 권한도 없다.
 - `naembii-ai-ci-prod` 권한(`ecs-promote-prod`): prod 서비스 조회·갱신, 태스크 정의
-  조회·등록, prod 역할 `iam:PassRole`(ECS tasks 한정), digest 조회, 지금은 쓰지 않는
-  dev 서비스 읽기. 태스크 정의가 prod task role(§12)을 담으므로 PassRole 대상에
-  execution role과 task role이 **모두** 있어야 한다(§13).
+  조회·등록, prod 역할 `iam:PassRole`(ECS tasks 한정), 등록하는 prod 태스크 정의에
+  태그 붙이기(`ecs:TagResource`, `ecs:CreateAction=RegisterTaskDefinition` 한정), digest
+  조회, 지금은 쓰지 않는 dev 서비스 읽기. 태스크 정의가 prod task role(§12)을 담으므로
+  PassRole 대상에 execution role과 task role이 **모두** 있어야 한다(§13).
 - 장기 키의 트레이드오프: Free 플랜 private 리포라 Secrets를 브랜치로 제한할
   수 없고 키 회전은 수동이다. 키 회전 시 새 액세스 키 발급 → Secrets 갱신 →
   옛 키 비활성화 순서로 한다.
@@ -163,10 +164,14 @@ development에 롤아웃했다. `dev` 브랜치 push는 CI 검사만 하고 배�
   `naembii-ai-ci-dev-deploy-role`)은 2026-08-09 사용자 결정으로 삭제했다.
   SCP가 STS를 허용하게 되면 OIDC 구성을 새로 만들어 되돌린다(설정 내용은
   docs/progress/T-031-cicd-pipeline.md 기록 참조).
-- 롤아웃 기준은 "서비스가 실행 중인" 태스크 정의이며 새 revision은 image
-  digest 하나만 바꾼다. 같은 digest면 재배포하지 않는다. circuit breaker
-  롤백을 켠 채 안정화를 기다린 뒤, PRIMARY가 새 revision인지와
-  `/healthz`·`/readyz`를 확인해야 성공이다.
+- 롤아웃 기준은 마지막으로 배포가 끝난(COMPLETED) 태스크 정의이며 새 revision은
+  image digest 하나만 바꾼다. 태그는 그대로 옮기고 `naembii:change`만 `main-<커밋>`으로
+  바꾼다. 기준에 `naembii:service` 태그가 없으면 등록 전에 멈춘다(§13). 같은 digest면
+  재배포하지 않는다. circuit breaker 롤백을 켠 채 안정화를 기다린 뒤, PRIMARY가 새
+  revision인지와 `/healthz`·`/readyz`를 확인해야 성공이다.
+- `aws ecs wait services-stable`은 최대 10분(15초×40회)만 기다린다. 보호된 태스크가 남아
+  롤아웃이 그보다 길어지면 실행은 실패로 끝나도 ECS 롤아웃은 계속되므로, 이때는 ECS
+  배포 상태를 직접 확인한다.
 
 ### production 승격 (수동 버튼) — 2026-10-26 삭제
 
@@ -517,3 +522,29 @@ production 배포가 되도록 파이프라인을 바꿨다(ADR 0009, T-041). �
   `implicitDeny`). 새 revision 등록이 task role을 넘기므로 이대로는 자동 롤아웃이 태스크 정의
   등록에서 실패한다. 서비스 갱신 전에 멈추므로 운영 영향은 없다. main 병합 전에 PassRole
   대상에 task role을 추가해야 한다.
+
+### 2026-10-26 첫 main→production 자동 배포 실패와 수정
+
+2026-10-26 / production / `4e0839a` / `sha256:3e19d3a80e9b99a1bcb98ff6a16e841fca38c77b5989f43e368f5835fef6559e` / `naembii-ai-prod:9`(실패)
+
+- 변경 이유: PR #48(호출어 대기 전환, 자동 확장 소스, main→production 배포 전환) 병합.
+- 병합 전에 사용자 승인으로 PassRole 공백을 메웠다. Sid `PassProdRolesToEcsTasks`가 prod
+  execution role과 task role을 모두 허용하고 `iam:PassedToService=ecs-tasks.amazonaws.com`
+  조건은 그대로다. 정책 시뮬레이션에서 두 역할 모두 ECS tasks로는 `allowed`, Lambda로는
+  `implicitDeny`였다.
+- 검증 결과: 빌드·푸시는 성공했다. 새 revision `naembii-ai-prod:9`의 태스크는 시작하자마자
+  종료 코드 3(`EssentialContainerExited`)으로 반복해서 종료했고, 안정화 대기가 10분 상한에
+  걸려 실행이 실패했다. 기존 `naembii-ai-prod:8` 대상이 계속 healthy여서 ALB는 새 태스크로
+  트래픽을 보내지 않았고, `/healthz`·`/readyz`는 내내 200이었다.
+- 원인: 워크플로가 태스크 정의를 복사하면서 태그를 옮기지 않았다(`describe-task-definition`은
+  `--include TAGS` 없이는 태그를 돌려주지 않는다). `prod:9`에 `naembii:service` 태그가 없어
+  task role이 종료 보호를 거부했고, 앱은 트래픽을 받기 전의 보호 확인에서 시작을 멈췄다
+  (uvicorn startup 실패 = 종료 코드 3). 로그는 외부 로거 본문을 가리므로 태스크 정의 태그
+  비교로 원인을 확인했다.
+- 수정: 워크플로가 마지막으로 배포가 끝난 태스크 정의를 기준으로 태그까지 옮기고
+  (`naembii:change`는 `main-<커밋>`), 기준에 `naembii:service`가 없으면 등록 전에 멈춘다.
+  CI 사용자에게 등록할 때만 태그를 붙이는 권한(`ecs:TagResource`, prod 태스크 정의 패밀리,
+  `ecs:CreateAction=RegisterTaskDefinition`)을 더한다. 이 권한은 수정 병합 전에 있어야 한다.
+- DNS 변경: 없음.
+- rollback 기준: `naembii-ai-prod:8`. 수동 롤백은 하지 않고 circuit breaker 자동 롤백에 맡겼다.
+  `prod:8`은 보호·연결 수 보고가 있는 이미지라 자동 축소를 멈출 필요가 없다.

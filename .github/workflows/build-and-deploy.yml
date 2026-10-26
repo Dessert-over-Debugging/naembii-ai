@@ -92,37 +92,58 @@ jobs:
             --query 'imageDetails[0].imageDigest' --output text)"
           echo "ref=348425780075.dkr.ecr.ap-northeast-2.amazonaws.com/naembii-ai@${DIGEST}" >> "$GITHUB_OUTPUT"
 
-      # 기준은 패밀리 최신 revision이 아니라 "서비스가 지금 실행 중인" 태스크
-      # 정의다 — 등록만 되고 배포되지 않은 revision의 설정 드리프트를 막는다.
-      # 새 revision은 image 하나만 바꾼다. 설정 변경은 사람의 별도 경로로 남긴다.
+      # 기준은 패밀리 최신 revision이 아니라 마지막으로 배포가 끝난(COMPLETED)
+      # 태스크 정의다 — 등록만 된 revision이나, 실패해 롤백을 기다리는 revision의
+      # 설정을 퍼뜨리지 않는다. 새 revision은 image 하나만 바꾸고 태그는 그대로
+      # 옮긴다. 설정 변경은 사람의 별도 경로로 남긴다.
       - name: Register task definition with only the image changed
         id: taskdef
         run: |
           CURRENT_ARN="$(aws ecs describe-services --cluster naembii-prod \
             --services naembii-ai-prod --region ap-northeast-2 \
-            --query 'services[0].taskDefinition' --output text)"
-          aws ecs describe-task-definition --task-definition "$CURRENT_ARN" \
-            --region ap-northeast-2 --query taskDefinition --output json > current-taskdef.json
+            --query 'services[0].deployments[?rolloutState==`COMPLETED`]|[0].taskDefinition' \
+            --output text)"
+          if [ -z "$CURRENT_ARN" ] || [ "$CURRENT_ARN" = "None" ]; then
+            echo "배포가 끝난 태스크 정의가 없어 복사할 기준을 정할 수 없습니다." >&2
+            exit 1
+          fi
+          aws ecs describe-task-definition --task-definition "$CURRENT_ARN" --include TAGS \
+            --region ap-northeast-2 --output json > current-taskdef.json
+
+          # task role은 naembii:service 태그가 붙은 태스크에만 종료 보호를 허용하고,
+          # 서비스는 태그를 태스크 정의에서 옮겨 붙인다. 태그 없는 revision의 태스크는
+          # 시작하자마자 보호 확인에 실패해 종료하므로 등록 전에 막는다.
+          if ! jq -e '.tags // [] | any(.key == "naembii:service" and .value == "naembii-ai-prod")' \
+            current-taskdef.json > /dev/null; then
+            echo "기준 태스크 정의에 naembii:service 태그가 없습니다: $CURRENT_ARN" >&2
+            exit 1
+          fi
 
           # 음성 기본값을 배포 설정이 덮어쓰는지 확인하고 실제 값은 기록하지 않습니다.
-          jq -c '{
+          jq -c '.taskDefinition | {
             voice_environment_override_present: any(.containerDefinitions[0].environment[]?;
               .name == "NAEMBII_AI_AGENT__VOICE_NAME"),
             voice_secret_override_present: any(.containerDefinitions[0].secrets[]?;
               .name == "NAEMBII_AI_AGENT__VOICE_NAME")
           }' current-taskdef.json
 
-          CURRENT_IMAGE="$(jq -r '.containerDefinitions[0].image' current-taskdef.json)"
+          CURRENT_IMAGE="$(jq -r '.taskDefinition.containerDefinitions[0].image' current-taskdef.json)"
           if [ "$CURRENT_IMAGE" = "${{ steps.image.outputs.ref }}" ]; then
             # 같은 digest 재배포는 세션만 끊고 얻는 게 없어 건너뛴다.
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
+          # naembii:change에는 이 revision을 만든 커밋을 적는다.
           jq --arg image "${{ steps.image.outputs.ref }}" \
-            'del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
-                 .compatibilities, .registeredAt, .registeredBy)
-             | .containerDefinitions[0].image = $image' \
+            --arg change "main-$(git rev-parse --short HEAD)" \
+            '.tags as $tags
+             | .taskDefinition
+             | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                   .compatibilities, .registeredAt, .registeredBy)
+             | .containerDefinitions[0].image = $image
+             | .tags = ([$tags[] | select(.key != "naembii:change")]
+                        + [{key: "naembii:change", value: $change}])' \
             current-taskdef.json > new-taskdef.json
           NEW_ARN="$(aws ecs register-task-definition --cli-input-json file://new-taskdef.json \
             --region ap-northeast-2 --query 'taskDefinition.taskDefinitionArn' --output text)"
