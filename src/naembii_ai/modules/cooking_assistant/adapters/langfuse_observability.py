@@ -303,7 +303,7 @@ class LangfuseCookingAssistantTelemetry:
         propagation.__enter__()
         self._propagation = propagation
         # 레시피 제목과 단계 수는 제품이 공개하는 정보라 개인정보가 아니고,
-        # 어느 요리의 몇 단계였는지 읽으려면 필요합니다(모듈 AGENTS.md).
+        # 어느 요리의 몇 단계였는지 읽으려면 필요합니다.
         self._connection = self._client.start_observation(
             name=_TRACE_NAME,
             as_type="span",

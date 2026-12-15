@@ -229,15 +229,8 @@ def build_asyncapi_document() -> dict[str, Any]:
                 "Naembii Client와 AI 서비스가 실시간 요리 음성·화면 명령을 교환하는 "
                 "WebSocket v1 공개 계약입니다."
             ),
-            "externalDocs": {
-                "description": "이벤트 순서와 생명주기 의미를 포함한 저장소 계약 문서",
-                "url": (
-                    "https://github.com/Dessert-over-Debugging/naembii-ai/blob/main/"
-                    "docs/contracts/cooking-assistant-websocket-v1.md"
-                ),
-            },
         },
-        # AI 개발 서비스는 2026-10-26부터 꺼져 있어 서버 목록에서 뺐습니다(ADR 0009).
+        # AI 개발 서비스는 2026-10-26부터 꺼져 있어 서버 목록에서 뺐습니다.
         "servers": {
             "production": {
                 "host": "ai.naembii.com",

@@ -285,7 +285,7 @@ def test_interrupted_outcome_can_carry_a_complete_transcript() -> None:
     런타임은 Provider가 끝낸 턴이라도 클라이언트 발화 시작이 그 응답을 이미
     무효화했다면 중단으로 마감합니다(`connection_lifecycle`의 늦은 완료 경로).
     그때 버퍼에는 전문이 들어 있고, 그대로 남깁니다. 그래서 결말만 보고
-    "여기서 잘렸다"고 읽으면 안 됩니다(모듈 AGENTS.md).
+    "여기서 잘렸다"고 읽으면 안 됩니다.
     """
     telemetry, client, exporter = create_telemetry("interrupted-complete")
     open_connection(telemetry)

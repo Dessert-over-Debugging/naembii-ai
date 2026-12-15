@@ -15,7 +15,7 @@
 - 브라우저는 WebSocket 핸드셰이크에 Authorization 헤더를 넣을 수 없으므로,
   헤더를 붙여 AI 서버로 중계하는 프록시(/proxy).
 
-실행 절차는 docs/runbooks/local-run.md의 "웹 하네스" 섹션을 따릅니다.
+실행 절차는 README의 "Getting started"를 따릅니다.
 pytest 대상이 아니며(파일명이 test_*가 아님) 자동 테스트에서 외부 네트워크를
 호출하지 않는다는 규칙에 영향을 주지 않습니다.
 """
