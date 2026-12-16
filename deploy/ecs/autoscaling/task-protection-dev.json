@@ -7,7 +7,7 @@
         "ecs:GetTaskProtection",
         "ecs:UpdateTaskProtection"
       ],
-      "Resource": "arn:aws:ecs:ap-northeast-2:348425780075:task/naembii-dev/*",
+      "Resource": "arn:aws:ecs:ap-northeast-2:${AWS_ACCOUNT_ID}:task/naembii-dev/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/naembii:service": "naembii-ai-dev"
